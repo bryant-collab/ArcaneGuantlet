@@ -1,0 +1,178 @@
+# Arcane Gauntlet — Implementation Checklist
+
+## Agent Handoff Instructions (READ FIRST)
+
+You are picking up one discrete implementation task in a fresh context window for **Arcane Gauntlet** (Godot 4.7 / C#). Follow this exact protocol:
+
+1. **Orient first:** Read `overview.md` and the specific `docs/design/*.md` files listed under your task. Also skim the **Completed Notes** at the bottom of this file so you know what previous agents built and any conventions they established.
+2. **Do ONE task:** Find the **first unchecked (`[ ]`) task** below and complete **only that task** (unless the user explicitly asks you to do more than one). Do not jump ahead or refactor unrelated systems.
+3. **Follow project rules:**
+   - All game code must be **C#** under `src/` (do not add new GDScript gameplay code; `mockup/` is only the legacy visual test until Task 7.3 removes it).
+   - Keep simulation logic **deterministic** (no random procs) and **host-authoritative ready** (separate simulation state from Godot visual nodes where practical).
+   - **No gore / no blood** in any art, shaders, or particles.
+   - Match the approved 2.5D dark-fantasy style in `assets/sprites/heroes/grokk.png`, `assets/sprites/enemies/ghoul.png`, and `mockup/character_25d.gdshader`.
+4. **Verify before finishing:**
+   - Run `dotnet build` (from Task 1.1 onward) and confirm **0 errors**.
+   - If you created or processed art/audio/3D assets, inspect them to confirm clean alpha/transparency, correct paths, and no broken references.
+5. **Close out cleanly:**
+   - Mark your completed task `[x]` in this file.
+   - Add a short entry (2–4 bullets: files added/changed, how to verify, any notes for the next task) under **Completed Notes** at the bottom of this file.
+   - Stop and summarize your work so the user can review and open a fresh context window for the next task.
+
+---
+
+## Phase 1 — Foundation & Core Architecture
+
+- [ ] **1.1 C# Project & Folder Scaffold**
+  - *Read:* `overview.md`, `docs/design/multiplayer.md`
+  - *Scope:* Initialize `ArcaneGuantlet.csproj` and `ArcaneGuantlet.sln` targeting Godot 4.7 (.NET 8+), update `project.godot` features to include `"C#"`, create clean `src/` folders (`Core/`, `Entities/`, `Combat/`, `Levels/`, `Net/`, `Audio/`, `UI/`), and add a minimal `scenes/Main.tscn` + `src/Core/GameRoot.cs` entry point (keep `mockup/style_mockup.tscn` intact for reference).
+  - *Done when:* `dotnet build` succeeds with 0 errors and `scenes/Main.tscn` loads cleanly.
+
+- [ ] **1.2 2.5D Rendering Pipeline & Base Arena**
+  - *Read:* `docs/design/art-direction.md`, `mockup/character_25d.gdshader`, `mockup/style_mockup.gd`
+  - *Scope:* Move/promote `character_25d.gdshader` to `assets/shaders/character_25d.gdshader`. Implement C# `src/Core/BillboardActor.cs` (Y-billboard quad, ground shadow disc, optional player-color ring, squash-and-stretch, hit-flash, tier tint, and Bloodrage/Petrify/Venom/Shadowstep shader parameters) and `src/Core/SharedCamera.cs` (follows center of living players, clamped to room bounds, micro-shake).
+  - *Done when:* A C# test scene renders a dark-fantasy 3D floor/walls/torches room with a `BillboardActor` and `SharedCamera`, and `dotnet build` passes.
+
+- [ ] **1.3 Deterministic Simulation Loop & Input System**
+  - *Read:* `docs/design/multiplayer.md`, `docs/design/controls-audio-ui.md`
+  - *Scope:* Define `src/Core/PlayerInput.cs` (move vector, aim vector, fire, melee, potion, drop) with `InputGatherer.cs` supporting **WASD + Mouse** and **Twin-Stick Gamepad**. Build `src/Core/GameSimulation.cs` running a fixed 60 Hz deterministic tick with seeded RNG (`DeterministicRng`) decoupled from Godot rendering nodes.
+  - *Done when:* Local hero input drives deterministic 60 Hz movement/aiming in the C# arena and `dotnet build` passes.
+
+---
+
+## Phase 2 — Art & 3D Assets (2.5D Dark-Fantasy, No Gore)
+
+- [ ] **2.1 Hero Sprites & Action Layers (All 4 Heroes)**
+  - *Read:* `docs/design/characters.md`, `docs/design/art-direction.md`
+  - *Scope:* Generate and cleanly key out transparent PNGs in `assets/sprites/heroes/` matching `grokk.png`:
+    - **Grokk (Troll Berserker):** base + club-swing attack pose (or separate club layer)
+    - **Vesper (Gargoyle):** base + claw-strike pose + tucked-wing **Stone Form** pose
+    - **Malachar (Demonologist):** base + staff-jab/cast pose + separate **Imp familiar** sprite (used on shoulder & for Imp Turret)
+    - **Nyx (Shadow Elf Assassin):** base + dagger-slash pose
+  - *Done when:* All PNGs are saved, cleanly cropped with transparent backgrounds (no white pockets/halos), and visually verified.
+
+- [ ] **2.2 Core Enemy Sprites (6 Core Enemies)**
+  - *Read:* `docs/design/enemies.md`, `docs/design/art-direction.md`
+  - *Scope:* Generate and cleanly key out transparent PNGs in `assets/sprites/enemies/` matching `ghoul.png` (keep `ghoul.png`): **Wraith, Hellhound, Goblin Bomber, Cultist Shade, The Reaper** (plus attack/lunge pose variants where helpful). Strict dark-fantasy, no gore.
+  - *Done when:* All 6 core enemy PNGs exist with clean transparency and consistent bold-outline dark-fantasy style.
+
+- [ ] **2.3 Extra Enemy & Boss Sprites (6 Extras)**
+  - *Read:* `docs/design/enemies.md`, `docs/design/art-direction.md`
+  - *Scope:* Generate and cleanly key out transparent PNGs in `assets/sprites/enemies/`: **Kobold Pickpocket, Blood Leech, Cursed Hex (floating rune), Cult Archmage, Corrosive Slime, and Bone Dragon (multi-tile boss)** + Bone Dragon breath-attack pose.
+  - *Done when:* All 6 extra enemy PNGs exist with clean transparency and matching style.
+
+- [ ] **2.4 Pickups, Upgrades, Amulets & HUD Alert Icons**
+  - *Read:* `docs/design/items.md`, `docs/design/controls-audio-ui.md`
+  - *Scope:* Generate transparent PNGs in `assets/sprites/items/` and `assets/sprites/ui/` for:
+    - Core pickups: Roast Haunch, Mead Flask, Tainted Mead, Bone Key, Gold Hoard, Cursed Chest, Soul Vial, Black Vial, Soul Ankh, Soul Stone.
+    - 6 Permanent Draughts/Satchel + 6 Timed Amulets (distinct silhouettes/colors).
+    - HUD icons: 4 hero portraits (cropped/styled from hero art), flashing Low-Food icon, Shattered-Flask ("food shot") icon, Reaper Skull alert icon.
+  - *Done when:* All item and HUD PNGs are cleanly processed and organized under `assets/sprites/`.
+
+- [ ] **2.5 Blender 5.2 Low-Poly 3D Dungeon Kit & 6 Generators**
+  - *Read:* `docs/design/enemies.md`, `docs/design/levels.md`, `docs/design/art-direction.md`
+  - *Scope:* Write reusable Blender 5.2 Python scripts (saved in `tools/blender/`) to generate and export `.glb` meshes into `assets/models/`:
+    - Modular dungeon pieces: wall segment, cracked/breakable wall, pillar, locked door, teleporter pad, exit stairs, wall torch sconce.
+    - All 6 Generators: **Haunted Crypt, Bone Pile, Hell Portal, Goblin Hut, Ritual Circle, Black Obelisk**.
+  - *Done when:* All `.glb` files export cleanly via Blender CLI, use proper scale/pivots, and import into Godot without errors.
+
+---
+
+## Phase 3 — Heroes, Combat & Enemies
+
+- [ ] **3.1 Playable Heroes — Stats, Ranged & Melee Combat**
+  - *Read:* `docs/design/characters.md`, `docs/design/controls-audio-ui.md`
+  - *Scope:* Implement `src/Entities/HeroData.cs` (exact 1–5 stat profiles for Grokk, Vesper, Malachar, Nyx) and `src/Entities/HeroController.cs` + `src/Combat/ProjectileSystem.cs`. Wire up each hero's distinct projectile (Tusk-Spear, Stone Shards, Imp-Fire Bolts, Poisoned Daggers), dedicated melee attack with swing/slash pose + arc VFX, and collision.
+  - *Done when:* You can spawn and play all 4 heroes in the arena, shoot, melee, and feel their distinct speed/armor/power profiles.
+
+- [ ] **3.2 Hero Passives & Class Potions (Drunk & Shot)**
+  - *Read:* `docs/design/characters.md`
+  - *Scope:* Implement all 4 class potions (screen-wide magic damage scaled by Magic stat + class side effect) and all 4 passives:
+    - Grokk: **Bloodrage** (+50% dmg 6s) + **Troll Hide** (+25% food heal).
+    - Vesper: **Petrify** (freeze non-Reaper enemies 3s) + **Stone Form** (standing still 1.5s -> 50% dmg reduction + tucked-wing pose + pebble hit particles).
+    - Malachar: **Summon Pit** (8s stationary Imp Turret) + **Imp Fetch** (auto-collect Gold Hoards within 1 tile).
+    - Nyx: **Shadowstep** (invisible 3s, aggro shifts to nearest visible player) + **Venom Blades** (+1 poison dmg after 1s, green shader tint).
+    - **Shot Potions:** shooting a floor vial triggers shooter's effect at half damage & half duration.
+  - *Done when:* All 4 potions, passives, and shot-potion rules work deterministically and `dotnet build` passes.
+
+- [ ] **3.3 Core 6 Enemies & 3-Tier Generators**
+  - *Read:* `docs/design/enemies.md`
+  - *Scope:* Implement `src/Entities/EnemySystem.cs` and `src/Entities/GeneratorSystem.cs` for all 6 core enemies (**Wraith** melee-immune contact explode, **Ghoul** melee swarmer, **Hellhound** fireball + bite, **Goblin Bomber** arcing bombs over walls + flee, **Cultist Shade** periodic invisibility + shot immunity, **The Reaper** contact drain + potion-only kill) and their 6 generators (3 tiers; hits knock down 1 tier; spawns match current tier).
+  - *Done when:* All 6 enemies & generators behave per spec with Tier 1–3 shader styling and no-gore death effects.
+
+- [ ] **3.4 Extra 6 Enemies & Bone Dragon Boss**
+  - *Read:* `docs/design/enemies.md`
+  - *Scope:* Implement the 6 generator-less extras: **Kobold Pickpocket** (steals potion/treasure & flees to exit, drops bonus on death), **Blood Leech** (latches & drains until shot off; blocked by Stone Form), **Cursed Hex** (floating mark passed by touch, jumps on Shadowstep), **Cult Archmage** (teleport + hex bolts), **Corrosive Slime** (unkillable wandering hazard, slowed by Petrify), and **Bone Dragon** (multi-tile boss, breath attack, high HP, slowed by Petrify).
+  - *Done when:* All 6 extras and the Bone Dragon boss function with all hero-ability interactions from `enemies.md`.
+
+---
+
+## Phase 4 — Items, Pickups & Death/Revival
+
+- [ ] **4.1 Health Drain, Core Pickups, Inventory & Dropping**
+  - *Read:* `docs/design/items.md`
+  - *Scope:* Implement 1 HP/sec health drain, 10-slot carried inventory (Keys & Soul Vials), item dropping onto the floor (including the drop-and-shoot Soul Vial trick), and all core pickups: **Roast Haunch** (+100 HP), **Mead Flask** (+100 HP, shootable/destroyable), **Tainted Mead** (-100 HP, shootable), **Bone Key**, **Gold Hoard**, **Cursed Chest** (large score + enemy/trap trigger), **Soul Vial**, **Black Vial** (damages if drunk, still detonates if shot).
+  - *Done when:* All core pickups, shootable-food rules, inventory limits, and dropping work cleanly.
+
+- [ ] **4.2 Permanent Upgrades, Timed Amulets & Death/Revival**
+  - *Read:* `docs/design/items.md`
+  - *Scope:* Implement the 6 permanent stat upgrades (**Ironbark, Arcane, Ogre's, Quicksilver, Berserker's Draughts, Mule's Satchel** — lost on death) and 6 timed ~15s amulets (**Shadow Cloak, Aegis Ward, Stench Charm, Mirror Rune, Blink Stone, Inferno Sigil**). Implement **Co-op Death** (Soul Stone drop, item spill, spectate, 3s uninterrupted stand-to-revive, escalating score cost 1000 + 500/revive) and **Solo Death** (Arcade Continue 1000->2000->4000 + **Soul Ankh** free auto-revive / instant co-op revive).
+  - *Done when:* Upgrades, amulets, co-op Soul Stone revival, and solo Continue/Ankh all work per `items.md`.
+
+---
+
+## Phase 5 — Procedural 20-Floor Dungeon & Handcrafted Rooms
+
+- [ ] **5.1 Procedural 20-Floor Dungeon Generator**
+  - *Read:* `docs/design/levels.md`, `docs/design/enemies.md`
+  - *Scope:* Build `src/Levels/DungeonGenerator.cs` using deterministic seeds to generate Floors 1–20 (plus endless loop scaling past 20): rooms, corridors, **Connected Doors** (1 Bone Key opens linked door tiles), **Breakable/Cracked Walls**, **False/Secret Walls**, **Teleporters**, and escalating generator/enemy/item placement using the `.glb` dungeon kit.
+  - *Done when:* Any floor 1–20 generates a valid, navigable, connected 3D dungeon deterministically from a seed.
+
+- [ ] **5.2 Handcrafted Boss Rooms, Treasure Rooms & Floor Exits**
+  - *Read:* `docs/design/levels.md`
+  - *Scope:* Build handcrafted **Bone Dragon** boss room(s) placed at the far end of the floor (enforcing full-floor traversal), handcrafted **Timed Treasure Rooms** (portal entry + countdown timer + Gold Hoards), **Exit Warps** (never skipping boss floors), and classic Gauntlet **Floor Exits** (first player touching Exit immediately pulls the whole team to the next floor).
+  - *Done when:* A full solo run can progress from Floor 1 through Treasure Rooms, Warps, and the Floor 20 Bone Dragon victory (with optional Endless Loop).
+
+---
+
+## Phase 6 — UI, Synthesized Audio & Menus
+
+- [ ] **6.1 Classic Gauntlet Right-Hand Sidebar HUD & Alert Cues**
+  - *Read:* `docs/design/controls-audio-ui.md`, `docs/design/characters.md`
+  - *Scope:* Build `src/UI/GameHud.cs` + `scenes/UI/GameHud.tscn` featuring the classic **right-hand sidebar** with all 4 hero cards (portrait, display name, HP bar/number, score, carried keys, carried Soul Vials, active timed amulet icons), Floor indicator, Boss HP bar, and non-text **flashing visual alert icons** (low health Roast Haunch flash, shattered flask on shot food, Reaper/Boss skull pulse).
+  - *Done when:* HUD updates live during gameplay and fits cleanly inside the 16:9 viewport alongside the 3D dungeon view.
+
+- [ ] **6.2 Synthesized Dark-Fantasy Retro Music & SFX**
+  - *Read:* `docs/design/controls-audio-ui.md`
+  - *Scope:* Write a Python synthesis script (`tools/audio/synth_audio.py`) to generate looping dark-fantasy retro tracks (`dungeon_theme.wav`, `boss_theme.wav`, `treasure_room.wav`, `title_theme.wav`) and crisp SFX (spear throw, club smash, stone shard, imp fire, dagger, door unlock, gold pickup, food eat, food shot sting, low-HP warning chime, Reaper sting, potion blast, generator crack/break, revive). Wire up `src/Audio/AudioManager.cs` with clean event hooks.
+  - *Done when:* All audio files generate cleanly, play at balanced volumes in Godot, and trigger on gameplay events.
+
+- [ ] **6.3 Title Screen, Lobby UI & Local High Score Table**
+  - *Read:* `docs/design/controls-audio-ui.md`, `docs/design/multiplayer.md`
+  - *Scope:* Build `scenes/UI/MainMenu.tscn`, `LobbyScreen.tscn` (display name input, hero select with first-come lock, friendly fire toggle, join code display/entry), `GameOverScreen.tscn`, and `src/Core/HighScoreStore.cs` (JSON persistence in `user://highscores.json` showing player name, hero, floor reached, and score).
+  - *Done when:* Full menu flow works from Title -> Solo/Lobby -> Play -> Game Over/Victory -> High Score Table.
+
+---
+
+## Phase 7 — Online Multiplayer & Final Polish
+
+- [ ] **7.1 Transport Layer, ENet & UPnP Join Codes**
+  - *Read:* `docs/design/multiplayer.md`
+  - *Scope:* Implement `src/Net/INetTransport.cs`, `src/Net/ENetTransport.cs` (reliable event channel + unreliable snapshot channel), `src/Net/UpnpHelper.cs` (Godot `Upnp` port mapping), `src/Net/JoinCode.cs` (encode/decode IP+port to short readable code like `GRKK-7Q2M-XV`), and manual IP/port fallback UI when UPnP fails.
+  - *Done when:* Two local Godot instances connect via join code or localhost IP, enter display names, pick distinct heroes, and start a match.
+
+- [ ] **7.2 Host-Authoritative Sync, Snapshots, Prediction & Disconnects**
+  - *Read:* `docs/design/multiplayer.md`
+  - *Scope:* Wire `GameSimulation` to host-authoritative networking: 60 Hz client `PlayerInput` packets, 30 Hz custom packed binary snapshots for heroes/enemies/generators/projectiles/pickups (horde-friendly, no per-enemy `MultiplayerSynchronizer`), local hero client-side prediction + host reconciliation, 100ms interpolation for remote entities, drop-in mid-run, leave item-drop, 60s client-disconnect Soul Stone hold, host-disconnect run end, and Friendly Fire lobby rule.
+  - *Done when:* Two+ local Godot instances play smoothly together (including simulated latency), sync hordes/pickups/potions/exits accurately, and handle disconnects per spec.
+
+- [ ] **7.3 Final Integration, Mockup Cleanup & Cross-Platform Smoke Test**
+  - *Read:* `overview.md`, all `docs/design/*.md`
+  - *Scope:* Archive or remove `mockup/`, set `project.godot` main scene to `scenes/Main.tscn`, verify `dotnet build` + zero Godot console errors, run a full smoke test (Solo + 2-instance Online Co-op, Floor 1 -> Boss -> High Score), and verify Windows & macOS compatibility (paths, case sensitivity, input maps).
+  - *Done when:* The game launches cleanly into the Title Screen, plays end-to-end solo and online without errors, and all docs match the implementation.
+
+---
+
+## Completed Notes
+
+*(Each agent appends a brief summary here after checking off its task.)*
