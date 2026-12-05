@@ -23,17 +23,17 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 1 — Foundation & Core Architecture
 
-- [ ] **1.1 C# Project & Folder Scaffold**
+- [x] **1.1 C# Project & Folder Scaffold**
   - *Read:* `overview.md`, `docs/design/multiplayer.md`
   - *Scope:* Initialize `ArcaneGuantlet.csproj` and `ArcaneGuantlet.sln` targeting Godot 4.7 (.NET 8+), update `project.godot` features to include `"C#"`, create clean `src/` folders (`Core/`, `Entities/`, `Combat/`, `Levels/`, `Net/`, `Audio/`, `UI/`), and add a minimal `scenes/Main.tscn` + `src/Core/GameRoot.cs` entry point (keep `mockup/style_mockup.tscn` intact for reference).
   - *Done when:* `dotnet build` succeeds with 0 errors and `scenes/Main.tscn` loads cleanly.
 
-- [ ] **1.2 2.5D Rendering Pipeline & Base Arena**
+- [x] **1.2 2.5D Rendering Pipeline & Base Arena**
   - *Read:* `docs/design/art-direction.md`, `mockup/character_25d.gdshader`, `mockup/style_mockup.gd`
   - *Scope:* Move/promote `character_25d.gdshader` to `assets/shaders/character_25d.gdshader`. Implement C# `src/Core/BillboardActor.cs` (Y-billboard quad, ground shadow disc, optional player-color ring, squash-and-stretch, hit-flash, tier tint, and Bloodrage/Petrify/Venom/Shadowstep shader parameters) and `src/Core/SharedCamera.cs` (follows center of living players, clamped to room bounds, micro-shake).
   - *Done when:* A C# test scene renders a dark-fantasy 3D floor/walls/torches room with a `BillboardActor` and `SharedCamera`, and `dotnet build` passes.
 
-- [ ] **1.3 Deterministic Simulation Loop & Input System**
+- [x] **1.3 Deterministic Simulation Loop & Input System**
   - *Read:* `docs/design/multiplayer.md`, `docs/design/controls-audio-ui.md`
   - *Scope:* Define `src/Core/PlayerInput.cs` (move vector, aim vector, fire, melee, potion, drop) with `InputGatherer.cs` supporting **WASD + Mouse** and **Twin-Stick Gamepad**. Build `src/Core/GameSimulation.cs` running a fixed 60 Hz deterministic tick with seeded RNG (`DeterministicRng`) decoupled from Godot rendering nodes.
   - *Done when:* Local hero input drives deterministic 60 Hz movement/aiming in the C# arena and `dotnet build` passes.
@@ -176,3 +176,18 @@ You are picking up one discrete implementation task in a fresh context window fo
 ## Completed Notes
 
 *(Each agent appends a brief summary here after checking off its task.)*
+
+### Task 1.1 — C# Project & Folder Scaffold
+- **Files added/changed:** `ArcaneGuantlet.csproj` (`Godot.NET.Sdk/4.7.2`, `net8.0`), `ArcaneGuantlet.sln`, `NuGet.Config`, `project.godot` (added `"C#"` feature and aligned `project/assembly_name="ArcaneGuantlet"`), `scenes/Main.tscn`, `src/Core/GameRoot.cs`, and `src/{Core,Entities,Combat,Levels,Net,Audio,UI}/` folder scaffold.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review and QA passed; `mockup/` left intact.
+- **Notes for next tasks:** Use `C:\Users\solem\.dotnet\dotnet.exe` (which provides .NET 10 SDK) for CLI builds; in sandboxed shells set `$env:APPDATA = "d:\git\ArcaneGuantlet\.godot\mono"; $env:NUGET_PACKAGES = "C:\Users\solem\.nuget\packages"`.
+
+### Task 1.2 — 2.5D Rendering Pipeline & Base Arena
+- **Files added/changed:** `assets/shaders/character_25d.gdshader`, `src/Core/BillboardActor.cs`, `src/Core/SharedCamera.cs`, `src/Core/BaseArena.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; QA and adversarial code review passed (after fixing `depth_prepass_alpha` sorting, GLSL `smoothstep` edge order, and pre-`Initialize` shader parameter persistence).
+- **Notes for next tasks:** `BaseArena.PlayableBounds` exposes the room's XZ `Rect2`; simulation should inset movement clamping by hero collision radius to maintain pillar clearance. `SharedCamera.TryProjectScreenToGround` is ready for mouse aiming.
+
+### Task 1.3 — Deterministic Simulation Loop & Input System
+- **Files added/changed:** `src/Core/PlayerInput.cs`, `src/Core/DeterministicRng.cs`, `src/Core/InputGatherer.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; QA and adversarial code review passed (after adding all-zero `RngState` guard, connected-joypad auto-discovery, and mockup-matched walk/idle animation rates).
+- **Notes for next tasks:** `GameSimulation` is pure C# (no `Node` dependencies) running at fixed 60 Hz (`FixedDelta = 1/60`) with `SimHeroState` slots `0..3` and `PrevPosition -> Position` interpolation in `GameRoot`. `InputGatherer` latches rising edges for `Potion` and `Drop` across variable frame rates.
