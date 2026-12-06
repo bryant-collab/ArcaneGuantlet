@@ -42,7 +42,7 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 2 — Art & 3D Assets (2.5D Dark-Fantasy, No Gore)
 
-- [ ] **2.1 Hero Sprites & Action Layers (All 4 Heroes)**
+- [x] **2.1 Hero Sprites & Action Layers (All 4 Heroes)**
   - *Read:* `docs/design/characters.md`, `docs/design/art-direction.md`
   - *Scope:* Generate and cleanly key out transparent PNGs in `assets/sprites/heroes/` matching `grokk.png`:
     - **Grokk (Troll Berserker):** base + club-swing attack pose (or separate club layer)
@@ -51,17 +51,17 @@ You are picking up one discrete implementation task in a fresh context window fo
     - **Nyx (Shadow Elf Assassin):** base + dagger-slash pose
   - *Done when:* All PNGs are saved, cleanly cropped with transparent backgrounds (no white pockets/halos), and visually verified.
 
-- [ ] **2.2 Core Enemy Sprites (6 Core Enemies)**
+- [x] **2.2 Core Enemy Sprites (6 Core Enemies)**
   - *Read:* `docs/design/enemies.md`, `docs/design/art-direction.md`
   - *Scope:* Generate and cleanly key out transparent PNGs in `assets/sprites/enemies/` matching `ghoul.png` (keep `ghoul.png`): **Wraith, Hellhound, Goblin Bomber, Cultist Shade, The Reaper** (plus attack/lunge pose variants where helpful). Strict dark-fantasy, no gore.
   - *Done when:* All 6 core enemy PNGs exist with clean transparency and consistent bold-outline dark-fantasy style.
 
-- [ ] **2.3 Extra Enemy & Boss Sprites (6 Extras)**
+- [x] **2.3 Extra Enemy & Boss Sprites (6 Extras)**
   - *Read:* `docs/design/enemies.md`, `docs/design/art-direction.md`
   - *Scope:* Generate and cleanly key out transparent PNGs in `assets/sprites/enemies/`: **Kobold Pickpocket, Blood Leech, Cursed Hex (floating rune), Cult Archmage, Corrosive Slime, and Bone Dragon (multi-tile boss)** + Bone Dragon breath-attack pose.
   - *Done when:* All 6 extra enemy PNGs exist with clean transparency and matching style.
 
-- [ ] **2.4 Pickups, Upgrades, Amulets & HUD Alert Icons**
+- [x] **2.4 Pickups, Upgrades, Amulets & HUD Alert Icons**
   - *Read:* `docs/design/items.md`, `docs/design/controls-audio-ui.md`
   - *Scope:* Generate transparent PNGs in `assets/sprites/items/` and `assets/sprites/ui/` for:
     - Core pickups: Roast Haunch, Mead Flask, Tainted Mead, Bone Key, Gold Hoard, Cursed Chest, Soul Vial, Black Vial, Soul Ankh, Soul Stone.
@@ -69,7 +69,7 @@ You are picking up one discrete implementation task in a fresh context window fo
     - HUD icons: 4 hero portraits (cropped/styled from hero art), flashing Low-Food icon, Shattered-Flask ("food shot") icon, Reaper Skull alert icon.
   - *Done when:* All item and HUD PNGs are cleanly processed and organized under `assets/sprites/`.
 
-- [ ] **2.5 Blender 5.2 Low-Poly 3D Dungeon Kit & 6 Generators**
+- [x] **2.5 Blender 5.2 Low-Poly 3D Dungeon Kit & 6 Generators**
   - *Read:* `docs/design/enemies.md`, `docs/design/levels.md`, `docs/design/art-direction.md`
   - *Scope:* Write reusable Blender 5.2 Python scripts (saved in `tools/blender/`) to generate and export `.glb` meshes into `assets/models/`:
     - Modular dungeon pieces: wall segment, cracked/breakable wall, pillar, locked door, teleporter pad, exit stairs, wall torch sconce.
@@ -191,3 +191,27 @@ You are picking up one discrete implementation task in a fresh context window fo
 - **Files added/changed:** `src/Core/PlayerInput.cs`, `src/Core/DeterministicRng.cs`, `src/Core/InputGatherer.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
 - **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; QA and adversarial code review passed (after adding all-zero `RngState` guard, connected-joypad auto-discovery, and mockup-matched walk/idle animation rates).
 - **Notes for next tasks:** `GameSimulation` is pure C# (no `Node` dependencies) running at fixed 60 Hz (`FixedDelta = 1/60`) with `SimHeroState` slots `0..3` and `PrevPosition -> Position` interpolation in `GameRoot`. `InputGatherer` latches rising edges for `Potion` and `Drop` across variable frame rates.
+
+### Task 2.5 — Blender 5.2 Low-Poly 3D Dungeon Kit & 6 Generators
+- **Files added/changed:** `tools/blender/{common.py,build_dungeon_kit.py,build_generators.py,build_all.py,verify_glb.py}` and 13 `.glb` exports in `assets/models/`: `wall_segment.glb`, `wall_cracked.glb`, `pillar.glb`, `locked_door.glb`, `teleporter_pad.glb`, `exit_stairs.glb`, `wall_torch.glb`, `gen_haunted_crypt.glb`, `gen_bone_pile.glb`, `gen_hell_portal.glb`, `gen_goblin_hut.glb`, `gen_ritual_circle.glb`, `gen_black_obelisk.glb`.
+- **Verification:** Exported via Blender 5.2.0 LTS CLI (`tools/blender/build_all.py`), validated all 13 `.glb` files with `python tools/blender/verify_glb.py` (all 13 passed, proper `2.0m` tile scale, `3.4m` wall height, bottom-center `MinY=0.000` pivots, wall-mounted origin on `wall_torch.glb`, PBR + emissive accents), visually verified via rendered preview sheet, and `dotnet build` passed with 0 warnings, 0 errors.
+- **Notes for next tasks:** Re-run `"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b -P tools/blender/build_all.py` anytime to regenerate all 13 models.
+
+### Task 2.1 — Hero Sprites & Action Layers (All 4 Heroes)
+- **Files added/changed:** `assets/sprites/heroes/` (10 RGBA PNGs): `grokk.png` (kept intact, 519×512), `grokk_attack.png` (464×512), `vesper.png` (470×512), `vesper_attack.png` (515×512), `vesper_stone.png` (408×512), `malachar.png` (424×512), `malachar_attack.png` (615×512), `malachar_imp.png` (271×300), `nyx.png` (478×512), `nyx_attack.png` (523×512).
+- **Verification:** Programmatically verified RGBA + transparent corners/borders (0 issues) and visually verified over checkerboard & dark dungeon slate (zero halos, enclosed pockets cleanly keyed, no gore).
+- **Notes for next tasks:** All 4 hero base poses and action layers share consistent ~512px height (`malachar_imp.png` at 300px for shoulder/turret scale) and strong Red/Blue/Yellow/Green player identity accents.
+
+### Task 2.2 — Core Enemy Sprites (6 Core Enemies)
+- **Files added/changed:** `assets/sprites/enemies/` (7 RGBA PNGs): `ghoul.png` (kept intact, 393×512), `wraith.png` (376×512), `hellhound.png` (556×512), `goblin_bomber.png` (346×512), `goblin_bomber_attack.png` (554×512), `cultist_shade.png` (413×512), `reaper.png` (353×544).
+- **Verification:** Programmatically verified RGBA + clean alpha (0 issues) and visually verified over checkerboard & `#1E1B24` dark dungeon backdrop; strict dark-fantasy no-gore style matching `ghoul.png`.
+
+### Task 2.3 — Extra Enemy & Boss Sprites (6 Extras + Bone Dragon)
+- **Files added/changed:** `assets/sprites/enemies/` (7 RGBA PNGs): `kobold_pickpocket.png` (317×450), `blood_leech.png` (363×420), `cursed_hex.png` (382×450), `cult_archmage.png` (361×512), `corrosive_slime.png` (545×450), `bone_dragon.png` (768×766), `bone_dragon_breath.png` (767×768).
+- **Verification:** Programmatically verified RGBA + clean alpha (0 issues) and visually verified over checkerboard & dark dungeon backdrop; `bone_dragon_breath.png` is pose/scale-registered to `bone_dragon.png` for crisp frame-swapping.
+
+### Task 2.4 — Pickups, Upgrades, Amulets & HUD Alert Icons
+- **Files added/changed:**
+  - `assets/sprites/items/` (22 RGBA PNGs, ~256px max dim): 10 core pickups (`roast_haunch.png`, `mead_flask.png`, `tainted_mead.png`, `bone_key.png`, `gold_hoard.png`, `cursed_chest.png`, `soul_vial.png`, `black_vial.png`, `soul_ankh.png`, `soul_stone.png`), 6 permanent upgrades (`upgrade_{ironbark,arcane,ogres,quicksilver,berserkers}_draught.png`, `upgrade_mules_satchel.png`), 6 timed amulets (`amulet_{shadow_cloak,aegis_ward,stench_charm,mirror_rune,blink_stone,inferno_sigil}.png`).
+  - `assets/sprites/ui/` (7 RGBA PNGs): 3 HUD alerts (`alert_low_food.png`, `alert_shattered_flask.png`, `alert_reaper_skull.png`) and 4 hero portraits (`portrait_{grokk,vesper,malachar,nyx}.png`, 256×256 with Red/Blue/Yellow/Green beveled frames).
+- **Verification:** All 29 icons verified RGBA with transparent corners, zero chroma fringe, and distinct silhouettes over dark checkerboard; `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors.
