@@ -488,6 +488,8 @@ public partial class GameRoot : Node3D
             Camera.SetFollowTargets(_livingHeroPositions);
         }
 
+        Dungeon.UpdateWallTransparency(Camera, Simulation, alpha, dt);
+
         Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
         Audio?.UpdateFromSimulation(Simulation, localSlot, clampedDelta);
 
@@ -1532,6 +1534,8 @@ public partial class GameRoot : Node3D
         {
             Camera.SetFollowTargets(_livingHeroPositions);
         }
+
+        Dungeon.UpdateWallTransparency(Camera, Simulation, alpha: 1.0f, dt);
 
         Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
         Audio?.UpdateFromSimulation(Simulation, localSlot, clampedDelta);

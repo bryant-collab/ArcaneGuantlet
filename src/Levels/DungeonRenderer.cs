@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Core;
+using ArcaneGuantlet.Entities;
 using Godot;
 
 namespace ArcaneGuantlet.Levels;
@@ -20,8 +22,48 @@ public partial class DungeonRenderer : Node3D
     public const string TeleporterPadPath = "res://assets/models/teleporter_pad.glb";
     public const string ExitStairsPath = "res://assets/models/exit_stairs.glb";
     public const string WallTorchPath = "res://assets/models/wall_torch.glb";
+    public const string WallOccluderShaderPath = "res://assets/shaders/wall_occluder.gdshader";
 
     public const int MaxTorchLights = 16;
+
+    /// <summary>
+    /// Target screen-space Bayer dither fade (0 = opaque, 1 = invisible) for
+    /// walls/pillars/doors occluding a hero, creature, or object on their North side.
+    /// At 0.75 (12/16 pixels cleared), heroes/enemies/objects behind even thick multi-tile walls
+    /// show through crisply without alpha stacking, while ~25% of the stone wall stays visible.
+    /// </summary>
+    public const float OccludedWallTransparency = 0.75f;
+
+    private static readonly StringName ParamAlbedoColor = new("albedo_color");
+    private static readonly StringName ParamAlbedoTex = new("albedo_tex");
+    private static readonly StringName ParamUseAlbedoTex = new("use_albedo_tex");
+    private static readonly StringName ParamRoughnessVal = new("roughness_val");
+    private static readonly StringName ParamMetallicVal = new("metallic_val");
+    private static readonly StringName ParamEmissionColor = new("emission_color");
+    private static readonly StringName ParamEmissionEnergy = new("emission_energy");
+    private static readonly StringName ParamWallFade = new("wall_fade");
+
+    private const float WallFadeOutSpeed = 12.0f;
+    private const float WallFadeInSpeed = 7.0f;
+    private const float WallOccluderHeight = 3.4f;
+    private const float PillarOccluderHeight = 3.75f;
+    private const float MaxOccluderHeight = 3.75f;
+    private const float OcclusionCullHalfWidthX = 18.0f;
+    private const float OcclusionCullHalfDepthZ = 14.0f;
+
+    private sealed class OccludableWallEntry
+    {
+        public required int GridX { get; init; }
+        public required int GridZ { get; init; }
+        public required Vector2 WorldCenter { get; init; }
+        public required float HalfExtent { get; init; }
+        public required float Height { get; init; }
+        public required bool IsSecretWall { get; init; }
+        public required List<MeshInstance3D> Meshes { get; init; }
+        public float CurrentTransparency { get; set; }
+        public float TargetTransparency { get; set; }
+        public bool IsRemoved { get; set; }
+    }
 
     private sealed class TorchVisual
     {
@@ -50,6 +92,8 @@ public partial class DungeonRenderer : Node3D
     private PackedScene? _teleporterPadScene;
     private PackedScene? _exitStairsScene;
     private PackedScene? _wallTorchScene;
+    private Shader? _wallOccluderShader;
+    private readonly Dictionary<StandardMaterial3D, ShaderMaterial> _wallFadeMaterialCache = new();
 
     private BoxMesh? _fallbackWallMesh;
     private BoxMesh? _fallbackDoorMesh;
@@ -71,6 +115,13 @@ public partial class DungeonRenderer : Node3D
     private readonly Dictionary<Vector2I, Node3D> _crackedWallNodes = new(8);
     private readonly Dictionary<Vector2I, Node3D> _secretWallNodes = new(8);
     private readonly Dictionary<int, List<Node3D>> _doorGroupNodes = new(8);
+    private readonly List<OccludableWallEntry> _occludableWalls = new(256);
+    private readonly List<Vector2> _staticFloorObjectPositions = new(16);
+    private readonly List<DungeonRoomRect> _secretRooms = new(4);
+    private readonly List<bool> _secretRoomRevealed = new(4);
+    private OccludableWallEntry?[]? _wallGrid;
+    private int _wallGridWidth;
+    private int _wallGridHeight;
 
     private float _elapsedTime;
 
@@ -129,12 +180,248 @@ public partial class DungeonRenderer : Node3D
         _currentMap = map;
         ClearCurrentFloorGeometry();
 
+        _wallGridWidth = map.Width;
+        _wallGridHeight = map.Height;
+        _wallGrid = new OccludableWallEntry?[map.Width * map.Height];
+
+        IReadOnlyList<DungeonRoomRect> rooms = map.Rooms;
+        for (int i = 0; i < rooms.Count; i++)
+        {
+            if (rooms[i].IsSecretRoom)
+            {
+                _secretRooms.Add(rooms[i]);
+                _secretRoomRevealed.Add(false);
+            }
+        }
+
         _floorGeometryRoot = new Node3D { Name = $"DungeonFloor_{map.FloorNumber}" };
         AddChild(_floorGeometryRoot);
 
         BuildStoneFloor(_floorGeometryRoot, map);
         BuildTileGeometry(_floorGeometryRoot, map);
         BuildTorches(_floorGeometryRoot, map);
+    }
+
+    /// <summary>
+    /// Smoothly fades walls, pillars, doors, and mounted wall torches that visually occlude
+    /// living heroes, active enemies, generators, pickups, turrets, soul stones, or floor objects
+    /// on their North side from the angled 2.5D camera's viewpoint.
+    /// </summary>
+    public void UpdateWallTransparency(
+        Camera3D? camera,
+        GameSimulation? simulation,
+        float alpha,
+        float delta)
+    {
+        if (_currentMap == null
+            || _wallGrid == null
+            || _occludableWalls.Count == 0
+            || camera == null
+            || !camera.IsInsideTree()
+            || simulation == null)
+        {
+            return;
+        }
+
+        float dt = MathF.Max(0.0f, delta);
+        Vector3 camPos = camera.GlobalPosition;
+        if (camPos.Y <= 0.5f)
+        {
+            return;
+        }
+
+        Vector2 camFocusXZ = camera is SharedCamera sharedCam
+            ? new Vector2(sharedCam.CurrentFocus.X, sharedCam.CurrentFocus.Z)
+            : new Vector2(camPos.X, camPos.Z - GameSimulation.DefaultCameraOffset.Z);
+
+        // Reset all wall targets to opaque for this frame.
+        for (int i = 0; i < _occludableWalls.Count; i++)
+        {
+            _occludableWalls[i].TargetTransparency = 0.0f;
+        }
+
+        UpdateSecretRoomRevealStates(_currentMap, simulation);
+
+        // 1. Living heroes (always reveal occluding walls, even an unrevealed SecretWall if a hero is behind it).
+        IReadOnlyList<SimHeroState> heroes = simulation.Heroes;
+        for (int i = 0; i < heroes.Count; i++)
+        {
+            SimHeroState hero = heroes[i];
+            if (!hero.IsActive || !hero.IsAlive)
+            {
+                continue;
+            }
+
+            Vector2 heroPos = hero.PrevPosition.Lerp(hero.Position, alpha);
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                heroPos,
+                entityBaseY: 0.30f,
+                entityRadius: 0.72f,
+                allowSecretWallFade: true);
+        }
+
+        // 2. Active enemies / creatures.
+        IReadOnlyList<SimEnemyState> enemies = simulation.Enemies.Enemies;
+        for (int i = 0; i < enemies.Count; i++)
+        {
+            SimEnemyState enemy = enemies[i];
+            if (!enemy.IsAlive)
+            {
+                continue;
+            }
+
+            Vector2 enemyPos = enemy.PrevPosition.Lerp(enemy.Position, alpha);
+            if (IsInsideUnrevealedSecretRoom(_currentMap, enemyPos))
+            {
+                continue;
+            }
+
+            float radius = MathF.Max(0.60f, enemy.CollisionRadius * 1.15f);
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                enemyPos,
+                entityBaseY: 0.30f,
+                entityRadius: radius,
+                allowSecretWallFade: false);
+        }
+
+        // 3. Active enemy generators.
+        IReadOnlyList<SimGeneratorState> generators = simulation.Generators.Generators;
+        for (int i = 0; i < generators.Count; i++)
+        {
+            SimGeneratorState gen = generators[i];
+            if (!gen.IsAlive || IsInsideUnrevealedSecretRoom(_currentMap, gen.Position))
+            {
+                continue;
+            }
+
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                gen.Position,
+                entityBaseY: 0.35f,
+                entityRadius: 0.85f,
+                allowSecretWallFade: false);
+        }
+
+        // 4. Active floor pickups (food, potions, gold, keys, upgrades, amulets, chests).
+        IReadOnlyList<SimFloorPickup> pickups = simulation.Potions.FloorPickups;
+        for (int i = 0; i < pickups.Count; i++)
+        {
+            SimFloorPickup pickup = pickups[i];
+            if (!pickup.IsActive || IsInsideUnrevealedSecretRoom(_currentMap, pickup.Position))
+            {
+                continue;
+            }
+
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                pickup.Position,
+                entityBaseY: 0.20f,
+                entityRadius: 0.55f,
+                allowSecretWallFade: false);
+        }
+
+        // 5. Active Imp Turrets.
+        IReadOnlyList<SimImpTurret> turrets = simulation.Potions.ImpTurrets;
+        for (int i = 0; i < turrets.Count; i++)
+        {
+            SimImpTurret turret = turrets[i];
+            if (!turret.IsActive)
+            {
+                continue;
+            }
+
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                turret.Position,
+                entityBaseY: 0.25f,
+                entityRadius: 0.60f,
+                allowSecretWallFade: false);
+        }
+
+        // 6. Active Soul Stones (fallen co-op heroes).
+        IReadOnlyList<SimSoulStone> soulStones = simulation.SoulStones;
+        for (int i = 0; i < soulStones.Count; i++)
+        {
+            SimSoulStone stone = soulStones[i];
+            if (!stone.IsActive)
+            {
+                continue;
+            }
+
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                stone.Position,
+                entityBaseY: 0.20f,
+                entityRadius: 0.65f,
+                allowSecretWallFade: true);
+        }
+
+        // 7. Static interactive floor objects (teleporters, exit stairs, warps, treasure portals).
+        for (int i = 0; i < _staticFloorObjectPositions.Count; i++)
+        {
+            Vector2 objPos = _staticFloorObjectPositions[i];
+            if (IsInsideUnrevealedSecretRoom(_currentMap, objPos))
+            {
+                continue;
+            }
+
+            MarkOccludingWallsForEntity(
+                _currentMap,
+                camPos,
+                camFocusXZ,
+                objPos,
+                entityBaseY: 0.15f,
+                entityRadius: 0.80f,
+                allowSecretWallFade: false);
+        }
+
+        // Smoothly interpolate each wall's transparency and apply to its MeshInstance3D descendants.
+        float fadeOutAlpha = 1.0f - MathF.Exp(-WallFadeOutSpeed * dt);
+        float fadeInAlpha = 1.0f - MathF.Exp(-WallFadeInSpeed * dt);
+
+        for (int i = 0; i < _occludableWalls.Count; i++)
+        {
+            OccludableWallEntry entry = _occludableWalls[i];
+            if (entry.IsRemoved)
+            {
+                continue;
+            }
+
+            float target = entry.TargetTransparency;
+            float current = entry.CurrentTransparency;
+            if (MathF.Abs(target - current) < 0.0005f)
+            {
+                continue;
+            }
+
+            float blend = target > current ? fadeOutAlpha : fadeInAlpha;
+            float next = Mathf.Lerp(current, target, blend);
+            if (target == 0.0f && next < 0.005f)
+            {
+                next = 0.0f;
+            }
+            else if (MathF.Abs(target - next) < 0.005f)
+            {
+                next = target;
+            }
+
+            entry.CurrentTransparency = next;
+            ApplyEntryTransparency(entry, next);
+        }
     }
 
     /// <summary>
@@ -200,6 +487,7 @@ public partial class DungeonRenderer : Node3D
                         {
                             if (GodotObject.IsInstanceValid(nodes[n]))
                             {
+                                RemoveOccludableWallAtWorld(map, nodes[n].Position);
                                 nodes[n].Visible = false;
                                 nodes[n].QueueFree();
                             }
@@ -236,6 +524,7 @@ public partial class DungeonRenderer : Node3D
                             node.QueueFree();
                         }
 
+                        RemoveOccludableWall(cell.X, cell.Y);
                         _crackedWallNodes.Remove(cell);
                     }
                 }
@@ -267,6 +556,7 @@ public partial class DungeonRenderer : Node3D
                             node.QueueFree();
                         }
 
+                        RemoveOccludableWall(cell.X, cell.Y);
                         _secretWallNodes.Remove(cell);
                     }
                 }
@@ -290,6 +580,11 @@ public partial class DungeonRenderer : Node3D
                         Node3D doorNode = doorNodes[i];
                         if (GodotObject.IsInstanceValid(doorNode))
                         {
+                            if (_currentMap != null)
+                            {
+                                RemoveOccludableWallAtWorld(_currentMap, doorNode.Position);
+                            }
+
                             doorNode.Visible = false;
                             doorNode.QueueFree();
                         }
@@ -317,6 +612,7 @@ public partial class DungeonRenderer : Node3D
                         wallNode.QueueFree();
                     }
 
+                    RemoveOccludableWall(tileCoord.X, tileCoord.Y);
                     _crackedWallNodes.Remove(tileCoord);
                 }
 
@@ -339,6 +635,7 @@ public partial class DungeonRenderer : Node3D
                         secretNode.QueueFree();
                     }
 
+                    RemoveOccludableWall(tileCoord.X, tileCoord.Y);
                     _secretWallNodes.Remove(tileCoord);
                 }
 
@@ -376,6 +673,12 @@ public partial class DungeonRenderer : Node3D
         _teleporterPadScene = ResourceLoader.Load<PackedScene>(TeleporterPadPath);
         _exitStairsScene = ResourceLoader.Load<PackedScene>(ExitStairsPath);
         _wallTorchScene = ResourceLoader.Load<PackedScene>(WallTorchPath);
+        _wallOccluderShader = ResourceLoader.Load<Shader>(WallOccluderShaderPath);
+
+        if (_wallOccluderShader == null)
+        {
+            GD.PushWarning($"DungeonRenderer: Could not load wall occluder shader at '{WallOccluderShaderPath}'.");
+        }
 
         if (_floorTexture == null)
         {
@@ -433,6 +736,13 @@ public partial class DungeonRenderer : Node3D
         _crackedWallNodes.Clear();
         _secretWallNodes.Clear();
         _doorGroupNodes.Clear();
+        _occludableWalls.Clear();
+        _staticFloorObjectPositions.Clear();
+        _secretRooms.Clear();
+        _secretRoomRevealed.Clear();
+        _wallGrid = null;
+        _wallGridWidth = 0;
+        _wallGridHeight = 0;
     }
 
     private void BuildStoneFloor(Node3D parent, DungeonMap map)
@@ -490,6 +800,14 @@ public partial class DungeonRenderer : Node3D
                             CreateFallbackWallMesh,
                             modelScale: new Vector3(1.0f, 1.0f, 2.0f));
                         tilesRoot.AddChild(wallNode);
+                        RegisterOccludableWall(
+                            gx,
+                            gz,
+                            worldXZ,
+                            halfExtent: DungeonMap.TileSize * 0.5f,
+                            height: WallOccluderHeight,
+                            isSecretWall: false,
+                            wallNode);
                         break;
                     }
 
@@ -513,6 +831,14 @@ public partial class DungeonRenderer : Node3D
 
                         tilesRoot.AddChild(crackedNode);
                         _crackedWallNodes[new Vector2I(gx, gz)] = crackedNode;
+                        RegisterOccludableWall(
+                            gx,
+                            gz,
+                            worldXZ,
+                            halfExtent: DungeonMap.TileSize * 0.5f,
+                            height: WallOccluderHeight,
+                            isSecretWall: false,
+                            crackedNode);
                         break;
                     }
 
@@ -535,6 +861,14 @@ public partial class DungeonRenderer : Node3D
                         AddSecretWallSubtleHint(secretNode);
                         tilesRoot.AddChild(secretNode);
                         _secretWallNodes[new Vector2I(gx, gz)] = secretNode;
+                        RegisterOccludableWall(
+                            gx,
+                            gz,
+                            worldXZ,
+                            halfExtent: DungeonMap.TileSize * 0.5f,
+                            height: WallOccluderHeight,
+                            isSecretWall: true,
+                            secretNode);
                         break;
                     }
 
@@ -546,6 +880,14 @@ public partial class DungeonRenderer : Node3D
                             tilePos,
                             CreateFallbackPillarMesh);
                         tilesRoot.AddChild(pillarNode);
+                        RegisterOccludableWall(
+                            gx,
+                            gz,
+                            worldXZ,
+                            halfExtent: 0.62f,
+                            height: PillarOccluderHeight,
+                            isSecretWall: false,
+                            pillarNode);
                         break;
                     }
 
@@ -577,6 +919,14 @@ public partial class DungeonRenderer : Node3D
                         }
 
                         groupList.Add(doorNode);
+                        RegisterOccludableWall(
+                            gx,
+                            gz,
+                            worldXZ,
+                            halfExtent: DungeonMap.TileSize * 0.5f,
+                            height: WallOccluderHeight,
+                            isSecretWall: false,
+                            doorNode);
                         break;
                     }
 
@@ -600,6 +950,7 @@ public partial class DungeonRenderer : Node3D
                             baseScale: 0.78f,
                             baseEnergy: 1.8f,
                             phase: ringIndex++ * 1.1f);
+                        _staticFloorObjectPositions.Add(worldXZ);
                         break;
                     }
 
@@ -624,6 +975,7 @@ public partial class DungeonRenderer : Node3D
                                 phase: ringIndex++ * 1.1f);
                         }
 
+                        _staticFloorObjectPositions.Add(worldXZ);
                         break;
                     }
 
@@ -645,6 +997,7 @@ public partial class DungeonRenderer : Node3D
                             baseScale: 0.52f,
                             baseEnergy: 2.4f,
                             phase: ringIndex++ * 1.1f);
+                        _staticFloorObjectPositions.Add(worldXZ);
                         break;
                     }
 
@@ -658,6 +1011,7 @@ public partial class DungeonRenderer : Node3D
                             baseScale: 0.88f,
                             baseEnergy: 2.4f,
                             phase: ringIndex++ * 1.1f);
+                        _staticFloorObjectPositions.Add(worldXZ);
                         break;
                     }
                 }
@@ -752,6 +1106,11 @@ public partial class DungeonRenderer : Node3D
                 Phase = i * 1.37f,
                 BaseEnergy = baseEnergy,
             });
+
+            // Link torch meshes to the wall tile they are mounted on so torches fade with their wall.
+            Vector2 wallCenterApprox = tp.Position - normal * (DungeonMap.TileSize * 0.48f);
+            Vector2I wallCell = map.WorldToGrid(wallCenterApprox);
+            AttachMeshesToWallCell(wallCell.X, wallCell.Y, torchRoot);
         }
     }
 
@@ -968,5 +1327,405 @@ public partial class DungeonRenderer : Node3D
         return kind == DungeonTileKind.Wall
             || kind == DungeonTileKind.Void
             || kind == DungeonTileKind.LockedDoor;
+    }
+
+    private void RegisterOccludableWall(
+        int gx,
+        int gz,
+        Vector2 worldCenter,
+        float halfExtent,
+        float height,
+        bool isSecretWall,
+        Node3D root)
+    {
+        if (_wallGrid == null || (uint)gx >= (uint)_wallGridWidth || (uint)gz >= (uint)_wallGridHeight)
+        {
+            return;
+        }
+
+        var meshes = new List<MeshInstance3D>(4);
+        CollectAndPrepareOccluderMeshes(root, meshes);
+        if (meshes.Count == 0)
+        {
+            return;
+        }
+
+        var entry = new OccludableWallEntry
+        {
+            GridX = gx,
+            GridZ = gz,
+            WorldCenter = worldCenter,
+            HalfExtent = halfExtent,
+            Height = height,
+            IsSecretWall = isSecretWall,
+            Meshes = meshes,
+        };
+
+        _wallGrid[gz * _wallGridWidth + gx] = entry;
+        _occludableWalls.Add(entry);
+    }
+
+    private void AttachMeshesToWallCell(int gx, int gz, Node3D root)
+    {
+        if (_wallGrid == null || (uint)gx >= (uint)_wallGridWidth || (uint)gz >= (uint)_wallGridHeight)
+        {
+            return;
+        }
+
+        OccludableWallEntry? entry = _wallGrid[gz * _wallGridWidth + gx];
+        if (entry == null || entry.IsRemoved)
+        {
+            return;
+        }
+
+        CollectAndPrepareOccluderMeshes(root, entry.Meshes);
+    }
+
+    private void RemoveOccludableWallAtWorld(DungeonMap map, Vector3 worldPos)
+    {
+        Vector2I cell = map.WorldToGrid(new Vector2(worldPos.X, worldPos.Z));
+        RemoveOccludableWall(cell.X, cell.Y);
+    }
+
+    private void RemoveOccludableWall(int gx, int gz)
+    {
+        if (_wallGrid == null || (uint)gx >= (uint)_wallGridWidth || (uint)gz >= (uint)_wallGridHeight)
+        {
+            return;
+        }
+
+        int idx = gz * _wallGridWidth + gx;
+        OccludableWallEntry? entry = _wallGrid[idx];
+        if (entry != null)
+        {
+            entry.IsRemoved = true;
+            _wallGrid[idx] = null;
+        }
+    }
+
+    private void CollectAndPrepareOccluderMeshes(Node node, List<MeshInstance3D> results)
+    {
+        if (node is MeshInstance3D meshInst && ApplyWallOccluderShader(meshInst))
+        {
+            results.Add(meshInst);
+        }
+
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            CollectAndPrepareOccluderMeshes(node.GetChild(i), results);
+        }
+    }
+
+    private bool ApplyWallOccluderShader(MeshInstance3D meshInst)
+    {
+        if (_wallOccluderShader == null)
+        {
+            return false;
+        }
+
+        bool convertedAny = false;
+
+        if (meshInst.MaterialOverride is StandardMaterial3D overrideStd
+            && overrideStd.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
+        {
+            meshInst.MaterialOverride = GetOrCreateWallFadeMaterial(overrideStd);
+            convertedAny = true;
+        }
+        else if (meshInst.Mesh != null)
+        {
+            int surfaceCount = meshInst.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfaceCount; s++)
+            {
+                Material? activeMat = meshInst.GetActiveMaterial(s);
+                if (activeMat is StandardMaterial3D stdMat
+                    && stdMat.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
+                {
+                    meshInst.SetSurfaceOverrideMaterial(s, GetOrCreateWallFadeMaterial(stdMat));
+                    convertedAny = true;
+                }
+            }
+        }
+
+        if (convertedAny)
+        {
+            meshInst.SetInstanceShaderParameter(ParamWallFade, 0.0f);
+        }
+
+        return convertedAny;
+    }
+
+    private ShaderMaterial GetOrCreateWallFadeMaterial(StandardMaterial3D source)
+    {
+        if (_wallFadeMaterialCache.TryGetValue(source, out ShaderMaterial? cached))
+        {
+            return cached;
+        }
+
+        var mat = new ShaderMaterial
+        {
+            Shader = _wallOccluderShader,
+        };
+        mat.SetShaderParameter(ParamAlbedoColor, source.AlbedoColor);
+        if (source.AlbedoTexture != null)
+        {
+            mat.SetShaderParameter(ParamAlbedoTex, source.AlbedoTexture);
+            mat.SetShaderParameter(ParamUseAlbedoTex, 1.0f);
+        }
+        else
+        {
+            mat.SetShaderParameter(ParamUseAlbedoTex, 0.0f);
+        }
+
+        mat.SetShaderParameter(ParamRoughnessVal, source.Roughness);
+        mat.SetShaderParameter(ParamMetallicVal, source.Metallic);
+        if (source.EmissionEnabled)
+        {
+            mat.SetShaderParameter(ParamEmissionColor, source.Emission);
+            mat.SetShaderParameter(ParamEmissionEnergy, source.EmissionEnergyMultiplier);
+        }
+        else
+        {
+            mat.SetShaderParameter(ParamEmissionColor, Colors.Black);
+            mat.SetShaderParameter(ParamEmissionEnergy, 0.0f);
+        }
+
+        _wallFadeMaterialCache[source] = mat;
+        return mat;
+    }
+
+    private void UpdateSecretRoomRevealStates(DungeonMap map, GameSimulation simulation)
+    {
+        for (int r = 0; r < _secretRooms.Count; r++)
+        {
+            if (_secretRoomRevealed[r])
+            {
+                continue;
+            }
+
+            DungeonRoomRect room = _secretRooms[r];
+            bool revealed = false;
+
+            // Check if any living hero is inside the secret room.
+            IReadOnlyList<SimHeroState> heroes = simulation.Heroes;
+            for (int h = 0; h < heroes.Count; h++)
+            {
+                SimHeroState hero = heroes[h];
+                if (!hero.IsActive || !hero.IsAlive)
+                {
+                    continue;
+                }
+
+                Vector2I hc = map.WorldToGrid(hero.Position);
+                if (hc.X >= room.X && hc.X < room.X + room.Width
+                    && hc.Y >= room.Z && hc.Y < room.Z + room.Height)
+                {
+                    revealed = true;
+                    break;
+                }
+            }
+
+            // Or check if any secret wall bordering this room has been opened.
+            if (!revealed)
+            {
+                int minX = Math.Max(0, room.X - 1);
+                int maxX = Math.Min(map.Width - 1, room.X + room.Width);
+                int minZ = Math.Max(0, room.Z - 1);
+                int maxZ = Math.Min(map.Height - 1, room.Z + room.Height);
+
+                for (int gz = minZ; gz <= maxZ && !revealed; gz++)
+                {
+                    for (int gx = minX; gx <= maxX; gx++)
+                    {
+                        DungeonTile tile = map.GetTile(gx, gz);
+                        if (tile.Kind == DungeonTileKind.SecretWall && tile.IsOpen)
+                        {
+                            revealed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (revealed)
+            {
+                _secretRoomRevealed[r] = true;
+            }
+        }
+    }
+
+    private bool IsInsideUnrevealedSecretRoom(DungeonMap map, Vector2 worldPos)
+    {
+        if (_secretRooms.Count == 0)
+        {
+            return false;
+        }
+
+        Vector2I cell = map.WorldToGrid(worldPos);
+        for (int i = 0; i < _secretRooms.Count; i++)
+        {
+            if (_secretRoomRevealed[i])
+            {
+                continue;
+            }
+
+            DungeonRoomRect room = _secretRooms[i];
+            if (cell.X >= room.X && cell.X < room.X + room.Width
+                && cell.Y >= room.Z && cell.Y < room.Z + room.Height)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void MarkOccludingWallsForEntity(
+        DungeonMap map,
+        Vector3 camPos,
+        Vector2 camFocusXZ,
+        Vector2 entityPos,
+        float entityBaseY,
+        float entityRadius,
+        bool allowSecretWallFade)
+    {
+        if (_wallGrid == null)
+        {
+            return;
+        }
+
+        // Skip entities far outside the visible camera neighborhood.
+        if (MathF.Abs(entityPos.X - camFocusXZ.X) > OcclusionCullHalfWidthX
+            || MathF.Abs(entityPos.Y - camFocusXZ.Y) > OcclusionCullHalfDepthZ)
+        {
+            return;
+        }
+
+        Vector3 rayOrigin = new(entityPos.X, entityBaseY, entityPos.Y);
+        Vector3 rayDelta = camPos - rayOrigin;
+        if (rayDelta.Y <= 0.1f)
+        {
+            return;
+        }
+
+        float tTop = Math.Clamp((MaxOccluderHeight - entityBaseY) / rayDelta.Y, 0.0f, 1.0f);
+        Vector2 rayEndXZ = new(
+            entityPos.X + rayDelta.X * tTop,
+            entityPos.Y + rayDelta.Z * tTop);
+
+        float padWorld = entityRadius + DungeonMap.TileSize * 0.5f;
+        float minWorldX = MathF.Min(entityPos.X, rayEndXZ.X) - padWorld;
+        float maxWorldX = MathF.Max(entityPos.X, rayEndXZ.X) + padWorld;
+        float minWorldZ = entityPos.Y;
+        float maxWorldZ = MathF.Max(entityPos.Y, rayEndXZ.Y) + DungeonMap.TileSize * 0.5f;
+
+        Vector2I minCell = map.WorldToGrid(new Vector2(minWorldX, minWorldZ));
+        Vector2I maxCell = map.WorldToGrid(new Vector2(maxWorldX, maxWorldZ));
+
+        int gxStart = Math.Clamp(minCell.X, 0, _wallGridWidth - 1);
+        int gxEnd = Math.Clamp(maxCell.X, 0, _wallGridWidth - 1);
+        int gzStart = Math.Clamp(minCell.Y, 0, _wallGridHeight - 1);
+        int gzEnd = Math.Clamp(maxCell.Y, 0, _wallGridHeight - 1);
+
+        for (int gz = gzStart; gz <= gzEnd; gz++)
+        {
+            int rowOffset = gz * _wallGridWidth;
+            for (int gx = gxStart; gx <= gxEnd; gx++)
+            {
+                OccludableWallEntry? entry = _wallGrid[rowOffset + gx];
+                if (entry == null || entry.IsRemoved || entry.TargetTransparency >= OccludedWallTransparency)
+                {
+                    continue;
+                }
+
+                if (entry.IsSecretWall && !allowSecretWallFade)
+                {
+                    continue;
+                }
+
+                // Only fade walls that lie South of (in front of) the entity toward the camera.
+                if (entry.WorldCenter.Y <= entityPos.Y)
+                {
+                    continue;
+                }
+
+                float padX = entry.HalfExtent + entityRadius;
+                float padZ = entry.HalfExtent + 0.15f;
+                if (RayIntersectsWallBox(rayOrigin, rayDelta, entry.WorldCenter, padX, padZ, entry.Height))
+                {
+                    entry.TargetTransparency = OccludedWallTransparency;
+                }
+            }
+        }
+    }
+
+    private static bool RayIntersectsWallBox(
+        Vector3 rayOrigin,
+        Vector3 rayDelta,
+        Vector2 wallCenter,
+        float padX,
+        float padZ,
+        float wallHeight)
+    {
+        float tMin = 0.0f;
+        float tMax = 1.0f;
+
+        if (!ClipSlab(rayOrigin.X, rayDelta.X, wallCenter.X - padX, wallCenter.X + padX, ref tMin, ref tMax))
+        {
+            return false;
+        }
+
+        if (!ClipSlab(rayOrigin.Y, rayDelta.Y, 0.0f, wallHeight, ref tMin, ref tMax))
+        {
+            return false;
+        }
+
+        if (!ClipSlab(rayOrigin.Z, rayDelta.Z, wallCenter.Y - padZ, wallCenter.Y + padZ, ref tMin, ref tMax))
+        {
+            return false;
+        }
+
+        return tMax > tMin;
+    }
+
+    private static bool ClipSlab(float origin, float delta, float minB, float maxB, ref float tMin, ref float tMax)
+    {
+        if (MathF.Abs(delta) < 1e-6f)
+        {
+            return origin >= minB && origin <= maxB;
+        }
+
+        float invD = 1.0f / delta;
+        float t1 = (minB - origin) * invD;
+        float t2 = (maxB - origin) * invD;
+        if (t1 > t2)
+        {
+            (t1, t2) = (t2, t1);
+        }
+
+        if (t1 > tMin)
+        {
+            tMin = t1;
+        }
+
+        if (t2 < tMax)
+        {
+            tMax = t2;
+        }
+
+        return tMin <= tMax;
+    }
+
+    private static void ApplyEntryTransparency(OccludableWallEntry entry, float transparency)
+    {
+        List<MeshInstance3D> meshes = entry.Meshes;
+        for (int i = 0; i < meshes.Count; i++)
+        {
+            MeshInstance3D mesh = meshes[i];
+            if (GodotObject.IsInstanceValid(mesh))
+            {
+                mesh.SetInstanceShaderParameter(ParamWallFade, transparency);
+            }
+        }
     }
 }
