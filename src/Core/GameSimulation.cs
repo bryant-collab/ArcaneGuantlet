@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Entities;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Core;
@@ -37,6 +38,19 @@ public enum SimEventKind : byte
     SoloContinuePrompted = 22,
     RunOver = 23,
     AegisWardBlocked = 24,
+    FloorLoaded = 25,
+    DoorUnlocked = 26,
+    WallCracked = 27,
+    WallBroken = 28,
+    SecretWallRevealed = 29,
+    HeroTeleported = 30,
+    BossDefeated = 31,
+    FloorTransitioned = 32,
+    ExitWarpTriggered = 33,
+    TreasureRoomEntered = 34,
+    TreasureRoomEnded = 35,
+    CampaignVictory = 36,
+    EndlessLoopStarted = 37,
 }
 
 /// <summary>
@@ -171,6 +185,12 @@ public sealed class SimHeroState
     /// <summary>Number of co-op Soul Stone revives used by this hero in the current level.</summary>
     public int LevelReviveCount { get; internal set; }
 
+    /// <summary>Remaining cooldown before this hero can trigger a dungeon teleporter pad again.</summary>
+    public float TeleporterCooldown { get; internal set; }
+
+    /// <summary>True while the hero remains on an arrival teleporter pad and must step off to re-arm it.</summary>
+    public bool IsOnTeleporterPad { get; internal set; }
+
     internal void ClearPermanentUpgrades()
     {
         IronbarkStacks = 0;
@@ -235,6 +255,9 @@ public sealed class GameSimulation
     public const int CoopReviveEscalationCost = 500;
     public const int SoloContinueBaseScoreCost = 1000;
     public const int MirrorRuneBounceCount = 3;
+    public const int CampaignFinalFloor = 20;
+    public const float TreasureRoomDuration = 25.0f;
+    public const float FloorTriggerRadius = 0.85f;
 
     private const float MotionEpsilonSq = 0.0001f;
 
@@ -245,6 +268,9 @@ public sealed class GameSimulation
     private int _consumedPetrifyWaveCount;
 
     public uint CurrentTick { get; private set; }
+    public ulong RunSeed { get; private set; }
+    public int CurrentFloor { get; private set; } = 1;
+    public DungeonMap? CurrentMap { get; private set; }
     public DeterministicRng Rng { get; }
     public Rect2 PlayableBounds { get; private set; }
     public bool FriendlyFireEnabled { get; set; }
@@ -253,6 +279,13 @@ public sealed class GameSimulation
     public bool IsAwaitingSoloContinue { get; private set; }
     public int SoloContinueCount { get; private set; }
     public int NextSoloContinueCost => SoloContinueBaseScoreCost * (1 << Math.Min(SoloContinueCount, 20));
+    public bool IsInTreasureRoom { get; private set; }
+    public float TreasureRoomTimer { get; private set; }
+    public int TreasureReturnFloor { get; private set; }
+    public bool IsCampaignVictoryPromptActive { get; private set; }
+    public bool IsCampaignCompleted { get; private set; }
+    public bool IsEndlessLoop { get; private set; }
+    public bool IsRunVictoryComplete { get; private set; }
 
     public int ActivePlayerCount
     {
@@ -290,6 +323,7 @@ public sealed class GameSimulation
 
     public GameSimulation(ulong seed, Rect2 playableBounds)
     {
+        RunSeed = seed;
         Rng = new DeterministicRng(seed);
         PlayableBounds = playableBounds.Abs();
         RoomExitPosition = ComputeDefaultExitPosition(PlayableBounds);
@@ -308,6 +342,168 @@ public sealed class GameSimulation
     {
         PlayableBounds = playableBounds.Abs();
         RoomExitPosition = ComputeDefaultExitPosition(PlayableBounds);
+    }
+
+    /// <summary>
+    /// Deterministically generates and loads the specified dungeon floor using <see cref="RunSeed"/>.
+    /// </summary>
+    public DungeonMap LoadFloor(int floorNumber, bool preserveHeroState = true)
+    {
+        DungeonMap map = DungeonGenerator.GenerateFloor(RunSeed, floorNumber);
+        LoadDungeonMap(map, preserveHeroState);
+        return map;
+    }
+
+    /// <summary>
+    /// Replaces the active dungeon floor with <paramref name="map"/>, clearing transient entities,
+    /// repositioning active living heroes to the start room, spawning floor generators/enemies/pickups,
+    /// and emitting <see cref="SimEventKind.FloorLoaded"/>.
+    /// </summary>
+    public void LoadDungeonMap(DungeonMap map, bool preserveHeroState = true)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+
+        Projectiles.ClearAll();
+        Potions.ClearAll();
+        Enemies.ClearAll();
+        Generators.ClearAll();
+        _consumedPotionBlastCount = 0;
+        _consumedPetrifyWaveCount = 0;
+
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            _soulStones[i].Clear();
+        }
+
+        HexedHeroSlot = -1;
+        ResetLevelReviveCounters();
+
+        CurrentMap = map;
+        CurrentFloor = map.FloorNumber;
+        SetPlayableBounds(map.PlayableBounds);
+        RoomExitPosition = map.ExitPosition;
+
+        IsCampaignVictoryPromptActive = false;
+        IsRunVictoryComplete = false;
+
+        if (map.IsTreasureRoom)
+        {
+            IsInTreasureRoom = true;
+            if (TreasureRoomTimer <= 0.0f)
+            {
+                TreasureRoomTimer = TreasureRoomDuration;
+            }
+
+            if (TreasureReturnFloor <= 0)
+            {
+                TreasureReturnFloor = map.FloorNumber + 1;
+            }
+        }
+        else
+        {
+            IsInTreasureRoom = false;
+            TreasureRoomTimer = 0.0f;
+            TreasureReturnFloor = 0;
+        }
+
+        if (!preserveHeroState)
+        {
+            IsCampaignCompleted = false;
+            IsEndlessLoop = false;
+        }
+
+        bool anyHeroAlive = false;
+        for (int slot = 0; slot < MaxPlayers; slot++)
+        {
+            SimHeroState hero = _heroes[slot];
+            if (!hero.IsActive)
+            {
+                continue;
+            }
+
+            if (!preserveHeroState)
+            {
+                HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
+                hero.MaxHealth = profile.MaxHealth;
+                hero.Health = profile.MaxHealth;
+                hero.IsAlive = true;
+                hero.HealthDrainTicks = 0;
+                hero.Keys = 0;
+                hero.ClearPermanentUpgrades();
+                hero.ClearTimedAmulets();
+                hero.HasSoulAnkh = false;
+                hero.Potions = Math.Min(profile.StartingPotions, hero.CarryCapacity);
+                hero.FireCooldown = 0.0f;
+                hero.MeleeCooldown = 0.0f;
+                hero.AttackPoseTimer = 0.0f;
+                hero.MeleeSwingTimer = 0.0f;
+                hero.HitFlashTimer = 0.0f;
+                hero.BloodrageTimer = 0.0f;
+                hero.ShadowstepTimer = 0.0f;
+                hero.StandStillTimer = 0.0f;
+                hero.IsStoneForm = false;
+                hero.RegenShimmerTimer = 0.0f;
+                hero.IsMoving = false;
+                hero.LastButtons = InputButtons.None;
+            }
+
+            Vector2 spawnPos = map.HeroSpawns[slot];
+            if (!map.IsWalkableWorldPosition(spawnPos, hero.CollisionRadius))
+            {
+                spawnPos = map.FindNearestWalkablePosition(spawnPos, hero.CollisionRadius);
+            }
+
+            hero.Position = spawnPos;
+            hero.PrevPosition = spawnPos;
+            hero.TeleporterCooldown = 0.0f;
+            hero.IsOnTeleporterPad = false;
+
+            if (hero.IsAlive)
+            {
+                anyHeroAlive = true;
+            }
+            else if (IsCoopMode)
+            {
+                // Keep fallen co-op teammates revivable on the new floor by placing their Soul Stone at their spawn.
+                SimSoulStone stone = _soulStones[slot];
+                stone.Position = spawnPos;
+                stone.ReviveTicks = 0;
+                stone.ReviverSlot = -1;
+                stone.IsActive = true;
+            }
+        }
+
+        if (!preserveHeroState || anyHeroAlive)
+        {
+            IsRunOver = false;
+            IsAwaitingSoloContinue = false;
+        }
+
+        for (int i = 0; i < map.GeneratorSpawns.Count; i++)
+        {
+            DungeonGeneratorSpawn gen = map.GeneratorSpawns[i];
+            SpawnGenerator(gen.Kind, gen.Tier, gen.Position);
+        }
+
+        for (int i = 0; i < map.EnemySpawns.Count; i++)
+        {
+            DungeonEnemySpawn enemy = map.EnemySpawns[i];
+            SpawnEnemy(enemy.Kind, enemy.Tier, enemy.Position);
+        }
+
+        for (int i = 0; i < map.PickupSpawns.Count; i++)
+        {
+            DungeonPickupSpawn pickup = map.PickupSpawns[i];
+            SpawnFloorPickup(pickup.Kind, pickup.Position, pickup.Value);
+        }
+
+        _events.Add(new SimEvent(
+            SimEventKind.FloorLoaded,
+            SourceSlot: -1,
+            TargetSlot: -1,
+            Position: map.HeroSpawns[0],
+            Direction: Vector2.Zero,
+            Value: map.FloorNumber));
     }
 
     private static Vector2 ComputeDefaultExitPosition(Rect2 bounds)
@@ -359,6 +555,8 @@ public sealed class GameSimulation
         hero.ClearTimedAmulets();
         hero.HasSoulAnkh = false;
         hero.LevelReviveCount = 0;
+        hero.TeleporterCooldown = 0.0f;
+        hero.IsOnTeleporterPad = false;
         hero.Potions = Math.Min(profile.StartingPotions, hero.CarryCapacity);
         hero.Score = 0;
         hero.Gold = 0;
@@ -434,6 +632,8 @@ public sealed class GameSimulation
         hero.ClearTimedAmulets();
         hero.HasSoulAnkh = false;
         hero.LevelReviveCount = 0;
+        hero.TeleporterCooldown = 0.0f;
+        hero.IsOnTeleporterPad = false;
         hero.FireCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
@@ -618,6 +818,10 @@ public sealed class GameSimulation
         Vector2 rawPos = hero.Position + aimDir * PotionConstants.DropOffsetDistance;
         Vector2 pushedPos = ResolveHeroGeneratorPushout(rawPos, radius);
         Vector2 spawnPos = ClampToPlayableBounds(pushedPos, radius);
+        if (CurrentMap != null && !CurrentMap.IsWalkableWorldPosition(spawnPos, radius))
+        {
+            spawnPos = CurrentMap.FindNearestWalkablePosition(spawnPos, radius);
+        }
 
         Potions.SpawnFloorPickup(
             droppedKind,
@@ -855,10 +1059,17 @@ public sealed class GameSimulation
         SoloContinueCount++;
         IsAwaitingSoloContinue = false;
 
+        Vector2 safeRevivePos = EnsureWalkableHeroPosition(
+            ResolveHeroGeneratorPushout(hero.Position, hero.CollisionRadius),
+            hero.CollisionRadius);
+
         hero.IsAlive = true;
         hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
         hero.HealthDrainTicks = 0;
-        hero.PrevPosition = hero.Position;
+        hero.Position = safeRevivePos;
+        hero.PrevPosition = safeRevivePos;
+        hero.TeleporterCooldown = 0.0f;
+        hero.IsOnTeleporterPad = false;
         SpillExcessInventoryInternal(hero);
 
         _events.Add(new SimEvent(
@@ -895,6 +1106,48 @@ public sealed class GameSimulation
             Direction: Vector2.Zero,
             Value: NextSoloContinueCost,
             HeroClass: hero?.HeroClass ?? HeroClass.Grokk));
+    }
+
+    /// <summary>
+    /// Continues the run into the optional Endless Loop (Floor 21+) after clearing Floor 20.
+    /// </summary>
+    public bool TryContinueEndlessLoop()
+    {
+        if (!IsCampaignVictoryPromptActive)
+        {
+            return false;
+        }
+
+        IsCampaignVictoryPromptActive = false;
+        IsEndlessLoop = true;
+        IsRunVictoryComplete = false;
+
+        int nextFloor = CampaignFinalFloor + 1;
+        _events.Add(new SimEvent(
+            SimEventKind.EndlessLoopStarted,
+            SourceSlot: -1,
+            TargetSlot: -1,
+            Position: CurrentMap?.ExitPosition ?? Vector2.Zero,
+            Direction: Vector2.Zero,
+            Value: nextFloor));
+
+        LoadFloor(nextFloor, preserveHeroState: true);
+        return true;
+    }
+
+    /// <summary>
+    /// Concludes the run with campaign victory after clearing Floor 20.
+    /// </summary>
+    public bool FinishCampaignVictory()
+    {
+        if (!IsCampaignVictoryPromptActive)
+        {
+            return false;
+        }
+
+        IsCampaignVictoryPromptActive = false;
+        IsRunVictoryComplete = true;
+        return true;
     }
 
     /// <summary>
@@ -936,6 +1189,8 @@ public sealed class GameSimulation
         hero.StandStillTimer = 0.0f;
         hero.IsStoneForm = false;
         hero.RegenShimmerTimer = 0.0f;
+        hero.TeleporterCooldown = 0.0f;
+        hero.IsOnTeleporterPad = false;
         hero.IsMoving = false;
         hero.LastButtons = InputButtons.None;
 
@@ -996,7 +1251,13 @@ public sealed class GameSimulation
         float angle = (Mathf.Tau * (index % ringSlots)) / ringSlots;
         Vector2 rawPos = origin + new Vector2(MathF.Cos(angle) * ringRadius, MathF.Sin(angle) * ringRadius);
         Vector2 pushed = ResolveHeroGeneratorPushout(rawPos, pickupRadius);
-        return ClampToPlayableBounds(pushed, pickupRadius);
+        Vector2 clamped = ClampToPlayableBounds(pushed, pickupRadius);
+        if (CurrentMap != null && !CurrentMap.IsWalkableWorldPosition(clamped, pickupRadius))
+        {
+            return CurrentMap.FindNearestWalkablePosition(clamped, pickupRadius);
+        }
+
+        return clamped;
     }
 
     private void HandleHeroDefeatedInternal(SimHeroState hero, int sourceSlot)
@@ -1006,6 +1267,11 @@ public sealed class GameSimulation
         {
             hero.HasSoulAnkh = false;
             ClearHeroTransientStateOnDeath(hero);
+            Vector2 safeRevivePos = EnsureWalkableHeroPosition(
+                ResolveHeroGeneratorPushout(hero.Position, hero.CollisionRadius),
+                hero.CollisionRadius);
+            hero.Position = safeRevivePos;
+            hero.PrevPosition = safeRevivePos;
             SpillExcessInventoryInternal(hero);
             hero.IsAlive = true;
             hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
@@ -1014,7 +1280,7 @@ public sealed class GameSimulation
                 SimEventKind.HeroRevived,
                 SourceSlot: -1,
                 TargetSlot: hero.SlotIndex,
-                Position: hero.Position,
+                Position: safeRevivePos,
                 Direction: hero.AimDirection,
                 Value: 0,
                 HeroClass: hero.HeroClass));
@@ -1036,11 +1302,18 @@ public sealed class GameSimulation
 
         if (IsCoopMode)
         {
+            // Ensure fallen hero & Soul Stone never land inside an interior wall (e.g. dying during Blink Stone).
+            Vector2 safeStonePos = EnsureWalkableHeroPosition(
+                ResolveHeroGeneratorPushout(hero.Position, hero.CollisionRadius),
+                hero.CollisionRadius);
+            hero.Position = safeStonePos;
+            hero.PrevPosition = safeStonePos;
+
             // Co-op death: spill all carried keys & vials and drop a Soul Stone.
             SpillHeroItemsInternal(hero, hero.Potions, hero.Keys);
 
             SimSoulStone stone = _soulStones[hero.SlotIndex];
-            stone.Position = hero.Position;
+            stone.Position = safeStonePos;
             stone.ReviveTicks = 0;
             stone.ReviverSlot = -1;
             stone.IsActive = true;
@@ -1049,7 +1322,7 @@ public sealed class GameSimulation
                 SimEventKind.SoulStoneDropped,
                 SourceSlot: sourceSlot,
                 TargetSlot: hero.SlotIndex,
-                Position: hero.Position,
+                Position: safeStonePos,
                 Direction: Vector2.Zero,
                 Value: 0,
                 HeroClass: hero.HeroClass));
@@ -1206,6 +1479,10 @@ public sealed class GameSimulation
         Vector2 revivePos = ClampToPlayableBounds(
             ResolveHeroGeneratorPushout(stone.Position, fallenHero.CollisionRadius),
             fallenHero.CollisionRadius);
+        if (CurrentMap != null && !CurrentMap.IsWalkableWorldPosition(revivePos, fallenHero.CollisionRadius))
+        {
+            revivePos = CurrentMap.FindNearestWalkablePosition(revivePos, fallenHero.CollisionRadius);
+        }
 
         fallenHero.ClearPermanentUpgrades();
         fallenHero.ClearTimedAmulets();
@@ -1214,6 +1491,8 @@ public sealed class GameSimulation
         fallenHero.HealthDrainTicks = 0;
         fallenHero.Position = revivePos;
         fallenHero.PrevPosition = revivePos;
+        fallenHero.TeleporterCooldown = 0.0f;
+        fallenHero.IsOnTeleporterPad = false;
         fallenHero.FireCooldown = 0.0f;
         fallenHero.MeleeCooldown = 0.0f;
         fallenHero.AttackPoseTimer = 0.0f;
@@ -1250,7 +1529,7 @@ public sealed class GameSimulation
         _consumedPotionBlastCount = 0;
         _consumedPetrifyWaveCount = 0;
 
-        if (IsAwaitingSoloContinue || IsRunOver)
+        if (IsAwaitingSoloContinue || IsRunOver || IsCampaignVictoryPromptActive || IsRunVictoryComplete)
         {
             for (int i = 0; i < MaxPlayers; i++)
             {
@@ -1261,6 +1540,17 @@ public sealed class GameSimulation
             }
 
             return;
+        }
+
+        if (IsInTreasureRoom)
+        {
+            TreasureRoomTimer = MathF.Max(0.0f, TreasureRoomTimer - FixedDelta);
+            if (TreasureRoomTimer <= 0.0f)
+            {
+                EndTreasureRoomAndAdvance(triggerSlot: -1);
+                CurrentTick++;
+                return;
+            }
         }
 
         for (int i = 0; i < MaxPlayers; i++)
@@ -1288,6 +1578,7 @@ public sealed class GameSimulation
             hero.MirrorRuneTimer = MathF.Max(0.0f, hero.MirrorRuneTimer - FixedDelta);
             hero.BlinkStoneTimer = MathF.Max(0.0f, hero.BlinkStoneTimer - FixedDelta);
             hero.InfernoSigilTimer = MathF.Max(0.0f, hero.InfernoSigilTimer - FixedDelta);
+            hero.TeleporterCooldown = MathF.Max(0.0f, hero.TeleporterCooldown - FixedDelta);
 
             if (!hero.IsAlive)
             {
@@ -1303,14 +1594,21 @@ public sealed class GameSimulation
                 continue;
             }
 
-            // If Blink Stone just expired, immediately push hero out of any overlapped generator.
+            // If Blink Stone just expired, immediately push hero out of any overlapped generator or interior wall.
             if (wasBlinkStoneActive && !hero.IsBlinkStoneActive)
             {
                 Vector2 pushedOut = ResolveHeroGeneratorPushout(hero.Position, hero.CollisionRadius);
-                hero.Position = ClampToPlayableBounds(pushedOut, hero.CollisionRadius);
+                pushedOut = ClampToPlayableBounds(pushedOut, hero.CollisionRadius);
+                if (CurrentMap != null
+                    && !CurrentMap.IsWalkableWorldPosition(pushedOut, hero.CollisionRadius, ignoresInteriorWalls: false))
+                {
+                    pushedOut = CurrentMap.FindNearestWalkablePosition(pushedOut, hero.CollisionRadius);
+                }
+
+                hero.Position = pushedOut;
             }
 
-            if (HealthDrainEnabled)
+            if (HealthDrainEnabled && !IsInTreasureRoom)
             {
                 hero.HealthDrainTicks++;
                 while (hero.HealthDrainTicks >= HealthDrainIntervalTicks && hero.IsAlive)
@@ -1342,6 +1640,48 @@ public sealed class GameSimulation
                     nextPosition = ResolveHeroGeneratorPushout(nextPosition, hero.CollisionRadius);
                 }
 
+                if (CurrentMap != null)
+                {
+                    nextPosition = CurrentMap.ResolveCircleCollision(
+                        nextPosition,
+                        hero.CollisionRadius,
+                        hero.IgnoresInteriorWalls,
+                        out Vector2I? touchedDoor,
+                        out Vector2I? touchedSecret);
+
+                    if (touchedDoor.HasValue)
+                    {
+                        DungeonTile doorTile = CurrentMap.GetTile(touchedDoor.Value.X, touchedDoor.Value.Y);
+                        if (!doorTile.IsOpen && doorTile.DoorGroupId > 0 && TryConsumeKey(hero.SlotIndex))
+                        {
+                            CurrentMap.UnlockDoorGroup(doorTile.DoorGroupId);
+                            _events.Add(new SimEvent(
+                                SimEventKind.DoorUnlocked,
+                                SourceSlot: hero.SlotIndex,
+                                TargetSlot: -1,
+                                Position: CurrentMap.GridToWorld(touchedDoor.Value.X, touchedDoor.Value.Y),
+                                Direction: Vector2.Zero,
+                                Value: doorTile.DoorGroupId,
+                                HeroClass: hero.HeroClass));
+                        }
+                    }
+
+                    if (touchedSecret.HasValue)
+                    {
+                        if (CurrentMap.RevealSecretWall(touchedSecret.Value.X, touchedSecret.Value.Y))
+                        {
+                            _events.Add(new SimEvent(
+                                SimEventKind.SecretWallRevealed,
+                                SourceSlot: hero.SlotIndex,
+                                TargetSlot: -1,
+                                Position: CurrentMap.GridToWorld(touchedSecret.Value.X, touchedSecret.Value.Y),
+                                Direction: Vector2.Zero,
+                                Value: 0,
+                                HeroClass: hero.HeroClass));
+                        }
+                    }
+                }
+
                 hero.Position = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
                 hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
                 hero.StandStillTimer = 0.0f;
@@ -1363,6 +1703,11 @@ public sealed class GameSimulation
                     hero.StandStillTimer = 0.0f;
                     hero.IsStoneForm = false;
                 }
+            }
+
+            if (CurrentMap != null)
+            {
+                TryTriggerHeroTeleporter(hero);
             }
 
             if (input.Aim.LengthSquared() > MotionEpsilonSq)
@@ -1406,10 +1751,11 @@ public sealed class GameSimulation
         ResolveFloorPickups();
         StepSoulStones();
         Potions.StepImpTurrets(FixedDelta, Projectiles, TurretTargetProvider);
-        Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng);
+        Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng, CurrentMap);
         Enemies.Step(FixedDelta, this);
 
-        Projectiles.Step(FixedDelta, PlayableBounds);
+        Projectiles.Step(FixedDelta, PlayableBounds, CurrentMap);
+        ResolveProjectileDungeonTileHits();
         ResolveLobbedBombImpacts();
         ResolveProjectileFloorPickupCollisions();
         ResolvePotionBlastsAndPetrify();
@@ -1421,6 +1767,12 @@ public sealed class GameSimulation
         Generators.PruneDestroyed();
         Projectiles.PruneInactive();
         Potions.PruneInactive();
+
+        if (TryResolveFloorTransitions())
+        {
+            CurrentTick++;
+            return;
+        }
 
         CurrentTick++;
     }
@@ -1582,6 +1934,36 @@ public sealed class GameSimulation
             if (IsInsideMeleeArc(hero.Position, swingDir, profile.MeleeRange, profile.MeleeArcCos, gen.Position, gen.CollisionRadius))
             {
                 ApplyGeneratorHitInternal(gen, meleeDamage, hero.SlotIndex);
+            }
+        }
+
+        // Hero melee vs breakable Cracked Walls and hidden Secret Walls.
+        if (CurrentMap != null)
+        {
+            float reach = profile.MeleeRange + DungeonMap.TileSize * 0.5f;
+            Vector2I minCell = CurrentMap.WorldToGrid(new Vector2(hero.Position.X - reach, hero.Position.Y - reach));
+            Vector2I maxCell = CurrentMap.WorldToGrid(new Vector2(hero.Position.X + reach, hero.Position.Y + reach));
+            for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+            {
+                for (int gx = minCell.X; gx <= maxCell.X; gx++)
+                {
+                    if (!CurrentMap.InBounds(gx, gz))
+                    {
+                        continue;
+                    }
+
+                    DungeonTile tile = CurrentMap.GetTile(gx, gz);
+                    if (tile.IsOpen || (tile.Kind != DungeonTileKind.CrackedWall && tile.Kind != DungeonTileKind.SecretWall))
+                    {
+                        continue;
+                    }
+
+                    Vector2 tileWorldPos = CurrentMap.GridToWorld(gx, gz);
+                    if (IsInsideMeleeArc(hero.Position, swingDir, profile.MeleeRange, profile.MeleeArcCos, tileWorldPos, DungeonMap.TileSize * 0.5f))
+                    {
+                        ApplyDungeonTileDamage(new Vector2I(gx, gz), meleeDamage, hero.SlotIndex);
+                    }
+                }
             }
         }
 
@@ -1866,6 +2248,11 @@ public sealed class GameSimulation
                     spawnPos = ClampToPlayableBounds(hero.Position + rotatedDir * (minHeroDist + 0.25f), enemyRadius);
                 }
 
+                if (CurrentMap != null && !CurrentMap.IsWalkableWorldPosition(spawnPos, enemyRadius))
+                {
+                    spawnPos = CurrentMap.FindNearestWalkablePosition(spawnPos, enemyRadius);
+                }
+
                 SpawnEnemy(ambushKind, tier: 1, spawnPos);
             }
 
@@ -2002,6 +2389,37 @@ public sealed class GameSimulation
                 Direction: enemy.FacingDirection,
                 Value: scoreReward,
                 EnemyKind: enemy.Kind));
+
+            if (enemy.Kind == EnemyKind.BoneDragon
+                && CurrentMap != null
+                && CurrentMap.IsBossFloor
+                && CurrentMap.IsExitLocked)
+            {
+                bool anyLivingBoss = false;
+                IReadOnlyList<SimEnemyState> activeEnemies = Enemies.Enemies;
+                for (int i = 0; i < activeEnemies.Count; i++)
+                {
+                    SimEnemyState candidate = activeEnemies[i];
+                    if (candidate.Id != enemy.Id && candidate.IsAlive && candidate.Kind == EnemyKind.BoneDragon)
+                    {
+                        anyLivingBoss = true;
+                        break;
+                    }
+                }
+
+                if (!anyLivingBoss)
+                {
+                    CurrentMap.UnlockExit();
+                    _events.Add(new SimEvent(
+                        SimEventKind.BossDefeated,
+                        SourceSlot: sourceSlot,
+                        TargetSlot: -1,
+                        Position: enemy.Position,
+                        Direction: Vector2.Zero,
+                        Value: CurrentFloor,
+                        EnemyKind: EnemyKind.BoneDragon));
+                }
+            }
         }
     }
 
@@ -2130,6 +2548,39 @@ public sealed class GameSimulation
 
                     ApplyGeneratorHitInternal(gen, blast.MagicDamage, blast.CasterSlot);
                 }
+
+                // Potion blasts also damage Cracked Walls and reveal Secret Walls within blast radius.
+                if (CurrentMap != null)
+                {
+                    float wallBlastRadius = blast.IsShotVial ? 6.5f : 9.5f;
+                    float checkRadius = wallBlastRadius + DungeonMap.TileSize * 0.5f;
+                    float checkRadiusSq = checkRadius * checkRadius;
+                    Vector2I minCell = CurrentMap.WorldToGrid(new Vector2(blast.Origin.X - checkRadius, blast.Origin.Y - checkRadius));
+                    Vector2I maxCell = CurrentMap.WorldToGrid(new Vector2(blast.Origin.X + checkRadius, blast.Origin.Y + checkRadius));
+
+                    for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+                    {
+                        for (int gx = minCell.X; gx <= maxCell.X; gx++)
+                        {
+                            if (!CurrentMap.InBounds(gx, gz))
+                            {
+                                continue;
+                            }
+
+                            DungeonTile tile = CurrentMap.GetTile(gx, gz);
+                            if (tile.IsOpen || (tile.Kind != DungeonTileKind.CrackedWall && tile.Kind != DungeonTileKind.SecretWall))
+                            {
+                                continue;
+                            }
+
+                            Vector2 tilePos = CurrentMap.GridToWorld(gx, gz);
+                            if (blast.Origin.DistanceSquaredTo(tilePos) <= checkRadiusSq)
+                            {
+                                ApplyDungeonTileDamage(new Vector2I(gx, gz), blast.MagicDamage, blast.CasterSlot);
+                            }
+                        }
+                    }
+                }
             }
 
             _consumedPotionBlastCount = blasts.Count;
@@ -2143,6 +2594,337 @@ public sealed class GameSimulation
         }
 
         _consumedPetrifyWaveCount = petrifyWaves.Count;
+    }
+
+    private Vector2 EnsureWalkableHeroPosition(Vector2 pos, float radius)
+    {
+        Vector2 clamped = ClampToPlayableBounds(pos, radius);
+        if (CurrentMap != null && !CurrentMap.IsWalkableWorldPosition(clamped, radius, ignoresInteriorWalls: false))
+        {
+            return CurrentMap.FindNearestWalkablePosition(clamped, radius);
+        }
+
+        return clamped;
+    }
+
+    private bool TryResolveFloorTransitions()
+    {
+        if (CurrentMap == null)
+        {
+            return false;
+        }
+
+        float triggerRadiusSq = FloorTriggerRadius * FloorTriggerRadius;
+
+        for (int slot = 0; slot < MaxPlayers; slot++)
+        {
+            SimHeroState hero = _heroes[slot];
+            if (!hero.IsActive || !hero.IsAlive)
+            {
+                continue;
+            }
+
+            // 1. ExitStairs
+            if (!CurrentMap.IsExitLocked
+                && hero.Position.DistanceSquaredTo(CurrentMap.ExitPosition) <= triggerRadiusSq)
+            {
+                if (IsInTreasureRoom)
+                {
+                    EndTreasureRoomAndAdvance(slot);
+                    return true;
+                }
+
+                if (CurrentFloor == CampaignFinalFloor && !IsEndlessLoop)
+                {
+                    IsCampaignVictoryPromptActive = true;
+                    IsCampaignCompleted = true;
+                    _events.Add(new SimEvent(
+                        SimEventKind.CampaignVictory,
+                        SourceSlot: slot,
+                        TargetSlot: -1,
+                        Position: CurrentMap.ExitPosition,
+                        Direction: Vector2.Zero,
+                        Value: CurrentFloor,
+                        HeroClass: hero.HeroClass));
+                    return true;
+                }
+
+                Vector2 exitPos = CurrentMap.ExitPosition;
+                int nextFloor = CurrentFloor + 1;
+                HeroClass heroClass = hero.HeroClass;
+                LoadFloor(nextFloor, preserveHeroState: true);
+                _events.Add(new SimEvent(
+                    SimEventKind.FloorTransitioned,
+                    SourceSlot: slot,
+                    TargetSlot: -1,
+                    Position: exitPos,
+                    Direction: Vector2.Zero,
+                    Value: nextFloor,
+                    HeroClass: heroClass));
+                return true;
+            }
+
+            // 2. ExitWarp
+            if (!IsInTreasureRoom
+                && CurrentMap.ExitWarpPosition.HasValue
+                && hero.Position.DistanceSquaredTo(CurrentMap.ExitWarpPosition.Value) <= triggerRadiusSq
+                && DungeonGenerator.CanWarpSafelyToFloor(CurrentFloor, CurrentMap.ExitWarpTargetFloor))
+            {
+                Vector2 warpPos = CurrentMap.ExitWarpPosition.Value;
+                int targetFloor = CurrentMap.ExitWarpTargetFloor;
+                HeroClass heroClass = hero.HeroClass;
+                _events.Add(new SimEvent(
+                    SimEventKind.ExitWarpTriggered,
+                    SourceSlot: slot,
+                    TargetSlot: -1,
+                    Position: warpPos,
+                    Direction: Vector2.Zero,
+                    Value: targetFloor,
+                    HeroClass: heroClass));
+                LoadFloor(targetFloor, preserveHeroState: true);
+                _events.Add(new SimEvent(
+                    SimEventKind.FloorTransitioned,
+                    SourceSlot: slot,
+                    TargetSlot: -1,
+                    Position: warpPos,
+                    Direction: Vector2.Zero,
+                    Value: targetFloor,
+                    HeroClass: heroClass));
+                return true;
+            }
+
+            // 3. TreasurePortal
+            if (!IsInTreasureRoom
+                && CurrentMap.TreasurePortalPosition.HasValue
+                && hero.Position.DistanceSquaredTo(CurrentMap.TreasurePortalPosition.Value) <= triggerRadiusSq)
+            {
+                Vector2 portalPos = CurrentMap.TreasurePortalPosition.Value;
+                int sourceFloor = CurrentFloor;
+                HeroClass heroClass = hero.HeroClass;
+                IsInTreasureRoom = true;
+                TreasureRoomTimer = TreasureRoomDuration;
+                TreasureReturnFloor = sourceFloor + 1;
+                _events.Add(new SimEvent(
+                    SimEventKind.TreasureRoomEntered,
+                    SourceSlot: slot,
+                    TargetSlot: -1,
+                    Position: portalPos,
+                    Direction: Vector2.Zero,
+                    Value: sourceFloor,
+                    HeroClass: heroClass));
+                LoadDungeonMap(DungeonGenerator.GenerateTreasureRoom(RunSeed, sourceFloor), preserveHeroState: true);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void EndTreasureRoomAndAdvance(int triggerSlot)
+    {
+        Vector2 exitPos = CurrentMap?.ExitPosition ?? Vector2.Zero;
+        int returnFloor = Math.Max(1, TreasureReturnFloor);
+        HeroClass heroClass = triggerSlot >= 0 && triggerSlot < MaxPlayers
+            ? _heroes[triggerSlot].HeroClass
+            : HeroClass.Grokk;
+
+        IsInTreasureRoom = false;
+        TreasureRoomTimer = 0.0f;
+
+        _events.Add(new SimEvent(
+            SimEventKind.TreasureRoomEnded,
+            SourceSlot: triggerSlot,
+            TargetSlot: -1,
+            Position: exitPos,
+            Direction: Vector2.Zero,
+            Value: returnFloor,
+            HeroClass: heroClass));
+
+        LoadFloor(returnFloor, preserveHeroState: true);
+
+        _events.Add(new SimEvent(
+            SimEventKind.FloorTransitioned,
+            SourceSlot: triggerSlot,
+            TargetSlot: -1,
+            Position: exitPos,
+            Direction: Vector2.Zero,
+            Value: returnFloor,
+            HeroClass: heroClass));
+    }
+
+    private void TryTriggerHeroTeleporter(SimHeroState hero)
+    {
+        if (CurrentMap == null)
+        {
+            return;
+        }
+
+        Vector2I heroTile = CurrentMap.WorldToGrid(hero.Position);
+        DungeonTile tile = CurrentMap.GetTile(heroTile.X, heroTile.Y);
+        bool withinPadArea = tile.Kind == DungeonTileKind.Teleporter
+            && hero.Position.DistanceSquaredTo(CurrentMap.GridToWorld(heroTile.X, heroTile.Y)) <= 0.85f * 0.85f;
+
+        if (!withinPadArea)
+        {
+            hero.IsOnTeleporterPad = false;
+            return;
+        }
+
+        // Prevent ping-ponging while standing on an arrival pad: require stepping off first.
+        if (hero.IsOnTeleporterPad)
+        {
+            hero.TeleporterCooldown = MathF.Max(hero.TeleporterCooldown, 0.25f);
+            return;
+        }
+
+        if (hero.TeleporterCooldown > 0.0f)
+        {
+            return;
+        }
+
+        Vector2 padCenter = CurrentMap.GridToWorld(heroTile.X, heroTile.Y);
+        if (hero.Position.DistanceSquaredTo(padCenter) > 0.75f * 0.75f)
+        {
+            return;
+        }
+
+        if (!CurrentMap.TryGetTeleporterDestination(heroTile, out Vector2 destPos, out _, out int pairId))
+        {
+            return;
+        }
+
+        Vector2 travelDir = NormalizeSafe(destPos - hero.Position);
+        hero.Position = destPos;
+        hero.PrevPosition = destPos;
+        hero.TeleporterCooldown = 1.0f;
+        hero.IsOnTeleporterPad = true;
+
+        _events.Add(new SimEvent(
+            SimEventKind.HeroTeleported,
+            SourceSlot: hero.SlotIndex,
+            TargetSlot: -1,
+            Position: destPos,
+            Direction: travelDir,
+            Value: pairId,
+            HeroClass: hero.HeroClass));
+
+        // Shared-screen co-op rule: pull distant living teammates (> 12.0f) near destPos.
+        const float maxCoopPullDistSq = 12.0f * 12.0f;
+        int pullIndex = 0;
+        for (int otherSlot = 0; otherSlot < MaxPlayers; otherSlot++)
+        {
+            if (otherSlot == hero.SlotIndex)
+            {
+                continue;
+            }
+
+            SimHeroState other = _heroes[otherSlot];
+            if (!other.IsActive || !other.IsAlive)
+            {
+                continue;
+            }
+
+            if (other.Position.DistanceSquaredTo(destPos) > maxCoopPullDistSq)
+            {
+                float angle = (Mathf.Tau * pullIndex) / 3.0f;
+                pullIndex++;
+                Vector2 offset = new(MathF.Cos(angle) * 1.15f, MathF.Sin(angle) * 1.15f);
+                Vector2 pulledPos = CurrentMap.FindNearestWalkablePosition(destPos + offset, other.CollisionRadius);
+                Vector2 otherDir = NormalizeSafe(pulledPos - other.Position);
+                other.Position = pulledPos;
+                other.PrevPosition = pulledPos;
+                other.TeleporterCooldown = 1.0f;
+                Vector2I pulledTile = CurrentMap.WorldToGrid(pulledPos);
+                other.IsOnTeleporterPad = CurrentMap.GetTile(pulledTile.X, pulledTile.Y).Kind == DungeonTileKind.Teleporter;
+
+                _events.Add(new SimEvent(
+                    SimEventKind.HeroTeleported,
+                    SourceSlot: otherSlot,
+                    TargetSlot: -1,
+                    Position: pulledPos,
+                    Direction: otherDir,
+                    Value: pairId,
+                    HeroClass: other.HeroClass));
+            }
+        }
+    }
+
+    private void ApplyDungeonTileDamage(Vector2I tileCoord, int damage, int sourceSlot)
+    {
+        if (CurrentMap == null || !CurrentMap.InBounds(tileCoord.X, tileCoord.Y))
+        {
+            return;
+        }
+
+        DungeonTile tile = CurrentMap.GetTile(tileCoord.X, tileCoord.Y);
+        if (tile.IsOpen)
+        {
+            return;
+        }
+
+        Vector2 tileWorldPos = CurrentMap.GridToWorld(tileCoord.X, tileCoord.Y);
+        HeroClass heroClass = sourceSlot >= 0 && sourceSlot < MaxPlayers
+            ? _heroes[sourceSlot].HeroClass
+            : HeroClass.Grokk;
+
+        if (tile.Kind == DungeonTileKind.CrackedWall)
+        {
+            if (CurrentMap.DamageCrackedWall(tileCoord.X, tileCoord.Y, Math.Max(1, damage), out bool broken))
+            {
+                if (broken)
+                {
+                    _events.Add(new SimEvent(
+                        SimEventKind.WallBroken,
+                        SourceSlot: sourceSlot,
+                        TargetSlot: -1,
+                        Position: tileWorldPos,
+                        Direction: Vector2.Zero,
+                        Value: 0,
+                        HeroClass: heroClass));
+                }
+                else
+                {
+                    int remainingHp = CurrentMap.GetTile(tileCoord.X, tileCoord.Y).HitPoints;
+                    _events.Add(new SimEvent(
+                        SimEventKind.WallCracked,
+                        SourceSlot: sourceSlot,
+                        TargetSlot: -1,
+                        Position: tileWorldPos,
+                        Direction: Vector2.Zero,
+                        Value: remainingHp,
+                        HeroClass: heroClass));
+                }
+            }
+        }
+        else if (tile.Kind == DungeonTileKind.SecretWall)
+        {
+            if (CurrentMap.RevealSecretWall(tileCoord.X, tileCoord.Y))
+            {
+                _events.Add(new SimEvent(
+                    SimEventKind.SecretWallRevealed,
+                    SourceSlot: sourceSlot,
+                    TargetSlot: -1,
+                    Position: tileWorldPos,
+                    Direction: Vector2.Zero,
+                    Value: 0,
+                    HeroClass: heroClass));
+            }
+        }
+    }
+
+    private void ResolveProjectileDungeonTileHits()
+    {
+        if (CurrentMap == null)
+        {
+            return;
+        }
+
+        IReadOnlyList<ProjectileTileHit> tileHits = Projectiles.TickTileHits;
+        for (int i = 0; i < tileHits.Count; i++)
+        {
+            ProjectileTileHit hit = tileHits[i];
+            ApplyDungeonTileDamage(hit.Tile, hit.Damage, hit.OwnerSlot);
+        }
     }
 
     private void ResolveLobbedBombImpacts()

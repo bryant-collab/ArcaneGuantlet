@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Combat;
@@ -64,6 +65,16 @@ public readonly record struct ProjectileEvent(
     Vector2 Direction,
     ProjectileImpactReason ImpactReason,
     int TargetSlot);
+
+/// <summary>
+/// Lightweight value-type record of a projectile hitting a breakable or secret dungeon tile.
+/// </summary>
+public readonly record struct ProjectileTileHit(
+    Vector2I Tile,
+    DungeonTileKind TileKind,
+    int Damage,
+    int OwnerSlot,
+    Vector2 HitPos);
 
 /// <summary>
 /// Parameter block for spawning a deterministic projectile.
@@ -144,10 +155,12 @@ public sealed class ProjectileSystem
 
     private readonly List<SimProjectile> _projectiles = new(64);
     private readonly List<ProjectileEvent> _tickEvents = new(32);
+    private readonly List<ProjectileTileHit> _tickTileHits = new(16);
     private uint _nextId = 1;
 
     public IReadOnlyList<SimProjectile> Projectiles => _projectiles;
     public IReadOnlyList<ProjectileEvent> Events => _tickEvents;
+    public IReadOnlyList<ProjectileTileHit> TickTileHits => _tickTileHits;
 
     /// <summary>
     /// Clears per-tick events. Call once at the start of each simulation tick before spawning/stepping.
@@ -155,6 +168,7 @@ public sealed class ProjectileSystem
     public void ClearTickEvents()
     {
         _tickEvents.Clear();
+        _tickTileHits.Clear();
     }
 
     /// <summary>
@@ -164,6 +178,7 @@ public sealed class ProjectileSystem
     {
         _projectiles.Clear();
         _tickEvents.Clear();
+        _tickTileHits.Clear();
     }
 
     /// <summary>
@@ -242,10 +257,12 @@ public sealed class ProjectileSystem
     }
 
     /// <summary>
-    /// Advances all active projectiles by one fixed timestep and resolves playable-bounds wall impacts.
+    /// Advances all active projectiles by one fixed timestep and resolves dungeon interior
+    /// and playable-bounds wall impacts (including Mirror Rune ricochet bounces).
     /// </summary>
-    public void Step(float fixedDelta, Rect2 playableBounds)
+    public void Step(float fixedDelta, Rect2 playableBounds, DungeonMap? dungeonMap = null)
     {
+        _tickTileHits.Clear();
         Rect2 bounds = playableBounds.Abs();
         float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
 
@@ -272,6 +289,45 @@ public sealed class ProjectileSystem
                     proj.Height = 0.0f;
                     proj.Position = ClampToBounds(proj.Position, bounds, proj.Radius);
                     Deactivate(proj, ProjectileImpactReason.GroundImpact);
+                    continue;
+                }
+            }
+            else if (dungeonMap != null
+                && dungeonMap.TrySweepProjectileCollision(
+                    proj.PrevPosition,
+                    proj.Position,
+                    proj.Radius,
+                    out Vector2 hitPos,
+                    out Vector2 hitNormal,
+                    out Vector2I hitTile,
+                    out DungeonTileKind hitKind))
+            {
+                if ((proj.OwnerKind is ProjectileOwnerKind.Hero or ProjectileOwnerKind.ImpTurret)
+                    && hitKind is DungeonTileKind.CrackedWall or DungeonTileKind.SecretWall)
+                {
+                    _tickTileHits.Add(new ProjectileTileHit(
+                        hitTile,
+                        hitKind,
+                        proj.Damage,
+                        proj.OwnerSlot,
+                        hitPos));
+                }
+
+                if (proj.RemainingBounces > 0)
+                {
+                    float dot = proj.Velocity.Dot(hitNormal);
+                    if (dot < 0.0f)
+                    {
+                        proj.Velocity -= 2.0f * dot * hitNormal;
+                    }
+
+                    proj.Position = hitPos + hitNormal * 0.02f;
+                    proj.RemainingBounces--;
+                }
+                else
+                {
+                    proj.Position = hitPos;
+                    Deactivate(proj, ProjectileImpactReason.Wall);
                     continue;
                 }
             }

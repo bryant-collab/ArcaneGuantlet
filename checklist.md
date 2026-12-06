@@ -125,12 +125,12 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 5 — Procedural 20-Floor Dungeon & Handcrafted Rooms
 
-- [ ] **5.1 Procedural 20-Floor Dungeon Generator**
+- [x] **5.1 Procedural 20-Floor Dungeon Generator**
   - *Read:* `docs/design/levels.md`, `docs/design/enemies.md`
   - *Scope:* Build `src/Levels/DungeonGenerator.cs` using deterministic seeds to generate Floors 1–20 (plus endless loop scaling past 20): rooms, corridors, **Connected Doors** (1 Bone Key opens linked door tiles), **Breakable/Cracked Walls**, **False/Secret Walls**, **Teleporters**, and escalating generator/enemy/item placement using the `.glb` dungeon kit.
   - *Done when:* Any floor 1–20 generates a valid, navigable, connected 3D dungeon deterministically from a seed.
 
-- [ ] **5.2 Handcrafted Boss Rooms, Treasure Rooms & Floor Exits**
+- [x] **5.2 Handcrafted Boss Rooms, Treasure Rooms & Floor Exits**
   - *Read:* `docs/design/levels.md`
   - *Scope:* Build handcrafted **Bone Dragon** boss room(s) placed at the far end of the floor (enforcing full-floor traversal), handcrafted **Timed Treasure Rooms** (portal entry + countdown timer + Gold Hoards), **Exit Warps** (never skipping boss floors), and classic Gauntlet **Floor Exits** (first player touching Exit immediately pulls the whole team to the next floor).
   - *Done when:* A full solo run can progress from Floor 1 through Treasure Rooms, Warps, and the Floor 20 Bone Dragon victory (with optional Endless Loop).
@@ -237,3 +237,13 @@ You are picking up one discrete implementation task in a fresh context window fo
 - **Files added/changed:** `src/Entities/EnemySystem.cs`, `src/Entities/EnemyVisualController.cs`, `src/Combat/ProjectileSystem.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
 - **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing latched Blood Leech detachment on Nyx's Shadowstep, removing Cursed Hex's elevated shadow disc (`shadowRadius: 0.0f`), preserving safe teleport fallback for Cult Archmage, fixing Kobold Pickpocket vanish puff color, and removing duplicate `ProjectileKind.HexBolt`.
 - **Notes for next tasks:** All 6 extra enemies (Kobold Pickpocket, Blood Leech, Cursed Hex, Cult Archmage, Corrosive Slime) and the multi-tile Bone Dragon boss are wired with every hero-ability interaction from `docs/design/enemies.md`. Debug keys `F9` (spawn 5 extra enemies) and `F10` (spawn Bone Dragon) are active in the arena.
+
+### Task 5.1 — Procedural 20-Floor Dungeon Generator
+- **Files added/changed:** `src/Levels/DungeonMap.cs`, `src/Levels/DungeonGenerator.cs`, `src/Levels/DungeonRenderer.cs`, `src/Combat/ProjectileSystem.cs`, `src/Entities/EnemySystem.cs`, `src/Entities/GeneratorSystem.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; verified deterministic multi-seed generation across Floors 1–25+, soft-lock-free BFS connectivity, connected doors with pre-door Bone Keys, breakable cracked walls, revealable secret walls, paired teleporters with co-op teammate pull, and `.glb` 3D dungeon kit rendering with flickering wall torches.
+- **Notes for next tasks:** `DungeonMap` provides zero-allocation circle-vs-tile collision, sub-stepped projectile sweeps (with `GoblinBomb` arc over walls and `BlinkStone` interior wall phasing), and `FindNearestWalkablePosition`. Debug keys `[` / `]` jump between floors.
+
+### Task 5.2 — Handcrafted Boss Rooms, Treasure Rooms & Floor Exits
+- **Files added/changed:** `src/Levels/HandcraftedRooms.cs`, `src/Levels/DungeonGenerator.cs`, `src/Levels/DungeonRenderer.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after clearing victory prompt/completion flags and `TreasureReturnFloor` cleanly in `LoadDungeonMap` and passing `excludeBossRoom: isBossFloor` in `PlaceFloorPickups`.
+- **Notes for next tasks:** Boss floors (Floor 10, Floor 20, and every 10th floor in Endless Loop) stamp the handcrafted 11×9 Bone Dragon arena at the far east end with Start Room placed at maximum BFS distance and Exit locked until the Bone Dragon is defeated. Three handcrafted 17×13 Timed Treasure Rooms (`25s` countdown, health drain paused) are reachable via `TreasurePortal`, `ExitWarp` skips ahead safely without bypassing boss floors, `ExitStairs` pulls the whole team to the next floor, and clearing Floor 20 triggers the Campaign Victory / Endless Loop (Floor 21+) prompt (`Enter`/`Space` to continue, `Esc` to finish).

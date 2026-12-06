@@ -1,0 +1,913 @@
+using System;
+using System.Collections.Generic;
+using ArcaneGuantlet.Combat;
+using ArcaneGuantlet.Entities;
+using Godot;
+
+namespace ArcaneGuantlet.Levels;
+
+/// <summary>
+/// Tile types for deterministic 2.0m-grid dungeon maps.
+/// </summary>
+public enum DungeonTileKind : byte
+{
+    Void = 0,
+    Floor = 1,
+    Wall = 2,
+    Pillar = 3,
+    LockedDoor = 4,
+    CrackedWall = 5,
+    SecretWall = 6,
+    Teleporter = 7,
+    ExitStairs = 8,
+    ExitWarp = 9,
+    TreasurePortal = 10,
+}
+
+/// <summary>
+/// Per-tile state stored in <see cref="DungeonMap"/>.
+/// </summary>
+public struct DungeonTile
+{
+    public DungeonTileKind Kind;
+
+    /// <summary>
+    /// True for outer boundary walls — never bypassable even by Blink Stone.
+    /// </summary>
+    public bool IsOuterPerimeter;
+
+    /// <summary>
+    /// 0 = none; &gt;0 = contiguous connected door group unlocked by a single Bone Key.
+    /// </summary>
+    public int DoorGroupId;
+
+    /// <summary>
+    /// True once a <see cref="DungeonTileKind.LockedDoor"/> is unlocked,
+    /// a <see cref="DungeonTileKind.CrackedWall"/> is broken,
+    /// or a <see cref="DungeonTileKind.SecretWall"/> is revealed.
+    /// </summary>
+    public bool IsOpen;
+
+    public int HitPoints;
+    public int MaxHitPoints;
+
+    /// <summary>
+    /// 0 = none; &gt;0 = links paired <see cref="DungeonTileKind.Teleporter"/> pads.
+    /// </summary>
+    public int TeleporterPairId;
+}
+
+public readonly record struct DungeonTeleporterPair(
+    int PairId,
+    Vector2I TileA,
+    Vector2I TileB,
+    Vector2 WorldA,
+    Vector2 WorldB);
+
+public readonly record struct DungeonGeneratorSpawn(
+    GeneratorKind Kind,
+    int Tier,
+    Vector2 Position);
+
+public readonly record struct DungeonEnemySpawn(
+    EnemyKind Kind,
+    int Tier,
+    Vector2 Position,
+    bool IsBoss = false);
+
+public readonly record struct DungeonPickupSpawn(
+    FloorPickupKind Kind,
+    Vector2 Position,
+    int Value = 0);
+
+public readonly record struct DungeonTorchPlacement(
+    Vector2 Position,
+    Vector2 FacingNormal);
+
+public readonly record struct DungeonRoomRect(
+    int X,
+    int Z,
+    int Width,
+    int Height,
+    bool IsStartRoom,
+    bool IsExitRoom,
+    bool IsBossRoom,
+    bool IsSecretRoom);
+
+/// <summary>
+/// Pure-C# deterministic dungeon map data model with zero-allocation hot-path
+/// collision, walkability, and projectile sweep queries.
+/// </summary>
+public sealed class DungeonMap
+{
+    /// <summary>
+    /// World meters per tile (matches the 2.0m .glb dungeon kit).
+    /// </summary>
+    public const float TileSize = 2.0f;
+
+    public const int DefaultCrackedWallHp = 35;
+
+    private const float HalfTile = TileSize * 0.5f;
+    private const float TouchSkin = 0.04f;
+    private const float OverlapEpsilon = 1e-6f;
+    private const float SweepMaxStep = 0.15f;
+    private const int SweepMaxSteps = 128;
+
+    private readonly DungeonTile[] _tiles;
+    private readonly DungeonTeleporterPair[] _teleporters;
+    private readonly DungeonGeneratorSpawn[] _generatorSpawns;
+    private readonly DungeonEnemySpawn[] _enemySpawns;
+    private readonly DungeonPickupSpawn[] _pickupSpawns;
+    private readonly DungeonTorchPlacement[] _torchPlacements;
+    private readonly DungeonRoomRect[] _rooms;
+
+    public int FloorNumber { get; }
+    public ulong FloorSeed { get; }
+    public int Width { get; }
+    public int Height { get; }
+    public bool IsBossFloor { get; }
+    public bool IsTreasureRoom { get; }
+    public Rect2 PlayableBounds { get; }
+    public Vector2[] HeroSpawns { get; }
+
+    public Vector2 ExitPosition { get; }
+    public Vector2I ExitTile { get; }
+    public bool IsExitLocked { get; private set; }
+
+    public Vector2? ExitWarpPosition { get; }
+    public Vector2I? ExitWarpTile { get; }
+    public int ExitWarpTargetFloor { get; }
+
+    public Vector2? TreasurePortalPosition { get; }
+    public Vector2I? TreasurePortalTile { get; }
+
+    public IReadOnlyList<DungeonTeleporterPair> Teleporters => _teleporters;
+    public IReadOnlyList<DungeonGeneratorSpawn> GeneratorSpawns => _generatorSpawns;
+    public IReadOnlyList<DungeonEnemySpawn> EnemySpawns => _enemySpawns;
+    public IReadOnlyList<DungeonPickupSpawn> PickupSpawns => _pickupSpawns;
+    public IReadOnlyList<DungeonTorchPlacement> TorchPlacements => _torchPlacements;
+    public IReadOnlyList<DungeonRoomRect> Rooms => _rooms;
+
+    public DungeonMap(
+        int floorNumber,
+        ulong floorSeed,
+        int width,
+        int height,
+        bool isBossFloor,
+        bool isTreasureRoom,
+        DungeonTile[] tiles,
+        Vector2[] heroSpawns,
+        Vector2I exitTile,
+        bool isExitLocked,
+        Vector2I? exitWarpTile,
+        int exitWarpTargetFloor,
+        Vector2I? treasurePortalTile,
+        DungeonTeleporterPair[] teleporters,
+        DungeonGeneratorSpawn[] generatorSpawns,
+        DungeonEnemySpawn[] enemySpawns,
+        DungeonPickupSpawn[] pickupSpawns,
+        DungeonTorchPlacement[] torchPlacements,
+        DungeonRoomRect[] rooms)
+    {
+        if (width < 3)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), width, "Dungeon width must be at least 3.");
+        }
+
+        if (height < 3)
+        {
+            throw new ArgumentOutOfRangeException(nameof(height), height, "Dungeon height must be at least 3.");
+        }
+
+        if (tiles == null || tiles.Length != width * height)
+        {
+            throw new ArgumentException("Tiles array must match width * height.", nameof(tiles));
+        }
+
+        if (heroSpawns == null || heroSpawns.Length != 4)
+        {
+            throw new ArgumentException("HeroSpawns must contain exactly 4 spawn positions.", nameof(heroSpawns));
+        }
+
+        FloorNumber = Math.Max(1, floorNumber);
+        FloorSeed = floorSeed;
+        Width = width;
+        Height = height;
+        IsBossFloor = isBossFloor;
+        IsTreasureRoom = isTreasureRoom;
+        _tiles = tiles;
+        HeroSpawns = heroSpawns;
+
+        ExitTile = exitTile;
+        ExitPosition = GridToWorld(exitTile.X, exitTile.Y);
+        IsExitLocked = isExitLocked;
+
+        ExitWarpTile = exitWarpTile;
+        ExitWarpPosition = exitWarpTile.HasValue ? GridToWorld(exitWarpTile.Value.X, exitWarpTile.Value.Y) : null;
+        ExitWarpTargetFloor = exitWarpTile.HasValue ? exitWarpTargetFloor : 0;
+
+        TreasurePortalTile = treasurePortalTile;
+        TreasurePortalPosition = treasurePortalTile.HasValue
+            ? GridToWorld(treasurePortalTile.Value.X, treasurePortalTile.Value.Y)
+            : null;
+
+        _teleporters = teleporters ?? Array.Empty<DungeonTeleporterPair>();
+        _generatorSpawns = generatorSpawns ?? Array.Empty<DungeonGeneratorSpawn>();
+        _enemySpawns = enemySpawns ?? Array.Empty<DungeonEnemySpawn>();
+        _pickupSpawns = pickupSpawns ?? Array.Empty<DungeonPickupSpawn>();
+        _torchPlacements = torchPlacements ?? Array.Empty<DungeonTorchPlacement>();
+        _rooms = rooms ?? Array.Empty<DungeonRoomRect>();
+
+        // Playable bounds enclose interior tiles [1 .. Width-2] x [1 .. Height-2].
+        Vector2 minTileCenter = GridToWorld(1, 1);
+        float playableWidth = (Width - 2) * TileSize;
+        float playableHeight = (Height - 2) * TileSize;
+        PlayableBounds = new Rect2(
+            minTileCenter.X - HalfTile,
+            minTileCenter.Y - HalfTile,
+            playableWidth,
+            playableHeight);
+    }
+
+    /// <summary>
+    /// Converts grid tile coordinates to world XZ center, centering the map around (0, 0).
+    /// </summary>
+    public Vector2 GridToWorld(int gx, int gz)
+    {
+        float worldX = (gx - (Width - 1) * 0.5f) * TileSize;
+        float worldZ = (gz - (Height - 1) * 0.5f) * TileSize;
+        return new Vector2(worldX, worldZ);
+    }
+
+    /// <summary>
+    /// Converts a world XZ position to the enclosing grid tile coordinate.
+    /// </summary>
+    public Vector2I WorldToGrid(Vector2 worldPos)
+    {
+        float x = float.IsFinite(worldPos.X) ? worldPos.X : 0.0f;
+        float z = float.IsFinite(worldPos.Y) ? worldPos.Y : 0.0f;
+        int gx = (int)MathF.Floor(x / TileSize + Width * 0.5f);
+        int gz = (int)MathF.Floor(z / TileSize + Height * 0.5f);
+        return new Vector2I(gx, gz);
+    }
+
+    public bool InBounds(int gx, int gz)
+    {
+        return (uint)gx < (uint)Width && (uint)gz < (uint)Height;
+    }
+
+    public DungeonTile GetTile(int gx, int gz)
+    {
+        if (!InBounds(gx, gz))
+        {
+            return new DungeonTile
+            {
+                Kind = DungeonTileKind.Void,
+                IsOuterPerimeter = true,
+            };
+        }
+
+        return _tiles[gz * Width + gx];
+    }
+
+    /// <summary>
+    /// Opens all closed <see cref="DungeonTileKind.LockedDoor"/> tiles sharing <paramref name="groupId"/>.
+    /// Returns the number of newly unlocked door tiles.
+    /// </summary>
+    public int UnlockDoorGroup(int groupId, List<Vector2I>? unlockedTiles = null)
+    {
+        if (groupId <= 0)
+        {
+            return 0;
+        }
+
+        int unlockedCount = 0;
+        for (int gz = 0; gz < Height; gz++)
+        {
+            int rowOffset = gz * Width;
+            for (int gx = 0; gx < Width; gx++)
+            {
+                ref DungeonTile tile = ref _tiles[rowOffset + gx];
+                if (tile.Kind == DungeonTileKind.LockedDoor
+                    && tile.DoorGroupId == groupId
+                    && !tile.IsOpen)
+                {
+                    tile.IsOpen = true;
+                    unlockedCount++;
+                    unlockedTiles?.Add(new Vector2I(gx, gz));
+                }
+            }
+        }
+
+        return unlockedCount;
+    }
+
+    /// <summary>
+    /// Applies damage to an intact <see cref="DungeonTileKind.CrackedWall"/> tile.
+    /// Sets <see cref="DungeonTile.IsOpen"/> to true when HP reaches 0.
+    /// </summary>
+    public bool DamageCrackedWall(int gx, int gz, int damage, out bool broken)
+    {
+        broken = false;
+        if (!InBounds(gx, gz) || damage <= 0)
+        {
+            return false;
+        }
+
+        ref DungeonTile tile = ref _tiles[gz * Width + gx];
+        if (tile.Kind != DungeonTileKind.CrackedWall || tile.IsOpen)
+        {
+            return false;
+        }
+
+        tile.HitPoints = Math.Max(0, tile.HitPoints - damage);
+        if (tile.HitPoints <= 0)
+        {
+            tile.IsOpen = true;
+            broken = true;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Reveals an unrevealed <see cref="DungeonTileKind.SecretWall"/> tile.
+    /// Returns true if the wall was newly revealed.
+    /// </summary>
+    public bool RevealSecretWall(int gx, int gz)
+    {
+        if (!InBounds(gx, gz))
+        {
+            return false;
+        }
+
+        ref DungeonTile tile = ref _tiles[gz * Width + gx];
+        if (tile.Kind != DungeonTileKind.SecretWall || tile.IsOpen)
+        {
+            return false;
+        }
+
+        tile.IsOpen = true;
+        return true;
+    }
+
+    /// <summary>
+    /// Looks up the paired destination pad for a <see cref="DungeonTileKind.Teleporter"/> tile.
+    /// </summary>
+    public bool TryGetTeleporterDestination(
+        Vector2I padTile,
+        out Vector2 destWorldPos,
+        out Vector2I destTile,
+        out int pairId)
+    {
+        destWorldPos = Vector2.Zero;
+        destTile = Vector2I.Zero;
+        pairId = 0;
+
+        if (!InBounds(padTile.X, padTile.Y))
+        {
+            return false;
+        }
+
+        DungeonTile tile = _tiles[padTile.Y * Width + padTile.X];
+        if (tile.Kind != DungeonTileKind.Teleporter || tile.TeleporterPairId <= 0)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < _teleporters.Length; i++)
+        {
+            DungeonTeleporterPair pair = _teleporters[i];
+            if (pair.TileA == padTile)
+            {
+                destWorldPos = pair.WorldB;
+                destTile = pair.TileB;
+                pairId = pair.PairId;
+                return true;
+            }
+
+            if (pair.TileB == padTile)
+            {
+                destWorldPos = pair.WorldA;
+                destTile = pair.TileA;
+                pairId = pair.PairId;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public void UnlockExit()
+    {
+        IsExitLocked = false;
+    }
+
+    public bool IsTileSolidForHero(int gx, int gz, bool ignoresInteriorWalls)
+    {
+        if (!InBounds(gx, gz))
+        {
+            return true;
+        }
+
+        DungeonTile tile = _tiles[gz * Width + gx];
+        if (tile.Kind == DungeonTileKind.Void || tile.IsOuterPerimeter)
+        {
+            return true;
+        }
+
+        if (ignoresInteriorWalls)
+        {
+            return false;
+        }
+
+        return IsInteriorTileSolid(in tile);
+    }
+
+    public bool IsTileSolidForEnemy(int gx, int gz)
+    {
+        if (!InBounds(gx, gz))
+        {
+            return true;
+        }
+
+        DungeonTile tile = _tiles[gz * Width + gx];
+        return tile.Kind == DungeonTileKind.Void || tile.IsOuterPerimeter || IsInteriorTileSolid(in tile);
+    }
+
+    public bool IsTileSolidForProjectile(int gx, int gz)
+    {
+        return IsTileSolidForEnemy(gx, gz);
+    }
+
+    public bool IsWalkableWorldPosition(Vector2 worldPos, float radius, bool ignoresInteriorWalls = false)
+    {
+        if (!float.IsFinite(worldPos.X) || !float.IsFinite(worldPos.Y))
+        {
+            return false;
+        }
+
+        float r = float.IsFinite(radius) ? MathF.Max(0.0f, radius) : 0.0f;
+        if (r <= OverlapEpsilon)
+        {
+            Vector2I cell = WorldToGrid(worldPos);
+            return !IsTileSolidForHero(cell.X, cell.Y, ignoresInteriorWalls);
+        }
+
+        Vector2I minCell = WorldToGrid(new Vector2(worldPos.X - r, worldPos.Y - r));
+        Vector2I maxCell = WorldToGrid(new Vector2(worldPos.X + r, worldPos.Y + r));
+        float rSq = r * r;
+
+        for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+        {
+            for (int gx = minCell.X; gx <= maxCell.X; gx++)
+            {
+                if (!IsTileSolidForHero(gx, gz, ignoresInteriorWalls))
+                {
+                    continue;
+                }
+
+                Vector2 tileCenter = GridToWorld(gx, gz);
+                float minX = tileCenter.X - HalfTile;
+                float maxX = tileCenter.X + HalfTile;
+                float minZ = tileCenter.Y - HalfTile;
+                float maxZ = tileCenter.Y + HalfTile;
+
+                float cx = Math.Clamp(worldPos.X, minX, maxX);
+                float cz = Math.Clamp(worldPos.Y, minZ, maxZ);
+                float dx = worldPos.X - cx;
+                float dz = worldPos.Y - cz;
+                if (dx * dx + dz * dz < rSq - OverlapEpsilon)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves hero circle-vs-tile-AABB overlap (2 iterations for smooth corner sliding),
+    /// detects bumped closed locked doors or unrevealed secret walls, and clamps to playable bounds.
+    /// Zero allocations.
+    /// </summary>
+    public Vector2 ResolveCircleCollision(
+        Vector2 pos,
+        float radius,
+        bool ignoresInteriorWalls,
+        out Vector2I? touchedLockedDoor,
+        out Vector2I? touchedSecretWall)
+    {
+        touchedLockedDoor = null;
+        touchedSecretWall = null;
+
+        Vector2 resolved = SanitizePosition(pos);
+        float r = float.IsFinite(radius) ? MathF.Max(0.05f, radius) : 0.45f;
+        float rSq = r * r;
+        float touchR = r + TouchSkin;
+        float touchRSq = touchR * touchR;
+
+        for (int iter = 0; iter < 2; iter++)
+        {
+            Vector2I minCell = WorldToGrid(new Vector2(resolved.X - touchR, resolved.Y - touchR));
+            Vector2I maxCell = WorldToGrid(new Vector2(resolved.X + touchR, resolved.Y + touchR));
+
+            for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+            {
+                for (int gx = minCell.X; gx <= maxCell.X; gx++)
+                {
+                    bool solid = IsTileSolidForHero(gx, gz, ignoresInteriorWalls);
+                    if (!solid)
+                    {
+                        continue;
+                    }
+
+                    Vector2 tileCenter = GridToWorld(gx, gz);
+                    float minX = tileCenter.X - HalfTile;
+                    float maxX = tileCenter.X + HalfTile;
+                    float minZ = tileCenter.Y - HalfTile;
+                    float maxZ = tileCenter.Y + HalfTile;
+
+                    float cx = Math.Clamp(resolved.X, minX, maxX);
+                    float cz = Math.Clamp(resolved.Y, minZ, maxZ);
+                    float dx = resolved.X - cx;
+                    float dz = resolved.Y - cz;
+                    float distSq = dx * dx + dz * dz;
+
+                    if (!ignoresInteriorWalls && distSq <= touchRSq && InBounds(gx, gz))
+                    {
+                        DungeonTile tile = _tiles[gz * Width + gx];
+                        if (tile.Kind == DungeonTileKind.LockedDoor && !tile.IsOpen && touchedLockedDoor == null)
+                        {
+                            touchedLockedDoor = new Vector2I(gx, gz);
+                        }
+                        else if (tile.Kind == DungeonTileKind.SecretWall && !tile.IsOpen && touchedSecretWall == null)
+                        {
+                            touchedSecretWall = new Vector2I(gx, gz);
+                        }
+                    }
+
+                    if (distSq < rSq)
+                    {
+                        resolved = PushCircleOutOfTile(resolved, r, minX, maxX, minZ, maxZ, dx, dz, distSq);
+                    }
+                }
+            }
+        }
+
+        return ClampToPlayableBounds(resolved, r);
+    }
+
+    /// <summary>
+    /// Resolves enemy circle-vs-tile-AABB overlap (2 iterations) and clamps to playable bounds.
+    /// Zero allocations.
+    /// </summary>
+    public Vector2 ResolveEnemyCircleCollision(Vector2 pos, float radius)
+    {
+        Vector2 resolved = SanitizePosition(pos);
+        float r = float.IsFinite(radius) ? MathF.Max(0.05f, radius) : 0.45f;
+        float rSq = r * r;
+
+        for (int iter = 0; iter < 2; iter++)
+        {
+            Vector2I minCell = WorldToGrid(new Vector2(resolved.X - r, resolved.Y - r));
+            Vector2I maxCell = WorldToGrid(new Vector2(resolved.X + r, resolved.Y + r));
+
+            for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+            {
+                for (int gx = minCell.X; gx <= maxCell.X; gx++)
+                {
+                    if (!IsTileSolidForEnemy(gx, gz))
+                    {
+                        continue;
+                    }
+
+                    Vector2 tileCenter = GridToWorld(gx, gz);
+                    float minX = tileCenter.X - HalfTile;
+                    float maxX = tileCenter.X + HalfTile;
+                    float minZ = tileCenter.Y - HalfTile;
+                    float maxZ = tileCenter.Y + HalfTile;
+
+                    float cx = Math.Clamp(resolved.X, minX, maxX);
+                    float cz = Math.Clamp(resolved.Y, minZ, maxZ);
+                    float dx = resolved.X - cx;
+                    float dz = resolved.Y - cz;
+                    float distSq = dx * dx + dz * dz;
+
+                    if (distSq < rSq)
+                    {
+                        resolved = PushCircleOutOfTile(resolved, r, minX, maxX, minZ, maxZ, dx, dz, distSq);
+                    }
+                }
+            }
+        }
+
+        return ClampToPlayableBounds(resolved, r);
+    }
+
+    /// <summary>
+    /// Sub-stepped circle sweep along <paramref name="from"/> -&gt; <paramref name="to"/> against solid tiles.
+    /// Returns an axis-aligned reflection normal ((+/-1, 0) or (0, +/-1)) plus hit tile coordinates and kind.
+    /// Zero allocations.
+    /// </summary>
+    public bool TrySweepProjectileCollision(
+        Vector2 from,
+        Vector2 to,
+        float radius,
+        out Vector2 hitPos,
+        out Vector2 hitNormal,
+        out Vector2I hitTile,
+        out DungeonTileKind hitKind)
+    {
+        hitPos = to;
+        hitNormal = Vector2.Zero;
+        hitTile = Vector2I.Zero;
+        hitKind = DungeonTileKind.Void;
+
+        Vector2 start = SanitizePosition(from);
+        Vector2 end = SanitizePosition(to);
+        float r = float.IsFinite(radius) ? MathF.Max(0.02f, radius) : 0.15f;
+        float rSq = r * r;
+
+        Vector2 travel = end - start;
+        float dist = travel.Length();
+        float stepSize = MathF.Min(SweepMaxStep, MathF.Max(0.02f, r * 0.5f));
+        int steps = dist <= OverlapEpsilon
+            ? 1
+            : Math.Clamp((int)MathF.Ceiling(dist / stepSize), 1, SweepMaxSteps);
+
+        for (int s = 0; s <= steps; s++)
+        {
+            float t = (float)s / steps;
+            Vector2 sample = new(start.X + travel.X * t, start.Y + travel.Y * t);
+
+            Vector2I minCell = WorldToGrid(new Vector2(sample.X - r, sample.Y - r));
+            Vector2I maxCell = WorldToGrid(new Vector2(sample.X + r, sample.Y + r));
+
+            bool foundHit = false;
+            float bestDistSq = float.MaxValue;
+            Vector2 bestNormal = Vector2.Zero;
+            Vector2 bestPos = sample;
+            Vector2I bestTile = Vector2I.Zero;
+            DungeonTileKind bestKind = DungeonTileKind.Void;
+
+            for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+            {
+                for (int gx = minCell.X; gx <= maxCell.X; gx++)
+                {
+                    if (!IsTileSolidForProjectile(gx, gz))
+                    {
+                        continue;
+                    }
+
+                    Vector2 tileCenter = GridToWorld(gx, gz);
+                    float minX = tileCenter.X - HalfTile;
+                    float maxX = tileCenter.X + HalfTile;
+                    float minZ = tileCenter.Y - HalfTile;
+                    float maxZ = tileCenter.Y + HalfTile;
+
+                    float cx = Math.Clamp(sample.X, minX, maxX);
+                    float cz = Math.Clamp(sample.Y, minZ, maxZ);
+                    float dx = sample.X - cx;
+                    float dz = sample.Y - cz;
+                    float distSq = dx * dx + dz * dz;
+
+                    if (distSq >= rSq || distSq >= bestDistSq)
+                    {
+                        continue;
+                    }
+
+                    Vector2 normal;
+                    if (distSq > 1e-8f)
+                    {
+                        if (MathF.Abs(dx) >= MathF.Abs(dz))
+                        {
+                            normal = new Vector2(dx >= 0.0f ? 1.0f : -1.0f, 0.0f);
+                        }
+                        else
+                        {
+                            normal = new Vector2(0.0f, dz >= 0.0f ? 1.0f : -1.0f);
+                        }
+                    }
+                    else
+                    {
+                        // Center is inside the tile: derive normal from the nearest AABB face (matches PushCircleOutOfTile).
+                        float distLeft = sample.X - minX;
+                        float distRight = maxX - sample.X;
+                        float distTop = sample.Y - minZ;
+                        float distBottom = maxZ - sample.Y;
+
+                        float minPen = distLeft;
+                        int side = 0;
+                        if (distRight < minPen)
+                        {
+                            minPen = distRight;
+                            side = 1;
+                        }
+
+                        if (distTop < minPen)
+                        {
+                            minPen = distTop;
+                            side = 2;
+                        }
+
+                        if (distBottom < minPen)
+                        {
+                            side = 3;
+                        }
+
+                        normal = side switch
+                        {
+                            0 => new Vector2(-1.0f, 0.0f),
+                            1 => new Vector2(1.0f, 0.0f),
+                            2 => new Vector2(0.0f, -1.0f),
+                            _ => new Vector2(0.0f, 1.0f),
+                        };
+                    }
+
+                    Vector2 pushed = PushCircleOutOfTile(sample, r, minX, maxX, minZ, maxZ, dx, dz, distSq);
+                    foundHit = true;
+                    bestDistSq = distSq;
+                    bestNormal = normal;
+                    bestPos = pushed;
+                    bestTile = new Vector2I(gx, gz);
+                    bestKind = GetTile(gx, gz).Kind;
+                }
+            }
+
+            if (foundHit)
+            {
+                hitPos = bestPos;
+                hitNormal = bestNormal;
+                hitTile = bestTile;
+                hitKind = bestKind;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Expanding ring search from <see cref="WorldToGrid(Vector2)"/> to find the nearest valid
+    /// non-solid tile center for Blink Stone expiry pushout, Soul Stone revival, item spills, or teleportation.
+    /// Zero allocations.
+    /// </summary>
+    public Vector2 FindNearestWalkablePosition(Vector2 pos, float radius)
+    {
+        Vector2 safePos = SanitizePosition(pos);
+        float r = float.IsFinite(radius) ? MathF.Max(0.05f, radius) : 0.45f;
+
+        if (IsWalkableWorldPosition(safePos, r, ignoresInteriorWalls: false))
+        {
+            return safePos;
+        }
+
+        Vector2I origin = WorldToGrid(safePos);
+        int startX = Math.Clamp(origin.X, 1, Width - 2);
+        int startZ = Math.Clamp(origin.Y, 1, Height - 2);
+        int maxRing = Math.Max(Width, Height);
+
+        bool found = false;
+        float bestDistSq = float.MaxValue;
+        float bestDist = float.MaxValue;
+        Vector2 bestWorld = HeroSpawns[0];
+
+        for (int ring = 0; ring <= maxRing; ring++)
+        {
+            if (found && (ring - 1) * TileSize > bestDist)
+            {
+                break;
+            }
+
+            int minX = Math.Max(1, startX - ring);
+            int maxX = Math.Min(Width - 2, startX + ring);
+            int minZ = Math.Max(1, startZ - ring);
+            int maxZ = Math.Min(Height - 2, startZ + ring);
+
+            for (int gz = minZ; gz <= maxZ; gz++)
+            {
+                for (int gx = minX; gx <= maxX; gx++)
+                {
+                    if (ring > 0 && gx > minX && gx < maxX && gz > minZ && gz < maxZ)
+                    {
+                        continue;
+                    }
+
+                    if (IsTileSolidForHero(gx, gz, ignoresInteriorWalls: false))
+                    {
+                        continue;
+                    }
+
+                    Vector2 candidate = GridToWorld(gx, gz);
+                    if (!IsWalkableWorldPosition(candidate, r, ignoresInteriorWalls: false))
+                    {
+                        continue;
+                    }
+
+                    float dSq = safePos.DistanceSquaredTo(candidate);
+                    if (!found || dSq < bestDistSq)
+                    {
+                        found = true;
+                        bestDistSq = dSq;
+                        bestDist = MathF.Sqrt(dSq);
+                        bestWorld = candidate;
+                    }
+                }
+            }
+        }
+
+        return bestWorld;
+    }
+
+    private static bool IsInteriorTileSolid(in DungeonTile tile)
+    {
+        return tile.Kind switch
+        {
+            DungeonTileKind.Void => true,
+            DungeonTileKind.Wall => true,
+            DungeonTileKind.Pillar => true,
+            DungeonTileKind.LockedDoor => !tile.IsOpen,
+            DungeonTileKind.CrackedWall => !tile.IsOpen,
+            DungeonTileKind.SecretWall => !tile.IsOpen,
+            _ => false,
+        };
+    }
+
+    private static Vector2 PushCircleOutOfTile(
+        Vector2 pos,
+        float radius,
+        float minX,
+        float maxX,
+        float minZ,
+        float maxZ,
+        float dx,
+        float dz,
+        float distSq)
+    {
+        if (distSq > 1e-8f)
+        {
+            float dist = MathF.Sqrt(distSq);
+            float push = radius - dist;
+            return new Vector2(pos.X + (dx / dist) * push, pos.Y + (dz / dist) * push);
+        }
+
+        // Circle center is inside the tile AABB; push out through the nearest face.
+        float distLeft = pos.X - minX;
+        float distRight = maxX - pos.X;
+        float distTop = pos.Y - minZ;
+        float distBottom = maxZ - pos.Y;
+
+        float minPen = distLeft;
+        int side = 0;
+        if (distRight < minPen)
+        {
+            minPen = distRight;
+            side = 1;
+        }
+
+        if (distTop < minPen)
+        {
+            minPen = distTop;
+            side = 2;
+        }
+
+        if (distBottom < minPen)
+        {
+            side = 3;
+        }
+
+        return side switch
+        {
+            0 => new Vector2(minX - radius, pos.Y),
+            1 => new Vector2(maxX + radius, pos.Y),
+            2 => new Vector2(pos.X, minZ - radius),
+            _ => new Vector2(pos.X, maxZ + radius),
+        };
+    }
+
+    private Vector2 ClampToPlayableBounds(Vector2 pos, float radius)
+    {
+        float minX = PlayableBounds.Position.X + radius;
+        float maxX = PlayableBounds.End.X - radius;
+        float minZ = PlayableBounds.Position.Y + radius;
+        float maxZ = PlayableBounds.End.Y - radius;
+
+        float clampedX = minX > maxX
+            ? PlayableBounds.Position.X + PlayableBounds.Size.X * 0.5f
+            : Math.Clamp(pos.X, minX, maxX);
+        float clampedZ = minZ > maxZ
+            ? PlayableBounds.Position.Y + PlayableBounds.Size.Y * 0.5f
+            : Math.Clamp(pos.Y, minZ, maxZ);
+
+        return new Vector2(clampedX, clampedZ);
+    }
+
+    private static Vector2 SanitizePosition(Vector2 pos)
+    {
+        float x = float.IsFinite(pos.X) ? pos.X : 0.0f;
+        float z = float.IsFinite(pos.Y) ? pos.Y : 0.0f;
+        return new Vector2(x, z);
+    }
+}

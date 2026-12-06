@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Core;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Entities;
@@ -358,7 +359,8 @@ public sealed class GeneratorSystem
         float fixedDelta,
         EnemySystem enemies,
         Rect2 playableBounds,
-        DeterministicRng rng)
+        DeterministicRng rng,
+        DungeonMap? dungeonMap = null)
     {
         float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
 
@@ -390,6 +392,10 @@ public sealed class GeneratorSystem
             float angle = rng.NextFloat(0.0f, Mathf.Tau);
             Vector2 offset = new(MathF.Cos(angle) * spawnRingRadius, MathF.Sin(angle) * spawnRingRadius);
             Vector2 spawnPos = ClampToBounds(gen.Position + offset, playableBounds, enemyProfile.CollisionRadius);
+            if (dungeonMap != null && !dungeonMap.IsWalkableWorldPosition(spawnPos, enemyProfile.CollisionRadius))
+            {
+                spawnPos = dungeonMap.FindNearestWalkablePosition(spawnPos, enemyProfile.CollisionRadius);
+            }
 
             enemies.Spawn(
                 profile.SpawnsEnemy,

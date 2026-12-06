@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Core;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Entities;
@@ -1184,6 +1185,31 @@ public sealed class EnemySystem
         SyncHexedHeroSlot(simulation);
         ApplySoftSeparation(dt, bounds);
         ApplyGeneratorPushout(simulation.Generators.Generators, bounds);
+
+        DungeonMap? dungeonMap = simulation.CurrentMap;
+        if (dungeonMap != null)
+        {
+            for (int i = 0; i < _enemies.Count; i++)
+            {
+                SimEnemyState enemy = _enemies[i];
+                if (!enemy.IsAlive)
+                {
+                    continue;
+                }
+
+                if (enemy.Kind == EnemyKind.BloodLeech && enemy.LatchedHeroSlot >= 0)
+                {
+                    continue;
+                }
+
+                if (enemy.Kind == EnemyKind.CursedHex && enemy.AttachedHeroSlot >= 0)
+                {
+                    continue;
+                }
+
+                enemy.Position = dungeonMap.ResolveEnemyCircleCollision(enemy.Position, enemy.CollisionRadius);
+            }
+        }
     }
 
     private void SyncHexedHeroSlot(GameSimulation simulation)
@@ -2146,6 +2172,7 @@ public sealed class EnemySystem
         }
 
         IReadOnlyList<SimGeneratorState> generators = simulation.Generators.Generators;
+        DungeonMap? dungeonMap = simulation.CurrentMap;
         Vector2 fallback = enemy.Position;
 
         for (int attempt = 0; attempt < 12; attempt++)
@@ -2153,6 +2180,11 @@ public sealed class EnemySystem
             Vector2 candidate = new(
                 simulation.Rng.NextFloat(minX, maxX),
                 simulation.Rng.NextFloat(minZ, maxZ));
+
+            if (dungeonMap != null && !dungeonMap.IsWalkableWorldPosition(candidate, enemy.CollisionRadius))
+            {
+                continue;
+            }
 
             bool blocked = false;
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
@@ -2198,7 +2230,13 @@ public sealed class EnemySystem
             }
         }
 
-        return ClampToBounds(fallback, bounds, enemy.CollisionRadius);
+        Vector2 clampedFallback = ClampToBounds(fallback, bounds, enemy.CollisionRadius);
+        if (dungeonMap != null && !dungeonMap.IsWalkableWorldPosition(clampedFallback, enemy.CollisionRadius))
+        {
+            return dungeonMap.FindNearestWalkablePosition(clampedFallback, enemy.CollisionRadius);
+        }
+
+        return clampedFallback;
     }
 
     private static void StepCorrosiveSlime(

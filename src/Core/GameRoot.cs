@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Entities;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Core;
@@ -22,7 +23,7 @@ public partial class GameRoot : Node3D
     private const double FixedDeltaDouble = 1.0 / GameSimulation.TickRate;
     private const float ProjectileBaseHeightY = 0.96f;
 
-    public BaseArena? Arena { get; private set; }
+    public DungeonRenderer Dungeon { get; private set; } = null!;
     public SharedCamera? Camera { get; private set; }
     public GameSimulation? Simulation { get; private set; }
     public InputGatherer? InputGatherer { get; private set; }
@@ -86,6 +87,7 @@ public partial class GameRoot : Node3D
     private Texture2D? _soulStoneTexture;
 
     private double _simAccumulator;
+    private DungeonMap? _renderedMap;
     private bool _allHeroesDebugActive;
     private bool _prevKey1;
     private bool _prevKey2;
@@ -99,6 +101,8 @@ public partial class GameRoot : Node3D
     private bool _prevKeyF10;
     private bool _prevKeyF11;
     private bool _prevKeyF12;
+    private bool _prevKeyBracketLeft;
+    private bool _prevKeyBracketRight;
     private bool _prevKeyContinueAccept;
     private bool _prevKeyContinueDecline;
 
@@ -162,8 +166,8 @@ public partial class GameRoot : Node3D
 
     public override void _Ready()
     {
-        Arena = new BaseArena { Name = "BaseArena" };
-        AddChild(Arena);
+        Dungeon = new DungeonRenderer { Name = "DungeonRenderer" };
+        AddChild(Dungeon);
 
         _projectileContainer = new Node3D { Name = "Projectiles" };
         AddChild(_projectileContainer);
@@ -207,11 +211,15 @@ public partial class GameRoot : Node3D
         _soulAnkhTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_ankh.png");
         _soulStoneTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_stone.png");
 
-        Simulation = new GameSimulation(DefaultSimulationSeed, Arena.PlayableBounds);
+        Simulation = new GameSimulation(DefaultSimulationSeed, new Rect2(-10.0f, -10.0f, 20.0f, 20.0f));
         SimHeroState p1State = Simulation.SpawnHero(
             LocalPlayerSlot,
-            new Vector2(-4.2f, 0.8f),
+            Vector2.Zero,
             HeroClass.Grokk);
+
+        DungeonMap floor1 = Simulation.LoadFloor(1, preserveHeroState: true);
+        Dungeon.BuildFromMap(floor1);
+        _renderedMap = floor1;
 
         for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
         {
@@ -230,7 +238,7 @@ public partial class GameRoot : Node3D
         Camera = new SharedCamera
         {
             Name = "SharedCamera",
-            RoomBounds = Arena.PlayableBounds,
+            RoomBounds = Simulation.PlayableBounds,
             Current = true,
         };
         AddChild(Camera);
@@ -263,7 +271,9 @@ public partial class GameRoot : Node3D
             if (localHero.IsActive
                 && localHero.IsAlive
                 && !Simulation.IsAwaitingSoloContinue
-                && !Simulation.IsRunOver)
+                && !Simulation.IsRunOver
+                && !Simulation.IsCampaignVictoryPromptActive
+                && !Simulation.IsRunVictoryComplete)
             {
                 Vector3 heroWorldPos = new(localHero.Position.X, 0.0f, localHero.Position.Y);
                 _tickInputs[LocalPlayerSlot] = InputGatherer.SampleForTick(
@@ -338,6 +348,8 @@ public partial class GameRoot : Node3D
         bool keyF10 = Input.IsKeyPressed(Key.F10);
         bool keyF11 = Input.IsKeyPressed(Key.F11);
         bool keyF12 = Input.IsKeyPressed(Key.F12);
+        bool keyBracketLeft = Input.IsKeyPressed(Key.Bracketleft);
+        bool keyBracketRight = Input.IsKeyPressed(Key.Bracketright);
         bool keyContinueAccept = Input.IsKeyPressed(Key.Enter) || Input.IsKeyPressed(Key.Space);
         bool keyContinueDecline = Input.IsKeyPressed(Key.Escape);
 
@@ -357,12 +369,37 @@ public partial class GameRoot : Node3D
                 ConsumeSimulationEvents();
             }
         }
+        else if (Simulation.IsCampaignVictoryPromptActive)
+        {
+            if (keyContinueAccept && !_prevKeyContinueAccept)
+            {
+                if (Simulation.TryContinueEndlessLoop())
+                {
+                    InputGatherer?.ConsumeLatchedEdges();
+                    ConsumeSimulationEvents();
+                    if (Simulation.CurrentMap != null)
+                    {
+                        ApplyLoadedFloorVisuals(Simulation.CurrentMap);
+                    }
+                }
+            }
+            else if (keyContinueDecline && !_prevKeyContinueDecline)
+            {
+                if (Simulation.FinishCampaignVictory())
+                {
+                    InputGatherer?.ConsumeLatchedEdges();
+                    GD.Print("[ArcaneGuantlet] CAMPAIGN VICTORY! Run completed after Floor 20.");
+                }
+            }
+        }
 
         SimHeroState localHero = Simulation.Heroes[LocalPlayerSlot];
         bool canSwitchClass = localHero.IsActive
             && localHero.IsAlive
             && !Simulation.IsAwaitingSoloContinue
-            && !Simulation.IsRunOver;
+            && !Simulation.IsRunOver
+            && !Simulation.IsCampaignVictoryPromptActive
+            && !Simulation.IsRunVictoryComplete;
 
         if (canSwitchClass)
         {
@@ -425,6 +462,20 @@ public partial class GameRoot : Node3D
             ConsumeSimulationEvents();
         }
 
+        if (keyBracketRight && !_prevKeyBracketRight)
+        {
+            DungeonMap nextMap = Simulation.LoadFloor(Simulation.CurrentFloor + 1, preserveHeroState: true);
+            ApplyLoadedFloorVisuals(nextMap);
+        }
+        else if (keyBracketLeft && !_prevKeyBracketLeft)
+        {
+            if (Simulation.CurrentFloor > 1)
+            {
+                DungeonMap prevMap = Simulation.LoadFloor(Simulation.CurrentFloor - 1, preserveHeroState: true);
+                ApplyLoadedFloorVisuals(prevMap);
+            }
+        }
+
         _prevKey1 = key1;
         _prevKey2 = key2;
         _prevKey3 = key3;
@@ -437,6 +488,8 @@ public partial class GameRoot : Node3D
         _prevKeyF10 = keyF10;
         _prevKeyF11 = keyF11;
         _prevKeyF12 = keyF12;
+        _prevKeyBracketLeft = keyBracketLeft;
+        _prevKeyBracketRight = keyBracketRight;
         _prevKeyContinueAccept = keyContinueAccept;
         _prevKeyContinueDecline = keyContinueDecline;
     }
@@ -571,17 +624,24 @@ public partial class GameRoot : Node3D
         _allHeroesDebugActive = !_allHeroesDebugActive;
         if (_allHeroesDebugActive)
         {
-            Vector2[] spawnPositions =
+            DungeonMap? map = Simulation.CurrentMap;
+            Vector2 p1Anchor = Simulation.Heroes[LocalPlayerSlot].IsActive
+                ? Simulation.Heroes[LocalPlayerSlot].Position
+                : (map != null ? map.HeroSpawns[LocalPlayerSlot] : Vector2.Zero);
+
+            Vector2[] fallbackOffsets =
             [
-                new Vector2(-4.2f, 0.8f),
-                new Vector2(-1.6f, -1.6f),
-                new Vector2(1.6f, -1.6f),
-                new Vector2(4.2f, 0.8f),
+                Vector2.Zero,
+                new Vector2(1.4f, 0.0f),
+                new Vector2(0.0f, 1.4f),
+                new Vector2(1.4f, 1.4f),
             ];
 
             if (!Simulation.Heroes[LocalPlayerSlot].IsActive)
             {
-                Simulation.SpawnHero(LocalPlayerSlot, spawnPositions[LocalPlayerSlot], HeroClass.Grokk);
+                Vector2 p1Spawn = map != null ? map.HeroSpawns[LocalPlayerSlot] : new Vector2(-4.2f, 0.8f);
+                Simulation.SpawnHero(LocalPlayerSlot, p1Spawn, HeroClass.Grokk);
+                p1Anchor = Simulation.Heroes[LocalPlayerSlot].Position;
             }
 
             HeroClass localClass = Simulation.Heroes[LocalPlayerSlot].HeroClass;
@@ -594,7 +654,16 @@ public partial class GameRoot : Node3D
                     continue;
                 }
 
-                Simulation.SpawnHero(nextSlot, spawnPositions[nextSlot], candidate);
+                float radius = HeroData.GetProfile(candidate).CollisionRadius;
+                Vector2 spawnPos = map != null
+                    ? map.HeroSpawns[nextSlot]
+                    : p1Anchor + fallbackOffsets[nextSlot];
+                if (map != null && !map.IsWalkableWorldPosition(spawnPos, radius))
+                {
+                    spawnPos = map.FindNearestWalkablePosition(p1Anchor + fallbackOffsets[nextSlot], radius);
+                }
+
+                Simulation.SpawnHero(nextSlot, spawnPos, candidate);
                 nextSlot++;
             }
         }
@@ -605,6 +674,39 @@ public partial class GameRoot : Node3D
                 Simulation.DespawnHero(slot);
             }
         }
+    }
+
+    private void ApplyLoadedFloorVisuals(DungeonMap map)
+    {
+        if (ReferenceEquals(_renderedMap, map))
+        {
+            return;
+        }
+
+        _renderedMap = map;
+        Dungeon.BuildFromMap(map);
+        if (Simulation == null || Camera == null)
+        {
+            return;
+        }
+
+        Camera.RoomBounds = Simulation.PlayableBounds;
+        _livingHeroPositions.Clear();
+        for (int h = 0; h < Simulation.Heroes.Count; h++)
+        {
+            SimHeroState hero = Simulation.Heroes[h];
+            if (hero.IsActive && hero.IsAlive)
+            {
+                _livingHeroPositions.Add(new Vector3(hero.Position.X, 0.0f, hero.Position.Y));
+            }
+        }
+
+        if (_livingHeroPositions.Count > 0)
+        {
+            Camera.SetFollowTargets(_livingHeroPositions);
+        }
+
+        Camera.SnapToTarget();
     }
 
     private void ConsumeSimulationEvents()
@@ -701,6 +803,81 @@ public partial class GameRoot : Node3D
                     SpawnImpactPuff(ev.Position, new Color(0.74f, 0.44f, 0.96f, 0.92f), 0.36f, 1.55f);
                     Camera?.AddShake(0.28f);
                     GD.Print("[ArcaneGuantlet] RUN OVER! All heroes have fallen.");
+                    break;
+
+                case SimEventKind.FloorLoaded:
+                    if (Simulation.CurrentMap != null)
+                    {
+                        ApplyLoadedFloorVisuals(Simulation.CurrentMap);
+                    }
+
+                    break;
+
+                case SimEventKind.DoorUnlocked:
+                    Dungeon.HandleSimulationEvent(ev);
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.86f, 0.34f, 0.94f), 0.28f, 1.15f);
+                    Camera?.AddShake(0.10f);
+                    break;
+
+                case SimEventKind.WallCracked:
+                    Dungeon.HandleSimulationEvent(ev);
+                    SpawnImpactPuff(ev.Position, new Color(0.72f, 0.70f, 0.66f, 0.88f), 0.22f, 0.78f);
+                    Camera?.AddShake(0.06f);
+                    break;
+
+                case SimEventKind.WallBroken:
+                    Dungeon.HandleSimulationEvent(ev);
+                    SpawnImpactPuff(ev.Position, new Color(0.76f, 0.73f, 0.68f, 0.92f), 0.36f, 1.45f);
+                    Camera?.AddShake(0.16f);
+                    break;
+
+                case SimEventKind.SecretWallRevealed:
+                    Dungeon.HandleSimulationEvent(ev);
+                    SpawnImpactPuff(ev.Position, new Color(0.56f, 0.88f, 1.00f, 0.92f), 0.30f, 1.25f);
+                    break;
+
+                case SimEventKind.HeroTeleported:
+                    Dungeon.HandleSimulationEvent(ev);
+                    SpawnImpactPuff(ev.Position, new Color(0.68f, 0.50f, 1.00f, 0.94f), 0.32f, 1.35f);
+                    Camera?.AddShake(0.10f);
+                    break;
+
+                case SimEventKind.BossDefeated:
+                    Dungeon.HandleSimulationEvent(ev);
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.86f, 0.28f, 0.96f), 0.48f, 2.10f);
+                    Camera?.AddShake(0.36f);
+                    GD.Print($"[ArcaneGuantlet] Floor {ev.Value} boss defeated! Exit unlocked.");
+                    break;
+
+                case SimEventKind.FloorTransitioned:
+                    SpawnImpactPuff(ev.Position, new Color(0.56f, 0.88f, 1.00f, 0.94f), 0.36f, 1.55f);
+                    GD.Print($"[ArcaneGuantlet] Transitioned to Floor {ev.Value}.");
+                    break;
+
+                case SimEventKind.ExitWarpTriggered:
+                    SpawnImpactPuff(ev.Position, new Color(0.86f, 0.54f, 1.00f, 0.95f), 0.40f, 1.75f);
+                    Camera?.AddShake(0.18f);
+                    GD.Print($"[ArcaneGuantlet] Exit Warp triggered! Skipping ahead to Floor {ev.Value}.");
+                    break;
+
+                case SimEventKind.TreasureRoomEntered:
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.86f, 0.26f, 0.96f), 0.42f, 1.80f);
+                    GD.Print($"[ArcaneGuantlet] Entered Timed Treasure Room! Grab the loot before {GameSimulation.TreasureRoomDuration:0}s expires.");
+                    break;
+
+                case SimEventKind.TreasureRoomEnded:
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.84f, 0.28f, 0.94f), 0.38f, 1.60f);
+                    GD.Print($"[ArcaneGuantlet] Treasure Room ended! Advancing to Floor {ev.Value}.");
+                    break;
+
+                case SimEventKind.CampaignVictory:
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.90f, 0.32f, 0.98f), 0.52f, 2.25f);
+                    Camera?.AddShake(0.24f);
+                    GD.Print($"[ArcaneGuantlet] FLOOR {ev.Value} CLEARED — CAMPAIGN VICTORY! Press ENTER/SPACE for Endless Loop (Floor {GameSimulation.CampaignFinalFloor + 1}+) or ESC to finish run.");
+                    break;
+
+                case SimEventKind.EndlessLoopStarted:
+                    GD.Print($"[ArcaneGuantlet] ENDLESS LOOP STARTED — Descending to Floor {ev.Value}!");
                     break;
 
                 case SimEventKind.EnemyDamaged:
