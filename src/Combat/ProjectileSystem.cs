@@ -82,7 +82,9 @@ public readonly record struct ProjectileSpawnRequest(
     bool IsLobbed = false,
     float InitialHeight = 0.0f,
     float InitialVerticalVelocity = 0.0f,
-    float Gravity = 0.0f);
+    float Gravity = 0.0f,
+    int RemainingBounces = 0,
+    bool PiercesEnemies = false);
 
 /// <summary>
 /// Deterministic simulation state for a single active projectile.
@@ -109,6 +111,22 @@ public sealed class SimProjectile
     public float Height { get; internal set; }
     public float VerticalVelocity { get; internal set; }
     public float Gravity { get; internal set; }
+
+    // Amulet modifiers (Mirror Rune bounces, Inferno Sigil enemy piercing).
+    public int RemainingBounces { get; internal set; }
+    public bool PiercesEnemies { get; internal set; }
+    private HashSet<uint>? _hitEnemyIds;
+
+    public bool HasHitEnemy(uint enemyId)
+    {
+        return _hitEnemyIds != null && _hitEnemyIds.Contains(enemyId);
+    }
+
+    internal bool TryRegisterEnemyHit(uint enemyId)
+    {
+        _hitEnemyIds ??= new HashSet<uint>(4);
+        return _hitEnemyIds.Add(enemyId);
+    }
 
     internal SimProjectile(uint id)
     {
@@ -180,6 +198,8 @@ public sealed class ProjectileSystem
             Height = initialHeight,
             VerticalVelocity = verticalVel,
             Gravity = gravity,
+            RemainingBounces = Math.Max(0, request.RemainingBounces),
+            PiercesEnemies = request.PiercesEnemies,
         };
 
         _projectiles.Add(projectile);
@@ -258,9 +278,28 @@ public sealed class ProjectileSystem
 
             if (HitsOuterBounds(proj.Position, bounds, proj.Radius))
             {
-                proj.Position = ClampToBounds(proj.Position, bounds, proj.Radius);
-                Deactivate(proj, ProjectileImpactReason.Wall);
-                continue;
+                if (!proj.IsLobbed && proj.RemainingBounces > 0)
+                {
+                    float minX = bounds.Position.X + proj.Radius;
+                    float maxX = bounds.End.X - proj.Radius;
+                    float minZ = bounds.Position.Y + proj.Radius;
+                    float maxZ = bounds.End.Y - proj.Radius;
+
+                    bool hitX = proj.Position.X < minX || proj.Position.X > maxX;
+                    bool hitZ = proj.Position.Y < minZ || proj.Position.Y > maxZ;
+                    float vx = hitX ? -proj.Velocity.X : proj.Velocity.X;
+                    float vz = hitZ ? -proj.Velocity.Y : proj.Velocity.Y;
+
+                    proj.Velocity = new Vector2(vx, vz);
+                    proj.Position = ClampToBounds(proj.Position, bounds, proj.Radius);
+                    proj.RemainingBounces--;
+                }
+                else
+                {
+                    proj.Position = ClampToBounds(proj.Position, bounds, proj.Radius);
+                    Deactivate(proj, ProjectileImpactReason.Wall);
+                    continue;
+                }
             }
 
             if (proj.RemainingLifetime <= 0.0f)

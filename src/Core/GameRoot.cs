@@ -37,6 +37,7 @@ public partial class GameRoot : Node3D
     private Node3D? _projectileContainer;
     private Node3D? _turretContainer;
     private Node3D? _pickupContainer;
+    private Node3D? _soulStoneContainer;
     private Node3D? _vfxContainer;
     private readonly Dictionary<uint, ProjectileVisualEntry> _projectileVisuals = new(64);
     private readonly Dictionary<ProjectileKind, ProjectileVisualPart[]> _projectilePartCache = new();
@@ -50,18 +51,39 @@ public partial class GameRoot : Node3D
     private readonly Dictionary<uint, PickupVisualEntry> _pickupVisuals = new(32);
     private readonly HashSet<uint> _activePickupIds = new(32);
     private readonly List<uint> _stalePickupIds = new(16);
+    private readonly SoulStoneVisualEntry?[] _soulStoneVisuals = new SoulStoneVisualEntry?[GameSimulation.MaxPlayers];
 
     private readonly List<ImpactPuff> _activeImpactPuffs = new(32);
     private readonly List<PotionBurstRing> _activePotionRings = new(8);
     private SphereMesh? _impactPuffMesh;
     private TorusMesh? _potionRingMesh;
+    private TorusMesh? _soulStoneRingMesh;
     private CylinderMesh? _turretPedestalMesh;
     private StandardMaterial3D? _turretPedestalMaterial;
 
     private Texture2D? _impTurretTexture;
     private Texture2D? _soulVialTexture;
+    private Texture2D? _blackVialTexture;
     private Texture2D? _goldHoardTexture;
-    private Texture2D? _foodTexture;
+    private Texture2D? _roastHaunchTexture;
+    private Texture2D? _meadFlaskTexture;
+    private Texture2D? _taintedMeadTexture;
+    private Texture2D? _boneKeyTexture;
+    private Texture2D? _cursedChestTexture;
+    private Texture2D? _upgradeIronbarkTexture;
+    private Texture2D? _upgradeArcaneTexture;
+    private Texture2D? _upgradeOgresTexture;
+    private Texture2D? _upgradeQuicksilverTexture;
+    private Texture2D? _upgradeBerserkersTexture;
+    private Texture2D? _upgradeMulesSatchelTexture;
+    private Texture2D? _amuletShadowCloakTexture;
+    private Texture2D? _amuletAegisWardTexture;
+    private Texture2D? _amuletStenchCharmTexture;
+    private Texture2D? _amuletMirrorRuneTexture;
+    private Texture2D? _amuletBlinkStoneTexture;
+    private Texture2D? _amuletInfernoSigilTexture;
+    private Texture2D? _soulAnkhTexture;
+    private Texture2D? _soulStoneTexture;
 
     private double _simAccumulator;
     private bool _allHeroesDebugActive;
@@ -75,6 +97,10 @@ public partial class GameRoot : Node3D
     private bool _prevKeyF8;
     private bool _prevKeyF9;
     private bool _prevKeyF10;
+    private bool _prevKeyF11;
+    private bool _prevKeyF12;
+    private bool _prevKeyContinueAccept;
+    private bool _prevKeyContinueDecline;
 
     private readonly record struct ProjectileVisualPart(
         Mesh Mesh,
@@ -114,6 +140,15 @@ public partial class GameRoot : Node3D
         public float BobTime { get; set; }
     }
 
+    private sealed class SoulStoneVisualEntry
+    {
+        public required Node3D Root { get; init; }
+        public required BillboardActor Actor { get; init; }
+        public required MeshInstance3D RingMesh { get; init; }
+        public required StandardMaterial3D RingMaterial { get; init; }
+        public float PulseTime { get; set; }
+    }
+
     private sealed class PotionBurstRing
     {
         public required MeshInstance3D Mesh { get; init; }
@@ -139,6 +174,9 @@ public partial class GameRoot : Node3D
         _pickupContainer = new Node3D { Name = "FloorPickups" };
         AddChild(_pickupContainer);
 
+        _soulStoneContainer = new Node3D { Name = "SoulStones" };
+        AddChild(_soulStoneContainer);
+
         EnemyVisuals = new EnemyVisualController { Name = "EnemyVisuals" };
         AddChild(EnemyVisuals);
 
@@ -147,8 +185,27 @@ public partial class GameRoot : Node3D
 
         _impTurretTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/heroes/malachar_imp.png");
         _soulVialTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_vial.png");
+        _blackVialTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/black_vial.png");
         _goldHoardTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/gold_hoard.png");
-        _foodTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/roast_haunch.png");
+        _roastHaunchTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/roast_haunch.png");
+        _meadFlaskTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/mead_flask.png");
+        _taintedMeadTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/tainted_mead.png");
+        _boneKeyTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/bone_key.png");
+        _cursedChestTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/cursed_chest.png");
+        _upgradeIronbarkTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/upgrade_ironbark_draught.png");
+        _upgradeArcaneTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/upgrade_arcane_draught.png");
+        _upgradeOgresTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/upgrade_ogres_draught.png");
+        _upgradeQuicksilverTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/upgrade_quicksilver_draught.png");
+        _upgradeBerserkersTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/upgrade_berserkers_draught.png");
+        _upgradeMulesSatchelTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/upgrade_mules_satchel.png");
+        _amuletShadowCloakTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/amulet_shadow_cloak.png");
+        _amuletAegisWardTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/amulet_aegis_ward.png");
+        _amuletStenchCharmTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/amulet_stench_charm.png");
+        _amuletMirrorRuneTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/amulet_mirror_rune.png");
+        _amuletBlinkStoneTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/amulet_blink_stone.png");
+        _amuletInfernoSigilTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/amulet_inferno_sigil.png");
+        _soulAnkhTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_ankh.png");
+        _soulStoneTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_stone.png");
 
         Simulation = new GameSimulation(DefaultSimulationSeed, Arena.PlayableBounds);
         SimHeroState p1State = Simulation.SpawnHero(
@@ -191,8 +248,8 @@ public partial class GameRoot : Node3D
             return;
         }
 
-        HandleDebugHotkeys();
         InputGatherer.PollFrameInputs(GetViewport());
+        HandleDebugHotkeys();
 
         double clampedDelta = Math.Clamp(delta, 0.0, MaxFrameDelta);
         _simAccumulator += clampedDelta;
@@ -203,13 +260,20 @@ public partial class GameRoot : Node3D
             Array.Clear(_tickInputs, 0, _tickInputs.Length);
 
             SimHeroState localHero = Simulation.Heroes[LocalPlayerSlot];
-            if (localHero.IsActive && localHero.IsAlive)
+            if (localHero.IsActive
+                && localHero.IsAlive
+                && !Simulation.IsAwaitingSoloContinue
+                && !Simulation.IsRunOver)
             {
                 Vector3 heroWorldPos = new(localHero.Position.X, 0.0f, localHero.Position.Y);
                 _tickInputs[LocalPlayerSlot] = InputGatherer.SampleForTick(
                     Camera,
                     heroWorldPos,
                     consumeLatchedEdges: true);
+            }
+            else
+            {
+                InputGatherer.ConsumeLatchedEdges();
             }
 
             Simulation.Step(_tickInputs);
@@ -245,6 +309,7 @@ public partial class GameRoot : Node3D
         SyncProjectileVisuals(alpha, dt);
         SyncImpTurretVisuals(dt);
         SyncFloorPickupVisuals(dt);
+        SyncSoulStoneVisuals(dt);
         UpdateImpactPuffs(dt);
         UpdatePotionBurstRings(dt);
 
@@ -271,22 +336,52 @@ public partial class GameRoot : Node3D
         bool keyF8 = Input.IsKeyPressed(Key.F8);
         bool keyF9 = Input.IsKeyPressed(Key.F9);
         bool keyF10 = Input.IsKeyPressed(Key.F10);
+        bool keyF11 = Input.IsKeyPressed(Key.F11);
+        bool keyF12 = Input.IsKeyPressed(Key.F12);
+        bool keyContinueAccept = Input.IsKeyPressed(Key.Enter) || Input.IsKeyPressed(Key.Space);
+        bool keyContinueDecline = Input.IsKeyPressed(Key.Escape);
 
-        if (key1 && !_prevKey1)
+        if (Simulation.IsAwaitingSoloContinue)
         {
-            Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Grokk);
+            if (keyContinueAccept && !_prevKeyContinueAccept)
+            {
+                if (Simulation.TryAcceptSoloContinue())
+                {
+                    InputGatherer?.ConsumeLatchedEdges();
+                    ConsumeSimulationEvents();
+                }
+            }
+            else if (keyContinueDecline && !_prevKeyContinueDecline)
+            {
+                Simulation.DeclineSoloContinue();
+                ConsumeSimulationEvents();
+            }
         }
-        else if (key2 && !_prevKey2)
+
+        SimHeroState localHero = Simulation.Heroes[LocalPlayerSlot];
+        bool canSwitchClass = localHero.IsActive
+            && localHero.IsAlive
+            && !Simulation.IsAwaitingSoloContinue
+            && !Simulation.IsRunOver;
+
+        if (canSwitchClass)
         {
-            Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Vesper);
-        }
-        else if (key3 && !_prevKey3)
-        {
-            Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Malachar);
-        }
-        else if (key4 && !_prevKey4)
-        {
-            Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Nyx);
+            if (key1 && !_prevKey1)
+            {
+                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Grokk);
+            }
+            else if (key2 && !_prevKey2)
+            {
+                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Vesper);
+            }
+            else if (key3 && !_prevKey3)
+            {
+                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Malachar);
+            }
+            else if (key4 && !_prevKey4)
+            {
+                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Nyx);
+            }
         }
 
         if (keyF5 && !_prevKeyF5)
@@ -319,6 +414,17 @@ public partial class GameRoot : Node3D
             SpawnDebugBoneDragonBoss();
         }
 
+        if (keyF11 && !_prevKeyF11)
+        {
+            SpawnDebugUpgradesAndAmuletsGrid();
+        }
+
+        if (keyF12 && !_prevKeyF12)
+        {
+            Simulation.ApplyDamageToHero(LocalPlayerSlot, 1000, ignoreArmor: true, sourceSlot: -1);
+            ConsumeSimulationEvents();
+        }
+
         _prevKey1 = key1;
         _prevKey2 = key2;
         _prevKey3 = key3;
@@ -329,6 +435,10 @@ public partial class GameRoot : Node3D
         _prevKeyF8 = keyF8;
         _prevKeyF9 = keyF9;
         _prevKeyF10 = keyF10;
+        _prevKeyF11 = keyF11;
+        _prevKeyF12 = keyF12;
+        _prevKeyContinueAccept = keyContinueAccept;
+        _prevKeyContinueDecline = keyContinueDecline;
     }
 
     private void SpawnDebugPickupCluster()
@@ -343,12 +453,29 @@ public partial class GameRoot : Node3D
         Vector2 forward = localHero.AimDirection.LengthSquared() > 0.001f
             ? localHero.AimDirection.Normalized()
             : Vector2.Right;
-        Vector2 side = new(-forward.Y, forward.X);
+        float baseAngle = MathF.Atan2(forward.Y, forward.X);
 
-        Vector2 clusterCenter = anchor + forward * 3.4f;
-        Simulation.SpawnFloorPickup(FloorPickupKind.SoulVial, clusterCenter, value: 1);
-        Simulation.SpawnFloorPickup(FloorPickupKind.GoldHoard, clusterCenter + side * 2.2f, value: 100);
-        Simulation.SpawnFloorPickup(FloorPickupKind.Food, clusterCenter - side * 2.2f, value: PotionConstants.BaseFoodHeal);
+        FloorPickupKind[] kinds =
+        [
+            FloorPickupKind.RoastHaunch,
+            FloorPickupKind.MeadFlask,
+            FloorPickupKind.TaintedMead,
+            FloorPickupKind.BoneKey,
+            FloorPickupKind.GoldHoard,
+            FloorPickupKind.CursedChest,
+            FloorPickupKind.SoulVial,
+            FloorPickupKind.BlackVial,
+        ];
+
+        const float arcRadius = 4.2f;
+        const float arcSpanRad = 1.85f;
+        for (int i = 0; i < kinds.Length; i++)
+        {
+            float t = kinds.Length > 1 ? (float)i / (kinds.Length - 1) : 0.5f;
+            float angle = baseAngle + Mathf.Lerp(-arcSpanRad * 0.5f, arcSpanRad * 0.5f, t);
+            Vector2 pos = anchor + new Vector2(MathF.Cos(angle) * arcRadius, MathF.Sin(angle) * arcRadius);
+            Simulation.SpawnFloorPickup(kinds[i], pos);
+        }
     }
 
     private void SpawnDebugGeneratorWave()
@@ -390,6 +517,48 @@ public partial class GameRoot : Node3D
         }
 
         Simulation.SpawnEnemy(EnemyKind.BoneDragon, tier: 1, new Vector2(5.2f, 0.0f));
+    }
+
+    private void SpawnDebugUpgradesAndAmuletsGrid()
+    {
+        if (Simulation == null)
+        {
+            return;
+        }
+
+        FloorPickupKind[] upgrades =
+        [
+            FloorPickupKind.UpgradeIronbarkDraught,
+            FloorPickupKind.UpgradeArcaneDraught,
+            FloorPickupKind.UpgradeOgresDraught,
+            FloorPickupKind.UpgradeQuicksilverDraught,
+            FloorPickupKind.UpgradeBerserkersDraught,
+            FloorPickupKind.UpgradeMulesSatchel,
+        ];
+
+        FloorPickupKind[] amulets =
+        [
+            FloorPickupKind.AmuletShadowCloak,
+            FloorPickupKind.AmuletAegisWard,
+            FloorPickupKind.AmuletStenchCharm,
+            FloorPickupKind.AmuletMirrorRune,
+            FloorPickupKind.AmuletBlinkStone,
+            FloorPickupKind.AmuletInfernoSigil,
+        ];
+
+        for (int i = 0; i < upgrades.Length; i++)
+        {
+            float x = -5.0f + i * 2.0f;
+            Simulation.SpawnFloorPickup(upgrades[i], new Vector2(x, -3.0f));
+        }
+
+        for (int i = 0; i < amulets.Length; i++)
+        {
+            float x = -5.0f + i * 2.0f;
+            Simulation.SpawnFloorPickup(amulets[i], new Vector2(x, 3.0f));
+        }
+
+        Simulation.SpawnFloorPickup(FloorPickupKind.SoulAnkh, new Vector2(0.0f, 0.0f));
     }
 
     private void ToggleAllHeroesDebug()
@@ -488,6 +657,50 @@ public partial class GameRoot : Node3D
 
                 case SimEventKind.PickupCollected:
                     SpawnImpactPuff(ev.Position, GetPickupCollectColor((FloorPickupKind)ev.SourceSlot), 0.20f, 0.72f);
+                    break;
+
+                case SimEventKind.PickupDestroyed:
+                    SpawnImpactPuff(ev.Position, GetPickupCollectColor((FloorPickupKind)ev.TargetSlot), 0.22f, 0.84f);
+                    break;
+
+                case SimEventKind.PickupDropped:
+                    SpawnImpactPuff(ev.Position, GetPickupCollectColor((FloorPickupKind)ev.SourceSlot), 0.14f, 0.46f);
+                    break;
+
+                case SimEventKind.CursedChestTriggered:
+                {
+                    Color burstColor = ev.Value > 0
+                        ? new Color(0.76f, 0.30f, 0.96f, 0.92f)
+                        : new Color(0.96f, 0.36f, 0.54f, 0.92f);
+                    SpawnImpactPuff(ev.Position, burstColor, 0.32f, 1.25f);
+                    Camera?.AddShake(0.20f);
+                    break;
+                }
+
+                case SimEventKind.AegisWardBlocked:
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.86f, 0.28f, 0.90f), 0.26f, 0.95f);
+                    break;
+
+                case SimEventKind.SoulStoneDropped:
+                    SpawnImpactPuff(ev.Position, new Color(0.46f, 0.86f, 1.00f, 0.92f), 0.30f, 1.20f);
+                    GD.Print($"[ArcaneGuantlet] Hero slot {ev.TargetSlot} ({ev.HeroClass}) fell! Soul Stone dropped.");
+                    break;
+
+                case SimEventKind.HeroRevived:
+                    SpawnImpactPuff(ev.Position, new Color(1.00f, 0.92f, 0.42f, 0.95f), 0.34f, 1.45f);
+                    Camera?.AddShake(0.16f);
+                    GD.Print($"[ArcaneGuantlet] Hero slot {ev.TargetSlot} ({ev.HeroClass}) revived! (Score cost paid: {ev.Value})");
+                    break;
+
+                case SimEventKind.SoloContinuePrompted:
+                    SpawnImpactPuff(ev.Position, new Color(0.96f, 0.78f, 0.26f, 0.92f), 0.30f, 1.15f);
+                    GD.Print($"[ArcaneGuantlet] SOLO CONTINUE? Cost: {ev.Value} score. Press ENTER/SPACE to continue or ESC to end run.");
+                    break;
+
+                case SimEventKind.RunOver:
+                    SpawnImpactPuff(ev.Position, new Color(0.74f, 0.44f, 0.96f, 0.92f), 0.36f, 1.55f);
+                    Camera?.AddShake(0.28f);
+                    GD.Print("[ArcaneGuantlet] RUN OVER! All heroes have fallen.");
                     break;
 
                 case SimEventKind.EnemyDamaged:
@@ -780,7 +993,25 @@ public partial class GameRoot : Node3D
                 {
                     FloorPickupKind.SoulVial => (_soulVialTexture, 0.96f, 0.34f, (Color?)new Color(0.66f, 0.34f, 1.00f, 0.68f)),
                     FloorPickupKind.GoldHoard => (_goldHoardTexture, 0.92f, 0.38f, (Color?)new Color(1.00f, 0.84f, 0.22f, 0.68f)),
-                    FloorPickupKind.Food => (_foodTexture, 0.94f, 0.36f, null),
+                    FloorPickupKind.RoastHaunch => (_roastHaunchTexture, 0.94f, 0.36f, (Color?)new Color(0.38f, 0.88f, 0.44f, 0.52f)),
+                    FloorPickupKind.MeadFlask => (_meadFlaskTexture, 0.94f, 0.34f, (Color?)new Color(0.96f, 0.72f, 0.28f, 0.58f)),
+                    FloorPickupKind.TaintedMead => (_taintedMeadTexture, 0.94f, 0.34f, (Color?)new Color(0.54f, 0.92f, 0.22f, 0.68f)),
+                    FloorPickupKind.BoneKey => (_boneKeyTexture, 0.96f, 0.34f, (Color?)new Color(0.92f, 0.88f, 0.72f, 0.68f)),
+                    FloorPickupKind.CursedChest => (_cursedChestTexture, 1.18f, 0.48f, (Color?)new Color(0.86f, 0.24f, 0.62f, 0.74f)),
+                    FloorPickupKind.BlackVial => (_blackVialTexture, 0.96f, 0.34f, (Color?)new Color(0.34f, 0.18f, 0.52f, 0.76f)),
+                    FloorPickupKind.UpgradeIronbarkDraught => (_upgradeIronbarkTexture, 1.02f, 0.36f, (Color?)new Color(0.56f, 0.74f, 0.46f, 0.72f)),
+                    FloorPickupKind.UpgradeArcaneDraught => (_upgradeArcaneTexture, 1.02f, 0.36f, (Color?)new Color(0.56f, 0.42f, 1.00f, 0.74f)),
+                    FloorPickupKind.UpgradeOgresDraught => (_upgradeOgresTexture, 1.02f, 0.36f, (Color?)new Color(0.98f, 0.52f, 0.24f, 0.72f)),
+                    FloorPickupKind.UpgradeQuicksilverDraught => (_upgradeQuicksilverTexture, 1.02f, 0.36f, (Color?)new Color(0.68f, 0.92f, 1.00f, 0.74f)),
+                    FloorPickupKind.UpgradeBerserkersDraught => (_upgradeBerserkersTexture, 1.02f, 0.36f, (Color?)new Color(0.96f, 0.28f, 0.24f, 0.74f)),
+                    FloorPickupKind.UpgradeMulesSatchel => (_upgradeMulesSatchelTexture, 1.04f, 0.40f, (Color?)new Color(0.84f, 0.64f, 0.34f, 0.72f)),
+                    FloorPickupKind.AmuletShadowCloak => (_amuletShadowCloakTexture, 1.02f, 0.36f, (Color?)new Color(0.38f, 0.24f, 0.64f, 0.76f)),
+                    FloorPickupKind.AmuletAegisWard => (_amuletAegisWardTexture, 1.02f, 0.36f, (Color?)new Color(1.00f, 0.84f, 0.24f, 0.80f)),
+                    FloorPickupKind.AmuletStenchCharm => (_amuletStenchCharmTexture, 1.02f, 0.36f, (Color?)new Color(0.56f, 0.92f, 0.22f, 0.76f)),
+                    FloorPickupKind.AmuletMirrorRune => (_amuletMirrorRuneTexture, 1.02f, 0.36f, (Color?)new Color(0.58f, 0.92f, 1.00f, 0.78f)),
+                    FloorPickupKind.AmuletBlinkStone => (_amuletBlinkStoneTexture, 1.02f, 0.36f, (Color?)new Color(0.46f, 0.76f, 1.00f, 0.78f)),
+                    FloorPickupKind.AmuletInfernoSigil => (_amuletInfernoSigilTexture, 1.02f, 0.36f, (Color?)new Color(1.00f, 0.44f, 0.14f, 0.80f)),
+                    FloorPickupKind.SoulAnkh => (_soulAnkhTexture, 1.12f, 0.40f, (Color?)new Color(1.00f, 0.92f, 0.40f, 0.88f)),
                     _ => (_goldHoardTexture, 0.92f, 0.36f, null),
                 };
 
@@ -816,6 +1047,114 @@ public partial class GameRoot : Node3D
                 _pickupVisuals.Remove(staleId);
             }
         }
+    }
+
+    private void SyncSoulStoneVisuals(float delta)
+    {
+        if (Simulation == null || _soulStoneContainer == null)
+        {
+            return;
+        }
+
+        IReadOnlyList<SimSoulStone> stones = Simulation.SoulStones;
+        for (int i = 0; i < stones.Count && i < _soulStoneVisuals.Length; i++)
+        {
+            SimSoulStone stone = stones[i];
+            SoulStoneVisualEntry? entry = _soulStoneVisuals[i];
+
+            if (!stone.IsActive)
+            {
+                if (entry != null)
+                {
+                    entry.Root.QueueFree();
+                    _soulStoneVisuals[i] = null;
+                }
+
+                continue;
+            }
+
+            if (entry == null)
+            {
+                entry = CreateSoulStoneVisual(stone);
+                _soulStoneContainer.AddChild(entry.Root);
+                _soulStoneVisuals[i] = entry;
+            }
+
+            entry.Root.Position = new Vector3(stone.Position.X, 0.0f, stone.Position.Y);
+            entry.PulseTime = (entry.PulseTime + MathF.Max(0.0f, delta) * 4.0f) % Mathf.Tau;
+            entry.Actor.UpdateWalkAnimation(entry.PulseTime, isMoving: false, delta);
+
+            float progress = stone.ReviveProgress;
+            float pulse = 0.06f * MathF.Sin(entry.PulseTime * (1.0f + progress * 2.5f));
+            float ringScale = Mathf.Lerp(0.85f, GameSimulation.CoopReviveRadius, progress) + pulse;
+            entry.RingMesh.Scale = new Vector3(ringScale, 0.16f, ringScale);
+
+            Color baseColor = new Color(0.42f, 0.86f, 1.00f, 0.65f).Lerp(
+                new Color(1.00f, 0.92f, 0.36f, 0.95f),
+                progress);
+            entry.RingMaterial.AlbedoColor = baseColor;
+            entry.RingMaterial.Emission = new Color(baseColor.R, baseColor.G, baseColor.B);
+            entry.RingMaterial.EmissionEnergyMultiplier = Mathf.Lerp(1.2f, 3.0f, progress);
+        }
+    }
+
+    private SoulStoneVisualEntry CreateSoulStoneVisual(SimSoulStone stone)
+    {
+        var root = new Node3D
+        {
+            Name = $"SoulStone_Slot{stone.OwnerSlot}",
+            Position = new Vector3(stone.Position.X, 0.0f, stone.Position.Y),
+        };
+
+        _soulStoneRingMesh ??= new TorusMesh
+        {
+            InnerRadius = 0.84f,
+            OuterRadius = 1.00f,
+            Rings = 24,
+            RingSegments = 8,
+        };
+
+        var ringMat = new StandardMaterial3D
+        {
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = new Color(0.42f, 0.86f, 1.00f, 0.68f),
+            EmissionEnabled = true,
+            Emission = new Color(0.42f, 0.86f, 1.00f),
+            EmissionEnergyMultiplier = 1.2f,
+            RenderPriority = 3,
+        };
+
+        var ringMesh = new MeshInstance3D
+        {
+            Name = "ReviveRing",
+            Mesh = _soulStoneRingMesh,
+            MaterialOverride = ringMat,
+            Position = new Vector3(0.0f, 0.06f, 0.0f),
+            Scale = new Vector3(0.85f, 0.16f, 0.85f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(ringMesh);
+
+        var actor = new BillboardActor
+        {
+            Name = "SoulStoneBillboard",
+        };
+        root.AddChild(actor);
+        actor.Initialize(
+            texture: _soulStoneTexture,
+            heightUnits: 1.45f,
+            shadowRadius: 0.48f,
+            playerRingColor: null);
+
+        return new SoulStoneVisualEntry
+        {
+            Root = root,
+            Actor = actor,
+            RingMesh = ringMesh,
+            RingMaterial = ringMat,
+        };
     }
 
     private void SpawnPotionBurstRing(Vector2 position, Color color, bool isShotVial)
@@ -1289,7 +1628,25 @@ public partial class GameRoot : Node3D
         {
             FloorPickupKind.GoldHoard => new Color(1.00f, 0.86f, 0.24f, 0.88f),
             FloorPickupKind.SoulVial => new Color(0.68f, 0.38f, 1.00f, 0.88f),
-            FloorPickupKind.Food => new Color(0.38f, 0.96f, 0.48f, 0.86f),
+            FloorPickupKind.RoastHaunch => new Color(0.38f, 0.96f, 0.48f, 0.86f),
+            FloorPickupKind.MeadFlask => new Color(0.98f, 0.78f, 0.32f, 0.86f),
+            FloorPickupKind.TaintedMead => new Color(0.56f, 0.96f, 0.24f, 0.88f),
+            FloorPickupKind.BoneKey => new Color(0.94f, 0.90f, 0.74f, 0.88f),
+            FloorPickupKind.CursedChest => new Color(0.88f, 0.28f, 0.66f, 0.90f),
+            FloorPickupKind.BlackVial => new Color(0.46f, 0.26f, 0.68f, 0.90f),
+            FloorPickupKind.UpgradeIronbarkDraught => new Color(0.56f, 0.78f, 0.46f, 0.90f),
+            FloorPickupKind.UpgradeArcaneDraught => new Color(0.58f, 0.44f, 1.00f, 0.90f),
+            FloorPickupKind.UpgradeOgresDraught => new Color(0.98f, 0.54f, 0.24f, 0.90f),
+            FloorPickupKind.UpgradeQuicksilverDraught => new Color(0.70f, 0.94f, 1.00f, 0.90f),
+            FloorPickupKind.UpgradeBerserkersDraught => new Color(0.98f, 0.30f, 0.24f, 0.90f),
+            FloorPickupKind.UpgradeMulesSatchel => new Color(0.88f, 0.68f, 0.34f, 0.90f),
+            FloorPickupKind.AmuletShadowCloak => new Color(0.42f, 0.26f, 0.72f, 0.92f),
+            FloorPickupKind.AmuletAegisWard => new Color(1.00f, 0.86f, 0.28f, 0.92f),
+            FloorPickupKind.AmuletStenchCharm => new Color(0.58f, 0.94f, 0.24f, 0.92f),
+            FloorPickupKind.AmuletMirrorRune => new Color(0.60f, 0.94f, 1.00f, 0.92f),
+            FloorPickupKind.AmuletBlinkStone => new Color(0.48f, 0.78f, 1.00f, 0.92f),
+            FloorPickupKind.AmuletInfernoSigil => new Color(1.00f, 0.46f, 0.14f, 0.92f),
+            FloorPickupKind.SoulAnkh => new Color(1.00f, 0.94f, 0.42f, 0.95f),
             _ => new Color(0.95f, 0.95f, 0.95f, 0.82f),
         };
     }

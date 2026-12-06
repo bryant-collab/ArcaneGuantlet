@@ -679,6 +679,8 @@ public sealed class EnemySystem
     private const float DragonBreathSpreadRad = 0.2443461f; // 14 degrees per bolt (-28..+28 deg)
     private const float HexTransferCooldownDuration = 0.75f;
     private const float KoboldExitVanishRadius = 0.65f;
+    private const float StenchCloseRepelRadius = 4.5f;
+    private const float StenchAggroFleeRadius = 8.0f;
 
     private readonly List<SimEnemyState> _enemies = new(64);
     private uint _nextId = 1;
@@ -1119,7 +1121,13 @@ public sealed class EnemySystem
                 continue;
             }
 
-            int targetSlot = simulation.FindNearestVisibleHero(enemy.Position);
+            if (TryFindStenchHeroToFlee(enemy.Position, simulation, out Vector2 stenchHeroPos))
+            {
+                StepFleeFromPosition(enemy, stenchHeroPos, actionDt, bounds);
+                continue;
+            }
+
+            int targetSlot = FindTargetHeroPreferringNonStench(enemy.Position, simulation);
             if (targetSlot < 0)
             {
                 StepWander(enemy, actionDt, bounds, simulation.Rng);
@@ -1127,6 +1135,20 @@ public sealed class EnemySystem
             }
 
             SimHeroState targetHero = simulation.Heroes[targetSlot];
+            if (targetHero.IsStenchCharmActive)
+            {
+                float fleeRange = MathF.Max(StenchAggroFleeRadius, profile.RangedRange + 1.0f);
+                if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= fleeRange * fleeRange)
+                {
+                    StepFleeFromPosition(enemy, targetHero.Position, actionDt, bounds);
+                }
+                else
+                {
+                    StepWander(enemy, actionDt, bounds, simulation.Rng);
+                }
+
+                continue;
+            }
             switch (enemy.Kind)
             {
                 case EnemyKind.Wraith:
@@ -1179,7 +1201,7 @@ public sealed class EnemySystem
             if (slot < GameSimulation.MaxPlayers)
             {
                 SimHeroState host = simulation.Heroes[slot];
-                if (host.IsActive && host.IsAlive && !host.IsShadowstepActive)
+                if (host.IsActive && host.IsAlive && !host.IsInvisibleToEnemies)
                 {
                     hexedSlot = slot;
                     break;
@@ -1209,6 +1231,132 @@ public sealed class EnemySystem
         {
             _enemies.RemoveRange(writeIndex, _enemies.Count - writeIndex);
         }
+    }
+
+    private static bool TryFindStenchHeroToFlee(
+        Vector2 enemyPos,
+        GameSimulation simulation,
+        out Vector2 stenchHeroPos)
+    {
+        stenchHeroPos = Vector2.Zero;
+        float closeRadiusSq = StenchCloseRepelRadius * StenchCloseRepelRadius;
+        float aggroRadiusSq = StenchAggroFleeRadius * StenchAggroFleeRadius;
+
+        int nearestCloseSlot = -1;
+        float nearestCloseDistSq = closeRadiusSq;
+        int nearestAggroSlot = -1;
+        float nearestAggroDistSq = aggroRadiusSq;
+        bool hasNonStenchVisibleHero = false;
+
+        for (int h = 0; h < GameSimulation.MaxPlayers; h++)
+        {
+            SimHeroState hero = simulation.Heroes[h];
+            if (!hero.IsActive || !hero.IsAlive || hero.IsInvisibleToEnemies)
+            {
+                continue;
+            }
+
+            if (!hero.IsStenchCharmActive)
+            {
+                hasNonStenchVisibleHero = true;
+                continue;
+            }
+
+            float distSq = enemyPos.DistanceSquaredTo(hero.Position);
+            if (distSq <= closeRadiusSq && (nearestCloseSlot < 0 || distSq < nearestCloseDistSq))
+            {
+                nearestCloseSlot = h;
+                nearestCloseDistSq = distSq;
+            }
+
+            if (distSq <= aggroRadiusSq && (nearestAggroSlot < 0 || distSq < nearestAggroDistSq))
+            {
+                nearestAggroSlot = h;
+                nearestAggroDistSq = distSq;
+            }
+        }
+
+        if (nearestCloseSlot >= 0)
+        {
+            stenchHeroPos = simulation.Heroes[nearestCloseSlot].Position;
+            return true;
+        }
+
+        if (!hasNonStenchVisibleHero && nearestAggroSlot >= 0)
+        {
+            stenchHeroPos = simulation.Heroes[nearestAggroSlot].Position;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static int FindTargetHeroPreferringNonStench(Vector2 enemyPos, GameSimulation simulation)
+    {
+        int defaultSlot = simulation.FindNearestVisibleHero(enemyPos);
+        if (defaultSlot < 0 || !simulation.Heroes[defaultSlot].IsStenchCharmActive)
+        {
+            return defaultSlot;
+        }
+
+        int bestNonStench = -1;
+        float bestDistSq = float.PositiveInfinity;
+        for (int h = 0; h < GameSimulation.MaxPlayers; h++)
+        {
+            SimHeroState candidate = simulation.Heroes[h];
+            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsInvisibleToEnemies || candidate.IsStenchCharmActive)
+            {
+                continue;
+            }
+
+            float distSq = enemyPos.DistanceSquaredTo(candidate.Position);
+            if (bestNonStench < 0 || distSq < bestDistSq)
+            {
+                bestNonStench = h;
+                bestDistSq = distSq;
+            }
+        }
+
+        return bestNonStench >= 0 ? bestNonStench : defaultSlot;
+    }
+
+    private static void StepFleeFromPosition(
+        SimEnemyState enemy,
+        Vector2 threatPos,
+        float dt,
+        Rect2 bounds)
+    {
+        Vector2 fromThreat = enemy.Position - threatPos;
+        Vector2 awayDir = fromThreat.LengthSquared() > DirectionEpsilonSq
+            ? NormalizeSafe(fromThreat)
+            : new Vector2(MathF.Cos(enemy.Id * 1.37f), MathF.Sin(enemy.Id * 1.37f));
+
+        Vector2 desired = enemy.Position + awayDir * (enemy.MoveSpeed * dt);
+        Vector2 clamped = ClampToBounds(desired, bounds, enemy.CollisionRadius);
+
+        // If pinned against a room wall, strafe tangentially so fleeing enemies keep moving smoothly.
+        if (clamped.DistanceSquaredTo(enemy.Position) < 0.0001f)
+        {
+            Vector2 tangent = (enemy.Id & 1U) == 0U
+                ? new Vector2(-awayDir.Y, awayDir.X)
+                : new Vector2(awayDir.Y, -awayDir.X);
+            clamped = ClampToBounds(enemy.Position + tangent * (enemy.MoveSpeed * dt), bounds, enemy.CollisionRadius);
+            if (clamped.DistanceSquaredTo(enemy.Position) < 0.0001f)
+            {
+                tangent = -tangent;
+                clamped = ClampToBounds(enemy.Position + tangent * (enemy.MoveSpeed * dt), bounds, enemy.CollisionRadius);
+            }
+
+            enemy.FacingDirection = tangent;
+        }
+        else
+        {
+            enemy.FacingDirection = awayDir;
+        }
+
+        enemy.Position = clamped;
+        enemy.IsMoving = true;
+        enemy.WalkTime = (enemy.WalkTime + dt * 11.5f) % Mathf.Tau;
     }
 
     private static void StepWander(SimEnemyState enemy, float dt, Rect2 bounds, DeterministicRng rng)
@@ -1575,6 +1723,12 @@ public sealed class EnemySystem
             return;
         }
 
+        if (TryFindStenchHeroToFlee(enemy.Position, simulation, out Vector2 stenchPos))
+        {
+            StepFleeFromPosition(enemy, stenchPos, dt, bounds);
+            return;
+        }
+
         int targetSlot = FindRichestVisibleHero(enemy.Position, simulation);
         if (targetSlot < 0)
         {
@@ -1615,12 +1769,26 @@ public sealed class EnemySystem
 
     private static int FindRichestVisibleHero(Vector2 fromPos, GameSimulation simulation)
     {
-        // Respect Cursed Hex aggro override when the marked hero is alive and visible.
+        bool hasNonStenchVisible = false;
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            SimHeroState candidate = simulation.Heroes[i];
+            if (candidate.IsActive && candidate.IsAlive && !candidate.IsInvisibleToEnemies && !candidate.IsStenchCharmActive)
+            {
+                hasNonStenchVisible = true;
+                break;
+            }
+        }
+
+        // Respect Cursed Hex aggro override when the marked hero is alive, visible, and not avoided due to Stench Charm.
         int hexedSlot = simulation.HexedHeroSlot;
         if (hexedSlot >= 0 && hexedSlot < GameSimulation.MaxPlayers)
         {
             SimHeroState hexedHero = simulation.Heroes[hexedSlot];
-            if (hexedHero.IsActive && hexedHero.IsAlive && !hexedHero.IsShadowstepActive)
+            if (hexedHero.IsActive
+                && hexedHero.IsAlive
+                && !hexedHero.IsInvisibleToEnemies
+                && (!hasNonStenchVisible || !hexedHero.IsStenchCharmActive))
             {
                 return hexedSlot;
             }
@@ -1633,7 +1801,12 @@ public sealed class EnemySystem
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
             SimHeroState candidate = simulation.Heroes[i];
-            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsShadowstepActive)
+            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsInvisibleToEnemies)
+            {
+                continue;
+            }
+
+            if (hasNonStenchVisible && candidate.IsStenchCharmActive)
             {
                 continue;
             }
@@ -1665,7 +1838,7 @@ public sealed class EnemySystem
         if (enemy.LatchedHeroSlot >= 0 && enemy.LatchedHeroSlot < GameSimulation.MaxPlayers)
         {
             SimHeroState host = simulation.Heroes[enemy.LatchedHeroSlot];
-            if (!host.IsActive || !host.IsAlive || host.IsShadowstepActive)
+            if (!host.IsActive || !host.IsAlive || host.IsInvisibleToEnemies || host.IsStenchCharmActive)
             {
                 enemy.LatchedHeroSlot = -1;
                 enemy.LatchBounceCooldown = 0.5f;
@@ -1695,7 +1868,13 @@ public sealed class EnemySystem
             }
         }
 
-        int targetSlot = simulation.FindNearestVisibleHero(enemy.Position);
+        if (TryFindStenchHeroToFlee(enemy.Position, simulation, out Vector2 stenchPos))
+        {
+            StepFleeFromPosition(enemy, stenchPos, dt, bounds);
+            return;
+        }
+
+        int targetSlot = FindTargetHeroPreferringNonStench(enemy.Position, simulation);
         if (targetSlot < 0)
         {
             StepWander(enemy, dt, bounds, simulation.Rng);
@@ -1750,7 +1929,7 @@ public sealed class EnemySystem
             {
                 enemy.AttachedHeroSlot = -1;
             }
-            else if (host.IsShadowstepActive)
+            else if (host.IsInvisibleToEnemies)
             {
                 int nextSlot = simulation.FindNearestVisibleHeroExcluding(host.Position, host.SlotIndex);
                 enemy.AttachedHeroSlot = nextSlot;
@@ -1776,7 +1955,7 @@ public sealed class EnemySystem
                         }
 
                         SimHeroState other = simulation.Heroes[h];
-                        if (!other.IsActive || !other.IsAlive || other.IsShadowstepActive)
+                        if (!other.IsActive || !other.IsAlive || other.IsInvisibleToEnemies)
                         {
                             continue;
                         }
@@ -1856,11 +2035,36 @@ public sealed class EnemySystem
             return;
         }
 
-        // Visible casting phase: maintain mid-range distance and fire hex bolts, then vanish.
-        int targetSlot = simulation.FindNearestVisibleHero(enemy.Position);
+        // Visible casting phase: flee from Stench Charm heroes, otherwise maintain mid-range and fire hex bolts.
+        if (TryFindStenchHeroToFlee(enemy.Position, simulation, out Vector2 stenchPos))
+        {
+            StepFleeFromPosition(enemy, stenchPos, dt, bounds);
+            if (enemy.StateTimer <= 0.0f)
+            {
+                enemy.IsInvisible = true;
+                enemy.StateTimer = profile.InvisibleDuration;
+            }
+
+            return;
+        }
+
+        int targetSlot = FindTargetHeroPreferringNonStench(enemy.Position, simulation);
         if (targetSlot < 0)
         {
             StepWander(enemy, dt, bounds, simulation.Rng);
+        }
+        else if (simulation.Heroes[targetSlot].IsStenchCharmActive)
+        {
+            SimHeroState stenchTarget = simulation.Heroes[targetSlot];
+            float fleeRange = MathF.Max(StenchAggroFleeRadius, profile.RangedRange + 1.0f);
+            if (enemy.Position.DistanceSquaredTo(stenchTarget.Position) <= fleeRange * fleeRange)
+            {
+                StepFleeFromPosition(enemy, stenchTarget.Position, dt, bounds);
+            }
+            else
+            {
+                StepWander(enemy, dt, bounds, simulation.Rng);
+            }
         }
         else
         {

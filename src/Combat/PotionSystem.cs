@@ -21,7 +21,14 @@ public static class PotionConstants
     public const float TrollHideFoodHealMultiplier = 1.25f;
     public const int BaseFoodHeal = 100;
     public const int TrollHideFoodHeal = 125;
+    public const int TaintedMeadDamage = 100;
+    public const int BlackVialDamage = 100;
+    public const int CursedChestDefaultScore = 500;
+    public const int CursedChestTrapDamage = 50;
+    public const float DroppedPickupGraceDuration = 0.65f;
+    public const float DropOffsetDistance = 0.85f;
     public const float RegenShimmerDuration = 0.85f;
+    public const float DefaultAmuletDuration = 15.0f;
 
     /// <summary>Malachar's Imp Fetch range: 1 dungeon tile = 2.0 world units.</summary>
     public const float ImpFetchRange = 2.0f;
@@ -128,13 +135,32 @@ public delegate bool TryFindNearestTurretTarget(
     out Vector2 targetPosition);
 
 /// <summary>
-/// Deterministic floor pickup categories needed for Shot Potions, Imp Fetch, and Troll Hide.
+/// Deterministic floor pickup categories for all core pickups, permanent upgrades,
+/// timed amulets, and the rare Soul Ankh revival relic.
 /// </summary>
 public enum FloorPickupKind : byte
 {
     SoulVial = 0,
     GoldHoard = 1,
-    Food = 2,
+    RoastHaunch = 2,
+    MeadFlask = 3,
+    TaintedMead = 4,
+    BoneKey = 5,
+    CursedChest = 6,
+    BlackVial = 7,
+    UpgradeIronbarkDraught = 8,
+    UpgradeArcaneDraught = 9,
+    UpgradeOgresDraught = 10,
+    UpgradeQuicksilverDraught = 11,
+    UpgradeBerserkersDraught = 12,
+    UpgradeMulesSatchel = 13,
+    AmuletShadowCloak = 14,
+    AmuletAegisWard = 15,
+    AmuletStenchCharm = 16,
+    AmuletMirrorRune = 17,
+    AmuletBlinkStone = 18,
+    AmuletInfernoSigil = 19,
+    SoulAnkh = 20,
 }
 
 /// <summary>
@@ -149,6 +175,8 @@ public sealed class SimFloorPickup
     public float Radius { get; internal set; }
     public int Value { get; internal set; }
     public bool IsActive { get; internal set; }
+    public int DropperSlot { get; internal set; } = -1;
+    public float DropperGraceTimer { get; internal set; }
 
     internal SimFloorPickup(uint id)
     {
@@ -262,13 +290,30 @@ public sealed class PotionSystem
     }
 
     /// <summary>
-    /// Computes deterministic screen-wide magic damage for a class potion.
-    /// Drunk potions deal full MagicBaseDamage; shot potions deal half (minimum 1).
+    /// Returns true ONLY for floor pickups that can be hit by hero/turret projectiles:
+    /// Mead Flask (destroyed), Tainted Mead (destroyed safely), Soul Vial (detonated), and Black Vial (detonated).
     /// </summary>
-    public static int ComputeMagicDamage(HeroClass heroClass, bool isShotVial)
+    public static bool IsShootablePickup(FloorPickupKind kind)
+    {
+        return kind == FloorPickupKind.MeadFlask
+            || kind == FloorPickupKind.TaintedMead
+            || kind == FloorPickupKind.SoulVial
+            || kind == FloorPickupKind.BlackVial;
+    }
+
+    /// <summary>
+    /// Computes deterministic screen-wide magic damage for a class potion.
+    /// Drunk potions deal full MagicBaseDamage (scaled by Arcane Draught); shot potions deal half (minimum 1).
+    /// </summary>
+    public static int ComputeMagicDamage(
+        HeroClass heroClass,
+        bool isShotVial,
+        float magicDamageMultiplier = 1.0f)
     {
         int baseDamage = Math.Max(1, HeroData.GetProfile(heroClass).MagicBaseDamage);
-        return isShotVial ? Math.Max(1, baseDamage / 2) : baseDamage;
+        float safeMult = float.IsFinite(magicDamageMultiplier) ? MathF.Max(0.1f, magicDamageMultiplier) : 1.0f;
+        int scaledDamage = Math.Max(1, (int)MathF.Round(baseDamage * safeMult));
+        return isShotVial ? Math.Max(1, scaledDamage / 2) : scaledDamage;
     }
 
     /// <summary>
@@ -298,10 +343,11 @@ public sealed class PotionSystem
         HeroClass heroClass,
         int casterSlot,
         Vector2 origin,
-        bool isShotVial)
+        bool isShotVial,
+        float magicDamageMultiplier = 1.0f)
     {
         Vector2 safeOrigin = SanitizeVector(origin);
-        int magicDamage = ComputeMagicDamage(heroClass, isShotVial);
+        int magicDamage = ComputeMagicDamage(heroClass, isShotVial, magicDamageMultiplier);
         float duration = ComputeEffectDuration(heroClass, isShotVial);
         uint turretId = 0;
 
@@ -334,17 +380,53 @@ public sealed class PotionSystem
     }
 
     /// <summary>
-    /// Spawns a deterministic floor pickup (Soul Vial, Gold Hoard, or Food).
+    /// Returns the default deterministic value for a floor pickup kind when no explicit positive value is provided.
+    /// </summary>
+    public static int GetDefaultPickupValue(FloorPickupKind kind)
+    {
+        return kind switch
+        {
+            FloorPickupKind.SoulVial => 1,
+            FloorPickupKind.BoneKey => 1,
+            FloorPickupKind.GoldHoard => 100,
+            FloorPickupKind.RoastHaunch => PotionConstants.BaseFoodHeal,
+            FloorPickupKind.MeadFlask => PotionConstants.BaseFoodHeal,
+            FloorPickupKind.TaintedMead => PotionConstants.TaintedMeadDamage,
+            FloorPickupKind.CursedChest => PotionConstants.CursedChestDefaultScore,
+            FloorPickupKind.BlackVial => PotionConstants.BlackVialDamage,
+            FloorPickupKind.UpgradeIronbarkDraught => 1,
+            FloorPickupKind.UpgradeArcaneDraught => 1,
+            FloorPickupKind.UpgradeOgresDraught => 1,
+            FloorPickupKind.UpgradeQuicksilverDraught => 1,
+            FloorPickupKind.UpgradeBerserkersDraught => 1,
+            FloorPickupKind.UpgradeMulesSatchel => 1,
+            FloorPickupKind.AmuletShadowCloak => (int)MathF.Round(PotionConstants.DefaultAmuletDuration),
+            FloorPickupKind.AmuletAegisWard => (int)MathF.Round(PotionConstants.DefaultAmuletDuration),
+            FloorPickupKind.AmuletStenchCharm => (int)MathF.Round(PotionConstants.DefaultAmuletDuration),
+            FloorPickupKind.AmuletMirrorRune => (int)MathF.Round(PotionConstants.DefaultAmuletDuration),
+            FloorPickupKind.AmuletBlinkStone => (int)MathF.Round(PotionConstants.DefaultAmuletDuration),
+            FloorPickupKind.AmuletInfernoSigil => (int)MathF.Round(PotionConstants.DefaultAmuletDuration),
+            FloorPickupKind.SoulAnkh => 1,
+            _ => 100,
+        };
+    }
+
+    /// <summary>
+    /// Spawns a deterministic floor pickup.
+    /// Pass <paramref name="value"/> &lt;= 0 to use <see cref="GetDefaultPickupValue(FloorPickupKind)"/>.
     /// </summary>
     public SimFloorPickup SpawnFloorPickup(
         FloorPickupKind kind,
         Vector2 position,
-        int value = 100,
-        float radius = PotionConstants.DefaultPickupRadius)
+        int value = 0,
+        float radius = PotionConstants.DefaultPickupRadius,
+        int dropperSlot = -1,
+        float dropperGraceTimer = 0.0f)
     {
         Vector2 safePos = SanitizeVector(position);
         float safeRadius = float.IsFinite(radius) ? MathF.Max(0.15f, radius) : PotionConstants.DefaultPickupRadius;
-        int safeValue = Math.Max(1, value);
+        int safeValue = value > 0 ? value : GetDefaultPickupValue(kind);
+        float safeGrace = float.IsFinite(dropperGraceTimer) ? MathF.Max(0.0f, dropperGraceTimer) : 0.0f;
 
         var pickup = new SimFloorPickup(_nextPickupId++)
         {
@@ -353,10 +435,39 @@ public sealed class PotionSystem
             Radius = safeRadius,
             Value = safeValue,
             IsActive = true,
+            DropperSlot = safeGrace > 0.0f ? dropperSlot : -1,
+            DropperGraceTimer = safeGrace,
         };
 
         _floorPickups.Add(pickup);
         return pickup;
+    }
+
+    /// <summary>
+    /// Advances floor pickup timers (such as dropper auto-pickup grace windows) by one fixed tick.
+    /// </summary>
+    public void StepFloorPickups(float fixedDelta)
+    {
+        float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
+        if (dt <= 0.0f)
+        {
+            return;
+        }
+
+        for (int i = 0; i < _floorPickups.Count; i++)
+        {
+            SimFloorPickup pickup = _floorPickups[i];
+            if (!pickup.IsActive || pickup.DropperGraceTimer <= 0.0f)
+            {
+                continue;
+            }
+
+            pickup.DropperGraceTimer = MathF.Max(0.0f, pickup.DropperGraceTimer - dt);
+            if (pickup.DropperGraceTimer <= 0.0f)
+            {
+                pickup.DropperSlot = -1;
+            }
+        }
     }
 
     /// <summary>

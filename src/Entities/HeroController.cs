@@ -148,8 +148,9 @@ public partial class HeroController : Node3D
             return;
         }
 
-        Visible = state.IsActive;
-        if (!state.IsActive)
+        bool isVisible = state.IsActive && state.IsAlive;
+        Visible = isVisible;
+        if (!isVisible)
         {
             ClearStonePebbles();
             return;
@@ -246,7 +247,29 @@ public partial class HeroController : Node3D
         _statusPulseTime = (_statusPulseTime + MathF.Max(0.0f, delta) * 7.5f) % Mathf.Tau;
 
         BodyActor.SetBloodrage(state.IsBloodrageActive ? 1.0f : 0.0f);
-        BodyActor.SetShadowstep(state.IsShadowstepActive ? 1.0f : 0.0f);
+        BodyActor.SetShadowstep(state.IsInvisibleToEnemies ? 1.0f : 0.0f);
+        BodyActor.SetInvisShimmer(state.IsBlinkStoneActive ? 0.65f : 0.0f);
+
+        if (state.IsAegisWardActive)
+        {
+            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(1.00f, 0.84f, 0.24f, 1.0f), 0.78f);
+        }
+        else if (state.IsInfernoSigilActive)
+        {
+            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(1.00f, 0.44f, 0.12f, 1.0f), 0.72f);
+        }
+        else if (state.IsMirrorRuneActive)
+        {
+            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.58f, 0.92f, 1.00f, 1.0f), 0.68f);
+        }
+        else if (state.IsStenchCharmActive)
+        {
+            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.56f, 0.92f, 0.22f, 1.0f), 0.68f);
+        }
+        else
+        {
+            BodyActor.SetTierVisuals(Colors.White, 1.0f, Colors.White, 0.0f);
+        }
 
         if (state.RegenShimmerTimer > 0.0f)
         {

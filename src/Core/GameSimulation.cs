@@ -29,6 +29,42 @@ public enum SimEventKind : byte
     GeneratorTierDown = 14,
     GeneratorDestroyed = 15,
     BombExploded = 16,
+    PickupDestroyed = 17,
+    PickupDropped = 18,
+    CursedChestTriggered = 19,
+    HeroRevived = 20,
+    SoulStoneDropped = 21,
+    SoloContinuePrompted = 22,
+    RunOver = 23,
+    AegisWardBlocked = 24,
+}
+
+/// <summary>
+/// Deterministic simulation state for a fallen co-op hero's Soul Stone.
+/// A living teammate stands within <see cref="GameSimulation.CoopReviveRadius"/> for
+/// <see cref="GameSimulation.CoopReviveTicks"/> (3.0s) uninterrupted to revive the fallen hero,
+/// or revives instantly if carrying a Soul Ankh.
+/// </summary>
+public sealed class SimSoulStone
+{
+    public int OwnerSlot { get; }
+    public Vector2 Position { get; internal set; }
+    public int ReviveTicks { get; internal set; }
+    public float ReviveProgress => Math.Clamp((float)ReviveTicks / GameSimulation.CoopReviveTicks, 0.0f, 1.0f);
+    public int ReviverSlot { get; internal set; } = -1;
+    public bool IsActive { get; internal set; }
+
+    internal SimSoulStone(int ownerSlot)
+    {
+        OwnerSlot = ownerSlot;
+    }
+
+    internal void Clear()
+    {
+        ReviveTicks = 0;
+        ReviverSlot = -1;
+        IsActive = false;
+    }
 }
 
 /// <summary>
@@ -53,6 +89,9 @@ public readonly record struct SimEvent(
 /// </summary>
 public sealed class SimHeroState
 {
+    public const int BaseCarryCapacity = 10;
+    public const float DefaultAmuletDuration = PotionConstants.DefaultAmuletDuration;
+
     public int SlotIndex { get; }
     public bool IsActive { get; internal set; }
     public bool IsAlive { get; internal set; }
@@ -72,7 +111,13 @@ public sealed class SimHeroState
 
     public int Health { get; internal set; } = HeroData.DefaultMaxHealth;
     public int MaxHealth { get; internal set; } = HeroData.DefaultMaxHealth;
+    public int HealthDrainTicks { get; internal set; }
     public int Potions { get; internal set; } = HeroData.DefaultStartingPotions;
+    public int Keys { get; internal set; }
+    public int BonusCarryCapacity { get; internal set; }
+    public int CarryCapacity => BaseCarryCapacity + BonusCarryCapacity;
+    public int CarriedItemCount => Potions + Keys;
+    public bool HasInventorySpace => CarriedItemCount < CarryCapacity;
     public int Score { get; internal set; }
     public int Gold { get; internal set; }
 
@@ -91,6 +136,61 @@ public sealed class SimHeroState
     /// <summary>Remaining duration of Nyx's Shadowstep (invisible to enemies).</summary>
     public float ShadowstepTimer { get; internal set; }
     public bool IsShadowstepActive => ShadowstepTimer > 0.0f;
+
+    // Permanent stat upgrade stacks (cleared on death, even if revived).
+    public int IronbarkStacks { get; internal set; }
+    public int ArcaneStacks { get; internal set; }
+    public int OgresStacks { get; internal set; }
+    public int QuicksilverStacks { get; internal set; }
+    public int BerserkersStacks { get; internal set; }
+    public int MulesSatchelStacks { get; internal set; }
+
+    // Timed amulet timers (~15s each, cleared on death).
+    public float ShadowCloakTimer { get; internal set; }
+    public bool IsShadowCloakActive => ShadowCloakTimer > 0.0f;
+    public float AegisWardTimer { get; internal set; }
+    public bool IsAegisWardActive => AegisWardTimer > 0.0f;
+    public float StenchCharmTimer { get; internal set; }
+    public bool IsStenchCharmActive => StenchCharmTimer > 0.0f;
+    public float MirrorRuneTimer { get; internal set; }
+    public bool IsMirrorRuneActive => MirrorRuneTimer > 0.0f;
+    public float BlinkStoneTimer { get; internal set; }
+    public bool IsBlinkStoneActive => BlinkStoneTimer > 0.0f;
+    public float InfernoSigilTimer { get; internal set; }
+    public bool IsInfernoSigilActive => InfernoSigilTimer > 0.0f;
+
+    /// <summary>True when either Nyx's Shadowstep or the Shadow Cloak amulet hides this hero from enemies.</summary>
+    public bool IsInvisibleToEnemies => IsShadowstepActive || IsShadowCloakActive;
+
+    /// <summary>True while Blink Stone is active, allowing passage through interior obstacles/walls.</summary>
+    public bool IgnoresInteriorWalls => IsBlinkStoneActive;
+
+    /// <summary>Rare revival relic (max 1 carried, separate from 10-slot Key/Vial inventory).</summary>
+    public bool HasSoulAnkh { get; internal set; }
+
+    /// <summary>Number of co-op Soul Stone revives used by this hero in the current level.</summary>
+    public int LevelReviveCount { get; internal set; }
+
+    internal void ClearPermanentUpgrades()
+    {
+        IronbarkStacks = 0;
+        ArcaneStacks = 0;
+        OgresStacks = 0;
+        QuicksilverStacks = 0;
+        BerserkersStacks = 0;
+        MulesSatchelStacks = 0;
+        BonusCarryCapacity = 0;
+    }
+
+    internal void ClearTimedAmulets()
+    {
+        ShadowCloakTimer = 0.0f;
+        AegisWardTimer = 0.0f;
+        StenchCharmTimer = 0.0f;
+        MirrorRuneTimer = 0.0f;
+        BlinkStoneTimer = 0.0f;
+        InfernoSigilTimer = 0.0f;
+    }
 
     /// <summary>Consecutive seconds standing still (Vesper enters Stone Form at 1.5s).</summary>
     public float StandStillTimer { get; internal set; }
@@ -126,10 +226,20 @@ public sealed class GameSimulation
     public const float DefaultMoveSpeed = 5.5f;
     public const float DefaultCollisionRadius = 0.55f;
     public const float HitFlashDuration = 0.14f;
+    public const int HealthDrainIntervalTicks = TickRate;
+    public const int ReviveHealth = 300;
+    public const float CoopReviveDuration = 3.0f;
+    public const int CoopReviveTicks = 3 * TickRate;
+    public const float CoopReviveRadius = 1.15f;
+    public const int CoopReviveBaseScoreCost = 1000;
+    public const int CoopReviveEscalationCost = 500;
+    public const int SoloContinueBaseScoreCost = 1000;
+    public const int MirrorRuneBounceCount = 3;
 
     private const float MotionEpsilonSq = 0.0001f;
 
     private readonly SimHeroState[] _heroes;
+    private readonly SimSoulStone[] _soulStones;
     private readonly List<SimEvent> _events = new(64);
     private int _consumedPotionBlastCount;
     private int _consumedPetrifyWaveCount;
@@ -138,6 +248,30 @@ public sealed class GameSimulation
     public DeterministicRng Rng { get; }
     public Rect2 PlayableBounds { get; private set; }
     public bool FriendlyFireEnabled { get; set; }
+    public bool HealthDrainEnabled { get; set; } = true;
+    public bool IsRunOver { get; private set; }
+    public bool IsAwaitingSoloContinue { get; private set; }
+    public int SoloContinueCount { get; private set; }
+    public int NextSoloContinueCost => SoloContinueBaseScoreCost * (1 << Math.Min(SoloContinueCount, 20));
+
+    public int ActivePlayerCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsActive)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
+    public bool IsCoopMode => ActivePlayerCount > 1;
 
     /// <summary>Hero slot currently marked by a Cursed Hex (-1 if none).</summary>
     public int HexedHeroSlot { get; internal set; } = -1;
@@ -146,6 +280,7 @@ public sealed class GameSimulation
     public Vector2 RoomExitPosition { get; set; }
 
     public IReadOnlyList<SimHeroState> Heroes => _heroes;
+    public IReadOnlyList<SimSoulStone> SoulStones => _soulStones;
     public ProjectileSystem Projectiles { get; } = new();
     public PotionSystem Potions { get; } = new();
     public EnemySystem Enemies { get; } = new();
@@ -161,9 +296,11 @@ public sealed class GameSimulation
         TurretTargetProvider = Enemies.TryFindNearestTurretTarget;
 
         _heroes = new SimHeroState[MaxPlayers];
+        _soulStones = new SimSoulStone[MaxPlayers];
         for (int i = 0; i < MaxPlayers; i++)
         {
             _heroes[i] = new SimHeroState(i);
+            _soulStones[i] = new SimSoulStone(i);
         }
     }
 
@@ -216,7 +353,13 @@ public sealed class GameSimulation
         hero.CollisionRadius = safeRadius;
         hero.MaxHealth = profile.MaxHealth;
         hero.Health = profile.MaxHealth;
-        hero.Potions = profile.StartingPotions;
+        hero.HealthDrainTicks = 0;
+        hero.Keys = 0;
+        hero.ClearPermanentUpgrades();
+        hero.ClearTimedAmulets();
+        hero.HasSoulAnkh = false;
+        hero.LevelReviveCount = 0;
+        hero.Potions = Math.Min(profile.StartingPotions, hero.CarryCapacity);
         hero.Score = 0;
         hero.Gold = 0;
         hero.FireCooldown = 0.0f;
@@ -237,6 +380,10 @@ public sealed class GameSimulation
         hero.WalkTime = 0.0f;
         hero.IsMoving = false;
         hero.LastButtons = InputButtons.None;
+
+        _soulStones[slot].Clear();
+        IsRunOver = false;
+        IsAwaitingSoloContinue = false;
 
         return hero;
     }
@@ -282,6 +429,11 @@ public sealed class GameSimulation
         hero.IsActive = false;
         hero.IsAlive = false;
         hero.IsMoving = false;
+        hero.HealthDrainTicks = 0;
+        hero.ClearPermanentUpgrades();
+        hero.ClearTimedAmulets();
+        hero.HasSoulAnkh = false;
+        hero.LevelReviveCount = 0;
         hero.FireCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
@@ -293,6 +445,7 @@ public sealed class GameSimulation
         hero.IsStoneForm = false;
         hero.RegenShimmerTimer = 0.0f;
         hero.LastButtons = InputButtons.None;
+        _soulStones[slot].Clear();
         if (HexedHeroSlot == slot)
         {
             HexedHeroSlot = -1;
@@ -300,16 +453,22 @@ public sealed class GameSimulation
     }
 
     /// <summary>
-    /// Spawns a deterministic floor pickup (Soul Vial, Gold Hoard, or Food) clamped inside playable bounds.
+    /// Returns true ONLY for shootable floor pickups (Mead Flask, Tainted Mead, Soul Vial, Black Vial).
     /// </summary>
-    public SimFloorPickup SpawnFloorPickup(FloorPickupKind kind, Vector2 position, int value = 100)
+    public static bool IsShootablePickup(FloorPickupKind kind)
+    {
+        return PotionSystem.IsShootablePickup(kind);
+    }
+
+    /// <summary>
+    /// Spawns a deterministic floor pickup clamped inside playable bounds.
+    /// Pass <paramref name="value"/> &lt;= 0 to use <see cref="PotionSystem.GetDefaultPickupValue(FloorPickupKind)"/>.
+    /// </summary>
+    public SimFloorPickup SpawnFloorPickup(FloorPickupKind kind, Vector2 position, int value = 0)
     {
         float radius = PotionConstants.DefaultPickupRadius;
         Vector2 clampedPos = ClampToPlayableBounds(position, radius);
-        int resolvedValue = kind == FloorPickupKind.SoulVial
-            ? Math.Max(1, value <= 0 ? 1 : value)
-            : (value > 0 ? value : PotionConstants.BaseFoodHeal);
-        return Potions.SpawnFloorPickup(kind, clampedPos, resolvedValue, radius);
+        return Potions.SpawnFloorPickup(kind, clampedPos, value, radius);
     }
 
     /// <summary>
@@ -336,7 +495,7 @@ public sealed class GameSimulation
     }
 
     /// <summary>
-    /// Grants carried Soul Vials (potions) to an active hero slot.
+    /// Grants carried Soul Vials (potions) to an active hero slot, respecting <see cref="SimHeroState.CarryCapacity"/>.
     /// </summary>
     public void GrantPotion(int slot, int amount = 1)
     {
@@ -352,7 +511,132 @@ public sealed class GameSimulation
             return;
         }
 
-        hero.Potions += amount;
+        int availableSpace = Math.Max(0, hero.CarryCapacity - hero.CarriedItemCount);
+        if (availableSpace <= 0)
+        {
+            return;
+        }
+
+        hero.Potions += Math.Min(amount, availableSpace);
+    }
+
+    /// <summary>
+    /// Grants carried Bone Keys to an active hero slot, respecting <see cref="SimHeroState.CarryCapacity"/>.
+    /// Returns the number of keys actually granted.
+    /// </summary>
+    public int GrantKey(int slot, int amount = 1)
+    {
+        ValidateSlot(slot);
+        if (amount <= 0)
+        {
+            return 0;
+        }
+
+        SimHeroState hero = _heroes[slot];
+        if (!hero.IsActive)
+        {
+            return 0;
+        }
+
+        int availableSpace = Math.Max(0, hero.CarryCapacity - hero.CarriedItemCount);
+        if (availableSpace <= 0)
+        {
+            return 0;
+        }
+
+        int granted = Math.Min(amount, availableSpace);
+        hero.Keys += granted;
+        return granted;
+    }
+
+    /// <summary>
+    /// Consumes one carried Bone Key from an active living hero (used by Phase 5 dungeon doors).
+    /// Returns true if a key was consumed.
+    /// </summary>
+    public bool TryConsumeKey(int slot)
+    {
+        ValidateSlot(slot);
+        SimHeroState hero = _heroes[slot];
+        if (!hero.IsActive || !hero.IsAlive || hero.Keys <= 0)
+        {
+            return false;
+        }
+
+        hero.Keys--;
+        return true;
+    }
+
+    /// <summary>
+    /// Drops a carried item (Soul Vial or Bone Key) onto the floor slightly ahead of the hero.
+    /// The dropper gets a short auto-pickup grace window so they do not immediately re-collect it,
+    /// while teammates can grab it and anyone (including the dropper) can shoot a dropped Soul Vial immediately.
+    /// </summary>
+    public bool TryDropCarriedItem(int slot, FloorPickupKind? preferredKind = null)
+    {
+        ValidateSlot(slot);
+        SimHeroState hero = _heroes[slot];
+        if (!hero.IsActive || !hero.IsAlive)
+        {
+            return false;
+        }
+
+        FloorPickupKind droppedKind;
+        if (preferredKind.HasValue)
+        {
+            if (preferredKind.Value == FloorPickupKind.SoulVial && hero.Potions > 0)
+            {
+                droppedKind = FloorPickupKind.SoulVial;
+                hero.Potions--;
+            }
+            else if (preferredKind.Value == FloorPickupKind.BoneKey && hero.Keys > 0)
+            {
+                droppedKind = FloorPickupKind.BoneKey;
+                hero.Keys--;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        else if (hero.Potions > 0)
+        {
+            droppedKind = FloorPickupKind.SoulVial;
+            hero.Potions--;
+        }
+        else if (hero.Keys > 0)
+        {
+            droppedKind = FloorPickupKind.BoneKey;
+            hero.Keys--;
+        }
+        else
+        {
+            return false;
+        }
+
+        Vector2 aimDir = NormalizeSafe(hero.AimDirection);
+        float radius = PotionConstants.DefaultPickupRadius;
+        Vector2 rawPos = hero.Position + aimDir * PotionConstants.DropOffsetDistance;
+        Vector2 pushedPos = ResolveHeroGeneratorPushout(rawPos, radius);
+        Vector2 spawnPos = ClampToPlayableBounds(pushedPos, radius);
+
+        Potions.SpawnFloorPickup(
+            droppedKind,
+            spawnPos,
+            value: 1,
+            radius: radius,
+            dropperSlot: slot,
+            dropperGraceTimer: PotionConstants.DroppedPickupGraceDuration);
+
+        _events.Add(new SimEvent(
+            SimEventKind.PickupDropped,
+            SourceSlot: (int)droppedKind,
+            TargetSlot: slot,
+            Position: spawnPos,
+            Direction: aimDir,
+            Value: 1,
+            HeroClass: hero.HeroClass));
+
+        return true;
     }
 
     /// <summary>
@@ -368,7 +652,7 @@ public sealed class GameSimulation
             if (pref >= 0 && pref < MaxPlayers)
             {
                 SimHeroState preferred = _heroes[pref];
-                if (preferred.IsActive && preferred.IsAlive && !preferred.IsShadowstepActive)
+                if (preferred.IsActive && preferred.IsAlive && !preferred.IsInvisibleToEnemies)
                 {
                     return pref;
                 }
@@ -378,7 +662,7 @@ public sealed class GameSimulation
         if (HexedHeroSlot >= 0 && HexedHeroSlot < MaxPlayers)
         {
             SimHeroState hexed = _heroes[HexedHeroSlot];
-            if (hexed.IsActive && hexed.IsAlive && !hexed.IsShadowstepActive)
+            if (hexed.IsActive && hexed.IsAlive && !hexed.IsInvisibleToEnemies)
             {
                 return HexedHeroSlot;
             }
@@ -413,7 +697,7 @@ public sealed class GameSimulation
             }
 
             SimHeroState candidate = _heroes[i];
-            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsShadowstepActive)
+            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsInvisibleToEnemies)
             {
                 continue;
             }
@@ -431,31 +715,38 @@ public sealed class GameSimulation
 
     /// <summary>
     /// Computes a hero's deterministic ranged damage against enemies and generators
-    /// (including Grokk's +50% Bloodrage bonus when active).
+    /// (including Ogre's Draught stacks and Grokk's +50% Bloodrage bonus when active).
     /// </summary>
     public static int GetHeroShotDamage(SimHeroState hero, HeroProfile profile)
     {
-        int baseDmg = profile.ShotDamage;
-        return hero.IsBloodrageActive
-            ? Math.Max(1, (int)MathF.Round(baseDmg * PotionConstants.BloodrageDamageMultiplier))
-            : baseDmg;
+        float multiplier = 1.0f + 0.20f * hero.OgresStacks;
+        if (hero.IsBloodrageActive)
+        {
+            multiplier *= PotionConstants.BloodrageDamageMultiplier;
+        }
+
+        return Math.Max(1, (int)MathF.Round(profile.ShotDamage * multiplier));
     }
 
     /// <summary>
     /// Computes a hero's deterministic melee damage against enemies and generators
-    /// (including Grokk's +50% Bloodrage bonus when active).
+    /// (including Berserker's Draught stacks and Grokk's +50% Bloodrage bonus when active).
     /// </summary>
     public static int GetHeroMeleeDamage(SimHeroState hero, HeroProfile profile)
     {
-        int baseDmg = profile.MeleeDamage;
-        return hero.IsBloodrageActive
-            ? Math.Max(1, (int)MathF.Round(baseDmg * PotionConstants.BloodrageDamageMultiplier))
-            : baseDmg;
+        float multiplier = 1.0f + 0.20f * hero.BerserkersStacks;
+        if (hero.IsBloodrageActive)
+        {
+            multiplier *= PotionConstants.BloodrageDamageMultiplier;
+        }
+
+        return Math.Max(1, (int)MathF.Round(profile.MeleeDamage * multiplier));
     }
 
     /// <summary>
-    /// Applies deterministic damage to an active living hero with armor mitigation (unless ignored)
-    /// and triggers hit-flash and simulation events.
+    /// Applies deterministic damage to an active living hero with Aegis Ward immunity,
+    /// armor + Ironbark Draught mitigation (unless ignored), Stone Form mitigation,
+    /// Soul Stone revive interruption, hit-flash, and simulation events.
     /// </summary>
     public int ApplyDamageToHero(int slot, int rawDamage, bool ignoreArmor = false, int sourceSlot = -1)
     {
@@ -470,10 +761,25 @@ public sealed class GameSimulation
             return 0;
         }
 
+        // Aegis Ward blocks all incoming damage (health drain in Step still applies).
+        if (hero.IsAegisWardActive)
+        {
+            _events.Add(new SimEvent(
+                SimEventKind.AegisWardBlocked,
+                SourceSlot: sourceSlot,
+                TargetSlot: slot,
+                Position: hero.Position,
+                Direction: hero.AimDirection,
+                Value: rawDamage,
+                HeroClass: hero.HeroClass));
+            return 0;
+        }
+
         HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
+        float armorMultiplier = MathF.Max(0.25f, profile.ArmorDamageMultiplier * MathF.Pow(0.90f, hero.IronbarkStacks));
         int afterArmor = ignoreArmor
             ? rawDamage
-            : Math.Max(1, (int)MathF.Round(rawDamage * profile.ArmorDamageMultiplier));
+            : Math.Max(1, (int)MathF.Round(rawDamage * armorMultiplier));
 
         int finalDamage = afterArmor;
         bool stoneFormTriggered = !ignoreArmor && hero.HeroClass == HeroClass.Vesper && hero.IsStoneForm;
@@ -484,6 +790,19 @@ public sealed class GameSimulation
 
         hero.Health = Math.Max(0, hero.Health - finalDamage);
         hero.HitFlashTimer = HitFlashDuration;
+
+        // Taking damage interrupts any active co-op Soul Stone revival channel by this hero.
+        if (finalDamage > 0)
+        {
+            for (int s = 0; s < MaxPlayers; s++)
+            {
+                SimSoulStone stone = _soulStones[s];
+                if (stone.IsActive && stone.ReviverSlot == slot)
+                {
+                    stone.ReviveTicks = 0;
+                }
+            }
+        }
 
         if (stoneFormTriggered)
         {
@@ -508,24 +827,416 @@ public sealed class GameSimulation
 
         if (hero.Health <= 0)
         {
-            hero.IsAlive = false;
-            hero.IsMoving = false;
-            if (HexedHeroSlot == slot)
+            HandleHeroDefeatedInternal(hero, sourceSlot);
+        }
+
+        return finalDamage;
+    }
+
+    /// <summary>
+    /// Accepts the Solo Arcade Continue prompt, paying escalating score to revive on the spot
+    /// with 300 HP and no permanent upgrades.
+    /// </summary>
+    public bool TryAcceptSoloContinue()
+    {
+        if (!IsAwaitingSoloContinue || IsRunOver)
+        {
+            return false;
+        }
+
+        SimHeroState? hero = FindActiveSoloHero();
+        int cost = NextSoloContinueCost;
+        if (hero == null || hero.Score < cost)
+        {
+            return false;
+        }
+
+        hero.Score -= cost;
+        SoloContinueCount++;
+        IsAwaitingSoloContinue = false;
+
+        hero.IsAlive = true;
+        hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
+        hero.HealthDrainTicks = 0;
+        hero.PrevPosition = hero.Position;
+        SpillExcessInventoryInternal(hero);
+
+        _events.Add(new SimEvent(
+            SimEventKind.HeroRevived,
+            SourceSlot: -1,
+            TargetSlot: hero.SlotIndex,
+            Position: hero.Position,
+            Direction: hero.AimDirection,
+            Value: cost,
+            HeroClass: hero.HeroClass));
+
+        return true;
+    }
+
+    /// <summary>
+    /// Declines the Solo Arcade Continue prompt and ends the run immediately.
+    /// </summary>
+    public void DeclineSoloContinue()
+    {
+        if (!IsAwaitingSoloContinue)
+        {
+            return;
+        }
+
+        IsAwaitingSoloContinue = false;
+        IsRunOver = true;
+
+        SimHeroState? hero = FindActiveSoloHero();
+        _events.Add(new SimEvent(
+            SimEventKind.RunOver,
+            SourceSlot: -1,
+            TargetSlot: hero?.SlotIndex ?? -1,
+            Position: hero?.Position ?? PlayableBounds.GetCenter(),
+            Direction: Vector2.Zero,
+            Value: NextSoloContinueCost,
+            HeroClass: hero?.HeroClass ?? HeroClass.Grokk));
+    }
+
+    /// <summary>
+    /// Resets per-level co-op Soul Stone revive escalation counters for all heroes (for floor transitions).
+    /// </summary>
+    public void ResetLevelReviveCounters()
+    {
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            _heroes[i].LevelReviveCount = 0;
+        }
+    }
+
+    private SimHeroState? FindActiveSoloHero()
+    {
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            if (_heroes[i].IsActive)
             {
-                HexedHeroSlot = -1;
+                return _heroes[i];
             }
+        }
+
+        return null;
+    }
+
+    private void ClearHeroTransientStateOnDeath(SimHeroState hero)
+    {
+        hero.ClearPermanentUpgrades();
+        hero.ClearTimedAmulets();
+        hero.HealthDrainTicks = 0;
+        hero.FireCooldown = 0.0f;
+        hero.MeleeCooldown = 0.0f;
+        hero.AttackPoseTimer = 0.0f;
+        hero.MeleeSwingTimer = 0.0f;
+        hero.HitFlashTimer = 0.0f;
+        hero.BloodrageTimer = 0.0f;
+        hero.ShadowstepTimer = 0.0f;
+        hero.StandStillTimer = 0.0f;
+        hero.IsStoneForm = false;
+        hero.RegenShimmerTimer = 0.0f;
+        hero.IsMoving = false;
+        hero.LastButtons = InputButtons.None;
+
+        Enemies.OnHeroShadowstepActivated(hero.SlotIndex, this);
+        if (HexedHeroSlot == hero.SlotIndex)
+        {
+            HexedHeroSlot = -1;
+        }
+    }
+
+    private void SpillHeroItemsInternal(SimHeroState hero, int potionsToSpill, int keysToSpill)
+    {
+        int actualPotions = Math.Clamp(potionsToSpill, 0, hero.Potions);
+        int actualKeys = Math.Clamp(keysToSpill, 0, hero.Keys);
+        int totalItems = actualPotions + actualKeys;
+        if (totalItems <= 0)
+        {
+            return;
+        }
+
+        hero.Potions -= actualPotions;
+        hero.Keys -= actualKeys;
+
+        float radius = PotionConstants.DefaultPickupRadius;
+        int itemIndex = 0;
+
+        for (int p = 0; p < actualPotions; p++)
+        {
+            Vector2 pos = ComputeSpillPosition(hero.Position, itemIndex++, totalItems, radius);
+            Potions.SpawnFloorPickup(FloorPickupKind.SoulVial, pos, value: 1, radius: radius);
+        }
+
+        for (int k = 0; k < actualKeys; k++)
+        {
+            Vector2 pos = ComputeSpillPosition(hero.Position, itemIndex++, totalItems, radius);
+            Potions.SpawnFloorPickup(FloorPickupKind.BoneKey, pos, value: 1, radius: radius);
+        }
+    }
+
+    private void SpillExcessInventoryInternal(SimHeroState hero)
+    {
+        int excess = hero.CarriedItemCount - hero.CarryCapacity;
+        if (excess <= 0)
+        {
+            return;
+        }
+
+        int spillPotions = Math.Min(hero.Potions, excess);
+        int remaining = excess - spillPotions;
+        int spillKeys = Math.Min(hero.Keys, remaining);
+        SpillHeroItemsInternal(hero, spillPotions, spillKeys);
+    }
+
+    private Vector2 ComputeSpillPosition(Vector2 origin, int index, int totalCount, float pickupRadius)
+    {
+        float ringRadius = 0.78f + (index / 8) * 0.42f;
+        int ringSlots = Math.Min(8, Math.Max(1, totalCount));
+        float angle = (Mathf.Tau * (index % ringSlots)) / ringSlots;
+        Vector2 rawPos = origin + new Vector2(MathF.Cos(angle) * ringRadius, MathF.Sin(angle) * ringRadius);
+        Vector2 pushed = ResolveHeroGeneratorPushout(rawPos, pickupRadius);
+        return ClampToPlayableBounds(pushed, pickupRadius);
+    }
+
+    private void HandleHeroDefeatedInternal(SimHeroState hero, int sourceSlot)
+    {
+        // Soul Ankh: free auto-revive on death (permanent upgrades are still cleared per Core Rule 4).
+        if (hero.HasSoulAnkh)
+        {
+            hero.HasSoulAnkh = false;
+            ClearHeroTransientStateOnDeath(hero);
+            SpillExcessInventoryInternal(hero);
+            hero.IsAlive = true;
+            hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
 
             _events.Add(new SimEvent(
-                SimEventKind.HeroDefeated,
-                SourceSlot: sourceSlot,
-                TargetSlot: slot,
+                SimEventKind.HeroRevived,
+                SourceSlot: -1,
+                TargetSlot: hero.SlotIndex,
                 Position: hero.Position,
                 Direction: hero.AimDirection,
                 Value: 0,
                 HeroClass: hero.HeroClass));
+            return;
         }
 
-        return finalDamage;
+        hero.Health = 0;
+        hero.IsAlive = false;
+        ClearHeroTransientStateOnDeath(hero);
+
+        _events.Add(new SimEvent(
+            SimEventKind.HeroDefeated,
+            SourceSlot: sourceSlot,
+            TargetSlot: hero.SlotIndex,
+            Position: hero.Position,
+            Direction: hero.AimDirection,
+            Value: 0,
+            HeroClass: hero.HeroClass));
+
+        if (IsCoopMode)
+        {
+            // Co-op death: spill all carried keys & vials and drop a Soul Stone.
+            SpillHeroItemsInternal(hero, hero.Potions, hero.Keys);
+
+            SimSoulStone stone = _soulStones[hero.SlotIndex];
+            stone.Position = hero.Position;
+            stone.ReviveTicks = 0;
+            stone.ReviverSlot = -1;
+            stone.IsActive = true;
+
+            _events.Add(new SimEvent(
+                SimEventKind.SoulStoneDropped,
+                SourceSlot: sourceSlot,
+                TargetSlot: hero.SlotIndex,
+                Position: hero.Position,
+                Direction: Vector2.Zero,
+                Value: 0,
+                HeroClass: hero.HeroClass));
+
+            bool anyHeroAlive = false;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsActive && _heroes[i].IsAlive)
+                {
+                    anyHeroAlive = true;
+                    break;
+                }
+            }
+
+            if (!anyHeroAlive)
+            {
+                IsRunOver = true;
+                _events.Add(new SimEvent(
+                    SimEventKind.RunOver,
+                    SourceSlot: sourceSlot,
+                    TargetSlot: hero.SlotIndex,
+                    Position: hero.Position,
+                    Direction: Vector2.Zero,
+                    Value: 0,
+                    HeroClass: hero.HeroClass));
+            }
+        }
+        else
+        {
+            // Solo death: Arcade Continue if score covers escalating cost; otherwise Run Over.
+            int continueCost = NextSoloContinueCost;
+            if (hero.Score >= continueCost)
+            {
+                IsAwaitingSoloContinue = true;
+                _events.Add(new SimEvent(
+                    SimEventKind.SoloContinuePrompted,
+                    SourceSlot: -1,
+                    TargetSlot: hero.SlotIndex,
+                    Position: hero.Position,
+                    Direction: Vector2.Zero,
+                    Value: continueCost,
+                    HeroClass: hero.HeroClass));
+            }
+            else
+            {
+                IsAwaitingSoloContinue = false;
+                IsRunOver = true;
+                _events.Add(new SimEvent(
+                    SimEventKind.RunOver,
+                    SourceSlot: sourceSlot,
+                    TargetSlot: hero.SlotIndex,
+                    Position: hero.Position,
+                    Direction: Vector2.Zero,
+                    Value: continueCost,
+                    HeroClass: hero.HeroClass));
+            }
+        }
+    }
+
+    private void StepSoulStones()
+    {
+        float reviveRadiusSq = CoopReviveRadius * CoopReviveRadius;
+
+        for (int s = 0; s < MaxPlayers; s++)
+        {
+            SimSoulStone stone = _soulStones[s];
+            if (!stone.IsActive)
+            {
+                continue;
+            }
+
+            SimHeroState fallenHero = _heroes[stone.OwnerSlot];
+            if (!fallenHero.IsActive || fallenHero.IsAlive)
+            {
+                stone.Clear();
+                continue;
+            }
+
+            SimHeroState? ankhReviver = null;
+            SimHeroState? existingReviver = null;
+            SimHeroState? firstReviver = null;
+
+            for (int h = 0; h < MaxPlayers; h++)
+            {
+                if (h == stone.OwnerSlot)
+                {
+                    continue;
+                }
+
+                SimHeroState candidate = _heroes[h];
+                if (!candidate.IsActive || !candidate.IsAlive)
+                {
+                    continue;
+                }
+
+                if (candidate.Position.DistanceSquaredTo(stone.Position) > reviveRadiusSq)
+                {
+                    continue;
+                }
+
+                if (candidate.HasSoulAnkh && ankhReviver == null)
+                {
+                    ankhReviver = candidate;
+                }
+
+                if (h == stone.ReviverSlot)
+                {
+                    existingReviver = candidate;
+                }
+
+                firstReviver ??= candidate;
+            }
+
+            SimHeroState? reviver = ankhReviver ?? existingReviver ?? firstReviver;
+            if (reviver == null)
+            {
+                stone.ReviveTicks = 0;
+                stone.ReviverSlot = -1;
+                continue;
+            }
+
+            // Teammate carrying a Soul Ankh revives immediately for free!
+            if (reviver.HasSoulAnkh)
+            {
+                reviver.HasSoulAnkh = false;
+                ReviveHeroFromSoulStone(fallenHero, stone, reviver.SlotIndex, scoreCostPaid: 0);
+                continue;
+            }
+
+            if (stone.ReviverSlot != reviver.SlotIndex)
+            {
+                stone.ReviverSlot = reviver.SlotIndex;
+                stone.ReviveTicks = 0;
+            }
+
+            stone.ReviveTicks++;
+            if (stone.ReviveTicks >= CoopReviveTicks)
+            {
+                int cost = CoopReviveBaseScoreCost + CoopReviveEscalationCost * fallenHero.LevelReviveCount;
+                int paid = Math.Min(fallenHero.Score, cost);
+                fallenHero.Score = Math.Max(0, fallenHero.Score - cost);
+                fallenHero.LevelReviveCount++;
+                ReviveHeroFromSoulStone(fallenHero, stone, reviver.SlotIndex, paid);
+            }
+        }
+    }
+
+    private void ReviveHeroFromSoulStone(
+        SimHeroState fallenHero,
+        SimSoulStone stone,
+        int reviverSlot,
+        int scoreCostPaid)
+    {
+        Vector2 revivePos = ClampToPlayableBounds(
+            ResolveHeroGeneratorPushout(stone.Position, fallenHero.CollisionRadius),
+            fallenHero.CollisionRadius);
+
+        fallenHero.ClearPermanentUpgrades();
+        fallenHero.ClearTimedAmulets();
+        fallenHero.IsAlive = true;
+        fallenHero.Health = Math.Min(fallenHero.MaxHealth, ReviveHealth);
+        fallenHero.HealthDrainTicks = 0;
+        fallenHero.Position = revivePos;
+        fallenHero.PrevPosition = revivePos;
+        fallenHero.FireCooldown = 0.0f;
+        fallenHero.MeleeCooldown = 0.0f;
+        fallenHero.AttackPoseTimer = 0.0f;
+        fallenHero.MeleeSwingTimer = 0.0f;
+        fallenHero.HitFlashTimer = 0.0f;
+        fallenHero.BloodrageTimer = 0.0f;
+        fallenHero.ShadowstepTimer = 0.0f;
+        fallenHero.StandStillTimer = 0.0f;
+        fallenHero.IsStoneForm = false;
+        fallenHero.RegenShimmerTimer = 0.0f;
+        fallenHero.IsMoving = false;
+        fallenHero.LastButtons = InputButtons.None;
+
+        stone.Clear();
+
+        _events.Add(new SimEvent(
+            SimEventKind.HeroRevived,
+            SourceSlot: reviverSlot,
+            TargetSlot: fallenHero.SlotIndex,
+            Position: revivePos,
+            Direction: fallenHero.AimDirection,
+            Value: scoreCostPaid,
+            HeroClass: fallenHero.HeroClass));
     }
 
     /// <summary>
@@ -539,6 +1250,19 @@ public sealed class GameSimulation
         _consumedPotionBlastCount = 0;
         _consumedPetrifyWaveCount = 0;
 
+        if (IsAwaitingSoloContinue || IsRunOver)
+        {
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsActive)
+                {
+                    _heroes[i].PrevPosition = _heroes[i].Position;
+                }
+            }
+
+            return;
+        }
+
         for (int i = 0; i < MaxPlayers; i++)
         {
             SimHeroState hero = _heroes[i];
@@ -548,6 +1272,8 @@ public sealed class GameSimulation
             }
 
             hero.PrevPosition = hero.Position;
+            bool wasBlinkStoneActive = hero.IsBlinkStoneActive;
+
             hero.FireCooldown = MathF.Max(0.0f, hero.FireCooldown - FixedDelta);
             hero.MeleeCooldown = MathF.Max(0.0f, hero.MeleeCooldown - FixedDelta);
             hero.AttackPoseTimer = MathF.Max(0.0f, hero.AttackPoseTimer - FixedDelta);
@@ -556,17 +1282,51 @@ public sealed class GameSimulation
             hero.BloodrageTimer = MathF.Max(0.0f, hero.BloodrageTimer - FixedDelta);
             hero.ShadowstepTimer = MathF.Max(0.0f, hero.ShadowstepTimer - FixedDelta);
             hero.RegenShimmerTimer = MathF.Max(0.0f, hero.RegenShimmerTimer - FixedDelta);
+            hero.ShadowCloakTimer = MathF.Max(0.0f, hero.ShadowCloakTimer - FixedDelta);
+            hero.AegisWardTimer = MathF.Max(0.0f, hero.AegisWardTimer - FixedDelta);
+            hero.StenchCharmTimer = MathF.Max(0.0f, hero.StenchCharmTimer - FixedDelta);
+            hero.MirrorRuneTimer = MathF.Max(0.0f, hero.MirrorRuneTimer - FixedDelta);
+            hero.BlinkStoneTimer = MathF.Max(0.0f, hero.BlinkStoneTimer - FixedDelta);
+            hero.InfernoSigilTimer = MathF.Max(0.0f, hero.InfernoSigilTimer - FixedDelta);
 
             if (!hero.IsAlive)
             {
                 hero.IsMoving = false;
+                hero.HealthDrainTicks = 0;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
                 hero.BloodrageTimer = 0.0f;
                 hero.ShadowstepTimer = 0.0f;
                 hero.RegenShimmerTimer = 0.0f;
+                hero.ClearTimedAmulets();
                 hero.LastButtons = InputButtons.None;
                 continue;
+            }
+
+            // If Blink Stone just expired, immediately push hero out of any overlapped generator.
+            if (wasBlinkStoneActive && !hero.IsBlinkStoneActive)
+            {
+                Vector2 pushedOut = ResolveHeroGeneratorPushout(hero.Position, hero.CollisionRadius);
+                hero.Position = ClampToPlayableBounds(pushedOut, hero.CollisionRadius);
+            }
+
+            if (HealthDrainEnabled)
+            {
+                hero.HealthDrainTicks++;
+                while (hero.HealthDrainTicks >= HealthDrainIntervalTicks && hero.IsAlive)
+                {
+                    hero.HealthDrainTicks -= HealthDrainIntervalTicks;
+                    hero.Health = Math.Max(0, hero.Health - 1);
+                    if (hero.Health <= 0)
+                    {
+                        HandleHeroDefeatedInternal(hero, sourceSlot: -1);
+                    }
+                }
+
+                if (!hero.IsAlive)
+                {
+                    continue;
+                }
             }
 
             PlayerInput rawInput = i < inputs.Length ? inputs[i] : PlayerInput.Empty;
@@ -577,7 +1337,11 @@ public sealed class GameSimulation
             if (hero.IsMoving)
             {
                 Vector2 nextPosition = hero.Position + input.Move * (hero.MoveSpeed * FixedDelta);
-                nextPosition = ResolveHeroGeneratorPushout(nextPosition, hero.CollisionRadius);
+                if (!hero.IgnoresInteriorWalls)
+                {
+                    nextPosition = ResolveHeroGeneratorPushout(nextPosition, hero.CollisionRadius);
+                }
+
                 hero.Position = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
                 hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
                 hero.StandStillTimer = 0.0f;
@@ -615,6 +1379,12 @@ public sealed class GameSimulation
                 TriggerClassPotionInternal(hero.HeroClass, hero.SlotIndex, hero.Position, isShotVial: false);
             }
 
+            bool dropPressed = input.DropItem && (hero.LastButtons & InputButtons.Drop) == 0;
+            if (dropPressed)
+            {
+                TryDropCarriedItem(hero.SlotIndex);
+            }
+
             if (input.IsFiring && hero.FireCooldown <= 0.0f)
             {
                 ExecuteHeroFire(hero, profile);
@@ -632,7 +1402,9 @@ public sealed class GameSimulation
         // kill or freeze nearby threats on this exact tick.
         ResolvePotionBlastsAndPetrify();
 
+        Potions.StepFloorPickups(FixedDelta);
         ResolveFloorPickups();
+        StepSoulStones();
         Potions.StepImpTurrets(FixedDelta, Projectiles, TurretTargetProvider);
         Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng);
         Enemies.Step(FixedDelta, this);
@@ -655,9 +1427,18 @@ public sealed class GameSimulation
 
     private void TriggerClassPotionInternal(HeroClass heroClass, int casterSlot, Vector2 origin, bool isShotVial)
     {
-        PotionTriggerResult result = Potions.TriggerClassPotion(heroClass, casterSlot, origin, isShotVial);
-
         SimHeroState? caster = casterSlot >= 0 && casterSlot < MaxPlayers ? _heroes[casterSlot] : null;
+        float magicDamageMultiplier = caster != null && caster.IsActive
+            ? 1.0f + 0.20f * caster.ArcaneStacks
+            : 1.0f;
+
+        PotionTriggerResult result = Potions.TriggerClassPotion(
+            heroClass,
+            casterSlot,
+            origin,
+            isShotVial,
+            magicDamageMultiplier);
+
         if (caster != null && caster.IsActive && caster.IsAlive)
         {
             if (heroClass == HeroClass.Grokk)
@@ -706,6 +1487,9 @@ public sealed class GameSimulation
         Vector2 aimDir = NormalizeSafe(hero.AimDirection);
         Vector2 spawnOrigin = ComputeProjectileSpawnOrigin(hero, profile, aimDir);
         int shotDamage = GetHeroShotDamage(hero, profile);
+        float shotSpeedMult = MathF.Min(2.2f, 1.0f + 0.15f * hero.QuicksilverStacks);
+        float cooldownMult = MathF.Max(0.45f, 1.0f / (1.0f + 0.12f * hero.QuicksilverStacks));
+        float effectiveCooldown = profile.ShotCooldown * cooldownMult;
 
         Projectiles.Spawn(new ProjectileSpawnRequest(
             Kind: profile.ProjectileKind,
@@ -713,14 +1497,16 @@ public sealed class GameSimulation
             OwnerSlot: hero.SlotIndex,
             Origin: spawnOrigin,
             Direction: aimDir,
-            Speed: profile.ShotSpeed,
+            Speed: profile.ShotSpeed * shotSpeedMult,
             Radius: profile.ShotRadius,
             Damage: shotDamage,
             Lifetime: profile.ShotLifetime,
-            AppliesVenom: hero.HeroClass == HeroClass.Nyx));
+            AppliesVenom: hero.HeroClass == HeroClass.Nyx,
+            RemainingBounces: hero.IsMirrorRuneActive ? MirrorRuneBounceCount : 0,
+            PiercesEnemies: hero.IsInfernoSigilActive));
 
-        hero.FireCooldown = profile.ShotCooldown;
-        float poseDuration = MathF.Min(0.18f, profile.ShotCooldown * 0.65f);
+        hero.FireCooldown = effectiveCooldown;
+        float poseDuration = MathF.Min(0.18f, effectiveCooldown * 0.65f);
         hero.AttackPoseTimer = MathF.Max(hero.AttackPoseTimer, poseDuration);
 
         _events.Add(new SimEvent(
@@ -871,10 +1657,28 @@ public sealed class GameSimulation
             }
 
             // Standard walk-over collection in deterministic slot order.
+            bool requiresInventorySpace = pickup.Kind == FloorPickupKind.SoulVial
+                || pickup.Kind == FloorPickupKind.BoneKey;
             for (int h = 0; h < MaxPlayers; h++)
             {
                 SimHeroState hero = _heroes[h];
                 if (!hero.IsActive || !hero.IsAlive)
+                {
+                    continue;
+                }
+
+                if (pickup.DropperGraceTimer > 0.0f && pickup.DropperSlot == hero.SlotIndex)
+                {
+                    continue;
+                }
+
+                if (requiresInventorySpace && !hero.HasInventorySpace)
+                {
+                    continue;
+                }
+
+                // Soul Ankh is max 1 carried per hero; leave it on the floor for a teammate if already carrying one.
+                if (pickup.Kind == FloorPickupKind.SoulAnkh && hero.HasSoulAnkh)
                 {
                     continue;
                 }
@@ -892,6 +1696,7 @@ public sealed class GameSimulation
     private void CollectFloorPickup(SimHeroState hero, SimFloorPickup pickup)
     {
         int appliedValue = pickup.Value;
+        bool triggerCursedChest = false;
 
         switch (pickup.Kind)
         {
@@ -905,7 +1710,13 @@ public sealed class GameSimulation
                 appliedValue = 1;
                 break;
 
-            case FloorPickupKind.Food:
+            case FloorPickupKind.BoneKey:
+                hero.Keys += 1;
+                appliedValue = 1;
+                break;
+
+            case FloorPickupKind.RoastHaunch:
+            case FloorPickupKind.MeadFlask:
                 int baseHeal = pickup.Value > 0 ? pickup.Value : PotionConstants.BaseFoodHeal;
                 int heal = hero.HeroClass == HeroClass.Grokk
                     ? (int)MathF.Round(baseHeal * PotionConstants.TrollHideFoodHealMultiplier)
@@ -918,17 +1729,168 @@ public sealed class GameSimulation
 
                 appliedValue = heal;
                 break;
+
+            case FloorPickupKind.TaintedMead:
+                int taintedDamage = pickup.Value > 0 ? pickup.Value : PotionConstants.TaintedMeadDamage;
+                appliedValue = ApplyDamageToHero(hero.SlotIndex, taintedDamage, ignoreArmor: true, sourceSlot: -1);
+                break;
+
+            case FloorPickupKind.BlackVial:
+                int vialDamage = pickup.Value > 0 ? pickup.Value : PotionConstants.BlackVialDamage;
+                appliedValue = ApplyDamageToHero(hero.SlotIndex, vialDamage, ignoreArmor: true, sourceSlot: -1);
+                break;
+
+            case FloorPickupKind.CursedChest:
+                int chestReward = pickup.Value > 0 ? pickup.Value : PotionConstants.CursedChestDefaultScore;
+                hero.Gold += chestReward;
+                hero.Score += chestReward;
+                appliedValue = chestReward;
+                triggerCursedChest = true;
+                break;
+
+            case FloorPickupKind.UpgradeIronbarkDraught:
+                hero.IronbarkStacks++;
+                appliedValue = hero.IronbarkStacks;
+                break;
+
+            case FloorPickupKind.UpgradeArcaneDraught:
+                hero.ArcaneStacks++;
+                appliedValue = hero.ArcaneStacks;
+                break;
+
+            case FloorPickupKind.UpgradeOgresDraught:
+                hero.OgresStacks++;
+                appliedValue = hero.OgresStacks;
+                break;
+
+            case FloorPickupKind.UpgradeQuicksilverDraught:
+                hero.QuicksilverStacks++;
+                appliedValue = hero.QuicksilverStacks;
+                break;
+
+            case FloorPickupKind.UpgradeBerserkersDraught:
+                hero.BerserkersStacks++;
+                appliedValue = hero.BerserkersStacks;
+                break;
+
+            case FloorPickupKind.UpgradeMulesSatchel:
+                hero.MulesSatchelStacks++;
+                hero.BonusCarryCapacity = hero.MulesSatchelStacks * 5;
+                appliedValue = hero.CarryCapacity;
+                break;
+
+            case FloorPickupKind.AmuletShadowCloak:
+                hero.ShadowCloakTimer = SimHeroState.DefaultAmuletDuration;
+                Enemies.OnHeroShadowstepActivated(hero.SlotIndex, this);
+                appliedValue = (int)MathF.Round(SimHeroState.DefaultAmuletDuration * 1000.0f);
+                break;
+
+            case FloorPickupKind.AmuletAegisWard:
+                hero.AegisWardTimer = SimHeroState.DefaultAmuletDuration;
+                appliedValue = (int)MathF.Round(SimHeroState.DefaultAmuletDuration * 1000.0f);
+                break;
+
+            case FloorPickupKind.AmuletStenchCharm:
+                hero.StenchCharmTimer = SimHeroState.DefaultAmuletDuration;
+                appliedValue = (int)MathF.Round(SimHeroState.DefaultAmuletDuration * 1000.0f);
+                break;
+
+            case FloorPickupKind.AmuletMirrorRune:
+                hero.MirrorRuneTimer = SimHeroState.DefaultAmuletDuration;
+                appliedValue = (int)MathF.Round(SimHeroState.DefaultAmuletDuration * 1000.0f);
+                break;
+
+            case FloorPickupKind.AmuletBlinkStone:
+                hero.BlinkStoneTimer = SimHeroState.DefaultAmuletDuration;
+                appliedValue = (int)MathF.Round(SimHeroState.DefaultAmuletDuration * 1000.0f);
+                break;
+
+            case FloorPickupKind.AmuletInfernoSigil:
+                hero.InfernoSigilTimer = SimHeroState.DefaultAmuletDuration;
+                appliedValue = (int)MathF.Round(SimHeroState.DefaultAmuletDuration * 1000.0f);
+                break;
+
+            case FloorPickupKind.SoulAnkh:
+                hero.HasSoulAnkh = true;
+                appliedValue = 1;
+                break;
         }
 
+        Vector2 pickupPos = pickup.Position;
         Potions.DeactivateFloorPickup(pickup);
         _events.Add(new SimEvent(
             SimEventKind.PickupCollected,
             SourceSlot: (int)pickup.Kind,
             TargetSlot: hero.SlotIndex,
-            Position: pickup.Position,
+            Position: pickupPos,
             Direction: Vector2.Zero,
             Value: appliedValue,
             HeroClass: hero.HeroClass));
+
+        if (triggerCursedChest)
+        {
+            TriggerCursedChestOutcome(hero, pickupPos);
+        }
+    }
+
+    private void TriggerCursedChestOutcome(SimHeroState hero, Vector2 chestPos)
+    {
+        bool spawnAmbush = Rng.NextInt(0, 2) == 0;
+        if (spawnAmbush)
+        {
+            int enemyCount = Rng.NextInt(2, 4);
+            EnemyKind ambushKind = Rng.NextInt(0, 2) == 0 ? EnemyKind.Ghoul : EnemyKind.Wraith;
+            float enemyRadius = EnemyData.GetProfile(ambushKind).CollisionRadius;
+            float minHeroDist = hero.CollisionRadius + enemyRadius + 0.5f;
+            Vector2 arenaCenter = PlayableBounds.GetCenter();
+            float baseAngle = Rng.NextFloat(0.0f, Mathf.Tau);
+            const float spawnRadius = 1.65f;
+
+            for (int i = 0; i < enemyCount; i++)
+            {
+                float angle = baseAngle + (Mathf.Tau * i) / enemyCount;
+                Vector2 offset = new(MathF.Cos(angle) * spawnRadius, MathF.Sin(angle) * spawnRadius);
+                Vector2 spawnPos = ClampToPlayableBounds(chestPos + offset, enemyRadius);
+                if (spawnPos.DistanceTo(hero.Position) < minHeroDist)
+                {
+                    Vector2 towardCenter = arenaCenter - hero.Position;
+                    Vector2 safeDir = towardCenter.LengthSquared() > MotionEpsilonSq
+                        ? towardCenter.Normalized()
+                        : new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+                    float spreadAngle = (i - (enemyCount - 1) * 0.5f) * 0.45f;
+                    float cosA = MathF.Cos(spreadAngle);
+                    float sinA = MathF.Sin(spreadAngle);
+                    Vector2 rotatedDir = new(
+                        safeDir.X * cosA - safeDir.Y * sinA,
+                        safeDir.X * sinA + safeDir.Y * cosA);
+                    spawnPos = ClampToPlayableBounds(hero.Position + rotatedDir * (minHeroDist + 0.25f), enemyRadius);
+                }
+
+                SpawnEnemy(ambushKind, tier: 1, spawnPos);
+            }
+
+            _events.Add(new SimEvent(
+                SimEventKind.CursedChestTriggered,
+                SourceSlot: hero.SlotIndex,
+                TargetSlot: hero.SlotIndex,
+                Position: chestPos,
+                Direction: Vector2.Zero,
+                Value: enemyCount,
+                HeroClass: hero.HeroClass,
+                EnemyKind: ambushKind));
+        }
+        else
+        {
+            ApplyDamageToHero(hero.SlotIndex, PotionConstants.CursedChestTrapDamage, ignoreArmor: false, sourceSlot: -1);
+            _events.Add(new SimEvent(
+                SimEventKind.CursedChestTriggered,
+                SourceSlot: hero.SlotIndex,
+                TargetSlot: hero.SlotIndex,
+                Position: chestPos,
+                Direction: Vector2.Zero,
+                Value: 0,
+                HeroClass: hero.HeroClass));
+        }
     }
 
     private void ResolveProjectileFloorPickupCollisions()
@@ -939,7 +1901,12 @@ public sealed class GameSimulation
         for (int p = 0; p < projectiles.Count; p++)
         {
             SimProjectile proj = projectiles[p];
-            if (!proj.IsActive || proj.OwnerKind != ProjectileOwnerKind.Hero)
+            if (!proj.IsActive)
+            {
+                continue;
+            }
+
+            if (proj.OwnerKind != ProjectileOwnerKind.Hero && proj.OwnerKind != ProjectileOwnerKind.ImpTurret)
             {
                 continue;
             }
@@ -947,7 +1914,7 @@ public sealed class GameSimulation
             for (int i = 0; i < pickups.Count; i++)
             {
                 SimFloorPickup pickup = pickups[i];
-                if (!pickup.IsActive || pickup.Kind != FloorPickupKind.SoulVial)
+                if (!pickup.IsActive || !PotionSystem.IsShootablePickup(pickup.Kind))
                 {
                     continue;
                 }
@@ -955,14 +1922,31 @@ public sealed class GameSimulation
                 float hitRadius = proj.Radius + pickup.Radius;
                 if (proj.Position.DistanceSquaredTo(pickup.Position) <= hitRadius * hitRadius)
                 {
-                    Vector2 vialPos = pickup.Position;
+                    Vector2 pickupPos = pickup.Position;
+                    FloorPickupKind hitKind = pickup.Kind;
                     Potions.DeactivateFloorPickup(pickup);
                     Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: -1);
 
                     HeroClass shooterClass = proj.OwnerSlot >= 0 && proj.OwnerSlot < MaxPlayers
                         ? _heroes[proj.OwnerSlot].HeroClass
-                        : HeroClass.Grokk;
-                    TriggerClassPotionInternal(shooterClass, proj.OwnerSlot, vialPos, isShotVial: true);
+                        : (proj.OwnerKind == ProjectileOwnerKind.ImpTurret ? HeroClass.Malachar : HeroClass.Grokk);
+
+                    if (hitKind == FloorPickupKind.SoulVial || hitKind == FloorPickupKind.BlackVial)
+                    {
+                        TriggerClassPotionInternal(shooterClass, proj.OwnerSlot, pickupPos, isShotVial: true);
+                    }
+                    else
+                    {
+                        _events.Add(new SimEvent(
+                            SimEventKind.PickupDestroyed,
+                            SourceSlot: proj.OwnerSlot,
+                            TargetSlot: (int)hitKind,
+                            Position: pickupPos,
+                            Direction: Vector2.Zero,
+                            Value: 0,
+                            HeroClass: shooterClass));
+                    }
+
                     break;
                 }
             }
@@ -1258,6 +2242,12 @@ public sealed class GameSimulation
                     continue;
                 }
 
+                // Inferno Sigil piercing shots damage each enemy at most once.
+                if (proj.PiercesEnemies && proj.HasHitEnemy(enemy.Id))
+                {
+                    continue;
+                }
+
                 float hitRadius = proj.Radius + enemy.CollisionRadius;
                 if (proj.Position.DistanceSquaredTo(enemy.Position) <= hitRadius * hitRadius)
                 {
@@ -1276,9 +2266,16 @@ public sealed class GameSimulation
                         OnEnemyDamagedInternal(enemy, proj.OwnerSlot, dealt, wasKilled, scoreReward);
                     }
 
-                    Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: (int)enemy.Id);
-                    hitSomething = true;
-                    break;
+                    if (proj.PiercesEnemies)
+                    {
+                        proj.TryRegisterEnemyHit(enemy.Id);
+                    }
+                    else
+                    {
+                        Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: (int)enemy.Id);
+                        hitSomething = true;
+                        break;
+                    }
                 }
             }
 

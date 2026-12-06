@@ -109,15 +109,17 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 4 — Items, Pickups & Death/Revival
 
-- [ ] **4.1 Health Drain, Core Pickups, Inventory & Dropping**
+- [x] **4.1 Health Drain, Core Pickups, Inventory & Dropping**
   - *Read:* `docs/design/items.md`
   - *Scope:* Implement 1 HP/sec health drain, 10-slot carried inventory (Keys & Soul Vials), item dropping onto the floor (including the drop-and-shoot Soul Vial trick), and all core pickups: **Roast Haunch** (+100 HP), **Mead Flask** (+100 HP, shootable/destroyable), **Tainted Mead** (-100 HP, shootable), **Bone Key**, **Gold Hoard**, **Cursed Chest** (large score + enemy/trap trigger), **Soul Vial**, **Black Vial** (damages if drunk, still detonates if shot).
   - *Done when:* All core pickups, shootable-food rules, inventory limits, and dropping work cleanly.
+  - *Completed Notes:* Exact tick-based 1 HP/sec health drain (`HealthDrainTicks` / `TickRate`) bypassing armor/Stone Form; all 8 core pickups in `FloorPickupKind` (`SoulVial`, `GoldHoard`, `RoastHaunch`, `MeadFlask`, `TaintedMead`, `BoneKey`, `CursedChest`, `BlackVial`) with `IsShootablePickup`, Imp Fetch strictly `GoldHoard`-only, deterministic Cursed Chest ambush/trap, 10-slot carried inventory (`Potions + Keys`), rising-edge `InputButtons.Drop` with `DropperGraceTimer` and instant drop-and-shoot support, and full sprite/VFX/F6 wiring in `GameRoot.cs`. Verified with `dotnet build` (0 warnings, 0 errors).
 
-- [ ] **4.2 Permanent Upgrades, Timed Amulets & Death/Revival**
+- [x] **4.2 Permanent Upgrades, Timed Amulets & Death/Revival**
   - *Read:* `docs/design/items.md`
   - *Scope:* Implement the 6 permanent stat upgrades (**Ironbark, Arcane, Ogre's, Quicksilver, Berserker's Draughts, Mule's Satchel** — lost on death) and 6 timed ~15s amulets (**Shadow Cloak, Aegis Ward, Stench Charm, Mirror Rune, Blink Stone, Inferno Sigil**). Implement **Co-op Death** (Soul Stone drop, item spill, spectate, 3s uninterrupted stand-to-revive, escalating score cost 1000 + 500/revive) and **Solo Death** (Arcade Continue 1000->2000->4000 + **Soul Ankh** free auto-revive / instant co-op revive).
   - *Done when:* Upgrades, amulets, co-op Soul Stone revival, and solo Continue/Ankh all work per `items.md`.
+  - *Completed Notes:* Added all 6 permanent stat upgrades (lost on death, with excess inventory spilling), all 6 timed 15s amulets (`ShadowCloak` stacked with Shadowstep via `IsInvisibleToEnemies`, `AegisWard` blocking all damage while 1 HP/sec drain still applies, `StenchCharm` enemy fleeing across melee/ranged/Kobold/BloodLeech/BoneDragon, `MirrorRune` wall-bouncing shots, `BlinkStone` interior-obstacle phasing + safe expiry pushout, `InfernoSigil` per-enemy piercing shots), `SoulAnkh` (max 1 carried, free auto-revive & instant co-op revive), co-op `SimSoulStone` drop + item spill + 3.0s (`180` tick) damage-interruptible stand-to-revive + escalating score cost (`1000 + 500/revive`), solo escalating Arcade Continue (`1000->2000->4000...`), shader/Soul Stone/sprite visuals in `HeroController` & `GameRoot`, and F11/F12 debug hotkeys. Verified with `dotnet build` (0 warnings, 0 errors).
 
 ---
 
