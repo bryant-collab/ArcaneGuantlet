@@ -14,7 +14,7 @@ Four distinct heroes fight through **20 procedurally generated dungeon floors** 
   - **Grokk (Troll Berserker — Red):** Strongest melee, **Bloodrage** potion (+50% dmg 6s), **Troll Hide** (+25% food heal).
   - **Vesper (Gargoyle — Blue):** Highest armor, **Petrify** potion (freezes enemies 3s), **Stone Form** (50% less damage after standing still 0.5s).
   - **Malachar (Demonologist — Yellow):** Strongest magic & shot power, **Summon Pit** potion (8s Imp Turret), **Imp Fetch** (auto-grabs nearby Gold Hoards).
-  - **Nyx (Shadow Elf Assassin — Green):** Fastest move & shot speed, **Shadowstep** potion (invisible 3s, aggro shifts to teammates), **Venom Blades** (+5 delayed poison dmg).
+  - **Nyx (Shadow Elf Assassin — Green):** Fastest move & shot speed, **Shadowstep** potion (invisible 3s, aggro shifts to teammates), **Venom Blades** (+10 delayed poison dmg).
 - **Host-Authoritative Online Co-op:** 1 player per PC (solo or online), shared-screen camera, ENet UDP behind a swap-ready `INetTransport` (ready for future Steam relay integration), UPnP join codes, 60 Hz client inputs, 30 Hz packed horde snapshots, and deterministic rules (no random procs).
 - **Retro Dark-Fantasy Presentation:** Classic Gauntlet **right-hand HUD sidebar** for all 4 heroes, **synthesized dark-fantasy retro music & SFX**, non-text flashing HUD alert icons with audio chimes, and a **local high-score table** with player display names entered in the lobby.
 

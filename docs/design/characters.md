@@ -36,7 +36,7 @@
 | Troll Berserker | Low | **Bloodrage:** +50% melee & shot damage for 6s | **Troll Hide:** food restores +25% more health |
 | Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 0.5s, take 50% less damage |
 | Demonologist | Very High | **Summon Pit:** an imp turret remains for 8s | **Imp Fetch:** imp auto-collects treasure within 1 tile |
-| Shadow Elf | Medium | **Shadowstep:** invisible to enemies for 3s | **Venom Blades:** surviving dagger targets take +5 damage after 1s |
+| Shadow Elf | Medium | **Shadowstep:** invisible to enemies for 3s | **Venom Blades:** surviving dagger targets take +10 damage after 1s |
 
 ## Character Details
 
@@ -70,7 +70,7 @@
 - **Projectile:** Poisoned daggers. Very fast and rapid-fire.
 - **Melee:** Quick dagger slashes. Weak.
 - **Potion — Shadowstep:** A screen-wide burst of shadow blades does medium damage. Nyx then fades out and is **ignored by enemies for 3 seconds**. Attacking does not break the effect.
-- **Passive — Venom Blades:** Enemies that survive a dagger hit take **+5 poison damage 1 second later**, shown as a green tint.
+- **Passive — Venom Blades:** Enemies that survive a dagger hit take **+10 poison damage 1 second later**, shown as a green tint.
 - **Announcer:** "Shadow Elf needs food, badly!"
 
 ## Shot Potions
