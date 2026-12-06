@@ -50,13 +50,13 @@ public static class PotionConstants
 /// </summary>
 public static class VenomConstants
 {
-    public const int Damage = 1;
+    public const int Damage = 5;
     public const float DelaySeconds = 1.0f;
 }
 
 /// <summary>
 /// Deterministic per-enemy poison state for Nyx's Venom Blades passive.
-/// Enemies that survive a Poisoned Dagger hit take +1 damage after 1.0s (never applied to heroes).
+/// Enemies that survive a Poisoned Dagger hit take +5 damage after 1.0s (never applied to heroes).
 /// </summary>
 public struct SimVenomState
 {
@@ -67,7 +67,7 @@ public struct SimVenomState
 
     /// <summary>
     /// Applies Venom Blades to an enemy. If already ticking, keeps the active countdown
-    /// so rapid dagger hits do not delay the +1 damage proc.
+    /// so rapid dagger hits do not delay the +5 damage proc.
     /// </summary>
     public void Apply(int sourceSlot)
     {

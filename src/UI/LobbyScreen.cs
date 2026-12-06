@@ -1132,7 +1132,7 @@ public partial class LobbyScreen : Control
             HeroClass.Grokk => ("Bloodrage", "+50% melee & shot dmg for 6s", "Troll Hide", "Food heals +25% more HP"),
             HeroClass.Vesper => ("Petrify", "Freezes surviving enemies for 3s", "Stone Form", "-50% dmg after standing still 0.5s"),
             HeroClass.Malachar => ("Summon Pit", "Strongest blast + 8s Imp Turret", "Imp Fetch", "Imp auto-grabs nearby gold"),
-            HeroClass.Nyx => ("Shadowstep", "Invisible 3s (aggro shifts to allies)", "Venom Blades", "+1 delayed poison dmg after 1s"),
+            HeroClass.Nyx => ("Shadowstep", "Invisible 3s (aggro shifts to allies)", "Venom Blades", "+5 delayed poison dmg after 1s"),
             _ => ("Soul Blast", "Screen-wide damage", "None", ""),
         };
     }
