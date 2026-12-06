@@ -36,4 +36,4 @@ Read the relevant design docs before working on any subsystem:
 
 - **Engine:** Godot 4.7 (.NET / C#), .NET 8+ SDK
 - **3D Tooling:** Blender 5.2 (for modular `.glb` dungeon tiles & generators)
-- **Existing Style Mockup:** `mockup/` contains the approved 2.5D visual style test (GDScript) plus initial art in `assets/sprites/` and `assets/textures/`. Real game code lives in C# under `src/`.
+- **Project Entry Point & Layout:** `scenes/Main.tscn` (`src/Core/GameRoot.cs`) is the main scene; all game code lives in C# under `src/` with 2D/3D/audio/shader assets under `assets/`.

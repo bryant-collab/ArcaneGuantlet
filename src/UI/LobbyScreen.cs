@@ -25,6 +25,9 @@ public partial class LobbyScreen : Control
     /// <summary>Phase 7 ENet hook: emitted when the host toggles Friendly Fire.</summary>
     public event Action<bool>? FriendlyFireChanged;
 
+    /// <summary>Phase 7 ENet hook: emitted when the user switches between Host Lobby (true) and Join Game (false).</summary>
+    public event Action<bool>? ModeChanged;
+
     private readonly MatchConfig _config = MatchConfig.CreateHostLobby(
         MatchConfig.DefaultPlayerName,
         HeroClass.Grokk);
@@ -39,6 +42,7 @@ public partial class LobbyScreen : Control
     private CheckButton? _readyToggle;
 
     private Control? _hostNetworkPanel;
+    private Label? _joinCodeHeaderLabel;
     private Label? _joinCodeValueLabel;
     private Button? _copyCodeButton;
     private Label? _hostHintLabel;
@@ -49,6 +53,7 @@ public partial class LobbyScreen : Control
     private Label? _connectionStatusLabel;
 
     private Button? _startQuestButton;
+    private bool _hostServerReady;
 
     private readonly SlotRowWidgets[] _slotWidgets = new SlotRowWidgets[GameSimulation.MaxPlayers];
     private readonly Dictionary<HeroClass, HeroCardWidgets> _heroCards = new();
@@ -103,14 +108,21 @@ public partial class LobbyScreen : Control
 
         if (isOnlineCoop && isHost)
         {
+            _hostServerReady = false;
             _config.JoinCode = string.IsNullOrWhiteSpace(joinCode)
-                ? MatchConfig.GeneratePlaceholderJoinCode()
+                ? "OPENING..."
                 : joinCode.Trim().ToUpperInvariant();
         }
         else if (!isOnlineCoop)
         {
+            _hostServerReady = false;
             _config.JoinCode = string.Empty;
             _config.FriendlyFireEnabled = false;
+        }
+        else
+        {
+            _hostServerReady = false;
+            SetConnectionStatus("Enter a host join code or direct IP to join.", isError: false);
         }
 
         // Reset remote slots when switching modes locally
@@ -128,6 +140,22 @@ public partial class LobbyScreen : Control
         if (_copyCodeButton != null)
         {
             _copyCodeButton.Text = "COPY";
+        }
+
+        if (_joinCodeHeaderLabel != null)
+        {
+            _joinCodeHeaderLabel.Text = "LOBBY JOIN CODE";
+        }
+
+        if (_joinCodeValueLabel != null)
+        {
+            _joinCodeValueLabel.AddThemeColorOverride("font_color", TextGold);
+        }
+
+        if (_hostHintLabel != null)
+        {
+            _hostHintLabel.Text = $"Opening UDP Port {MatchConfig.DefaultPort} • Checking UPnP...";
+            _hostHintLabel.AddThemeColorOverride("font_color", TextMuted);
         }
 
         RefreshAllUi();
@@ -148,6 +176,107 @@ public partial class LobbyScreen : Control
         {
             _hostHintLabel.Text = networkHint;
         }
+    }
+
+    public void SetLocalSlot(int slotIndex)
+    {
+        _config.LocalSlot = Math.Clamp(slotIndex, 0, GameSimulation.MaxPlayers - 1);
+        RefreshAllUi();
+    }
+
+    public void SetFriendlyFireState(bool enabled)
+    {
+        _config.FriendlyFireEnabled = enabled;
+        if (_friendlyFireToggle != null)
+        {
+            _friendlyFireToggle.SetPressedNoSignal(enabled);
+        }
+    }
+
+    public void SetHostServerReady(bool isReady)
+    {
+        _hostServerReady = isReady;
+        RefreshAllUi();
+    }
+
+    public void ResetToDisconnectedClientState()
+    {
+        HeroClass currentHero = _config.LocalPlayer.HeroClass;
+        string currentName = MatchConfig.SanitizeDisplayName(_displayNameInput?.Text ?? _config.LocalPlayer.DisplayName);
+
+        _config.LocalSlot = 0;
+        _config.FriendlyFireEnabled = false;
+
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            _config.Slots[i].Occupied = false;
+            _config.Slots[i].DisplayName = string.Empty;
+            _config.Slots[i].Ready = false;
+        }
+
+        _config.Slots[0].Occupied = true;
+        _config.Slots[0].DisplayName = currentName;
+        _config.Slots[0].HeroClass = currentHero;
+        _config.Slots[0].Ready = false;
+
+        RefreshAllUi();
+    }
+
+    public void SetHostFallbackInfo(string joinCodeOrDirectIp, string hintText, bool upnpSucceeded)
+    {
+        string value = string.IsNullOrWhiteSpace(joinCodeOrDirectIp)
+            ? $"127.0.0.1:{MatchConfig.DefaultPort}"
+            : joinCodeOrDirectIp.Trim();
+
+        _config.JoinCode = value;
+
+        if (_joinCodeHeaderLabel != null)
+        {
+            _joinCodeHeaderLabel.Text = upnpSucceeded
+                ? "LOBBY JOIN CODE"
+                : "DIRECT IP (UPnP FALLBACK)";
+        }
+
+        if (_joinCodeValueLabel != null)
+        {
+            _joinCodeValueLabel.Text = value;
+            _joinCodeValueLabel.AddThemeColorOverride("font_color", upnpSucceeded ? TextGold : TextParchment);
+        }
+
+        if (_hostHintLabel != null)
+        {
+            _hostHintLabel.Text = hintText ?? string.Empty;
+            _hostHintLabel.AddThemeColorOverride("font_color", upnpSucceeded ? TextMuted : TextGold);
+        }
+
+        if (_copyCodeButton != null)
+        {
+            _copyCodeButton.Text = "COPY";
+            _copyCodeButton.Disabled = IsPlaceholderOrErrorJoinCode(_config.JoinCode);
+        }
+    }
+
+    /// <summary>
+    /// Applies a full authoritative lobby state snapshot from <see cref="Net.LobbyNetSession"/>.
+    /// </summary>
+    public void ApplyNetworkState(MatchConfig synced)
+    {
+        ArgumentNullException.ThrowIfNull(synced);
+
+        _config.LocalSlot = Math.Clamp(synced.LocalSlot, 0, GameSimulation.MaxPlayers - 1);
+        _config.FriendlyFireEnabled = synced.FriendlyFireEnabled;
+
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            PlayerSlotConfig src = synced.Slots[i];
+            PlayerSlotConfig dst = _config.Slots[i];
+            dst.Occupied = src.Occupied;
+            dst.DisplayName = src.Occupied ? MatchConfig.SanitizeDisplayName(src.DisplayName) : string.Empty;
+            dst.HeroClass = src.HeroClass;
+            dst.Ready = src.Occupied && src.Ready;
+        }
+
+        RefreshAllUi();
     }
 
     public void SetConnectionStatus(string statusText, bool isError = false)
@@ -264,12 +393,20 @@ public partial class LobbyScreen : Control
 
         _hostModeBtn = CreateStyledButton("HOST LOBBY", isPrimary: true);
         _hostModeBtn.CustomMinimumSize = new Vector2(145, 38);
-        _hostModeBtn.Pressed += () => ConfigureForMode(isOnlineCoop: true, isHost: true, joinCode: _config.JoinCode);
+        _hostModeBtn.Pressed += () =>
+        {
+            ConfigureForMode(isOnlineCoop: true, isHost: true);
+            ModeChanged?.Invoke(true);
+        };
         _modeSwitchRow.AddChild(_hostModeBtn);
 
         _joinModeBtn = CreateStyledButton("JOIN GAME");
         _joinModeBtn.CustomMinimumSize = new Vector2(145, 38);
-        _joinModeBtn.Pressed += () => ConfigureForMode(isOnlineCoop: true, isHost: false);
+        _joinModeBtn.Pressed += () =>
+        {
+            ConfigureForMode(isOnlineCoop: true, isHost: false);
+            ModeChanged?.Invoke(false);
+        };
         _modeSwitchRow.AddChild(_joinModeBtn);
 
         Button backBtn = CreateStyledButton("BACK");
@@ -507,13 +644,13 @@ public partial class LobbyScreen : Control
         vbox.AddChild(hostBox);
         _hostNetworkPanel = hostBox;
 
-        Label codeHeader = new()
+        _joinCodeHeaderLabel = new Label
         {
             Text = "LOBBY JOIN CODE",
         };
-        codeHeader.AddThemeFontSizeOverride("font_size", 13);
-        codeHeader.AddThemeColorOverride("font_color", TextGold);
-        hostBox.AddChild(codeHeader);
+        _joinCodeHeaderLabel.AddThemeFontSizeOverride("font_size", 13);
+        _joinCodeHeaderLabel.AddThemeColorOverride("font_color", TextGold);
+        hostBox.AddChild(_joinCodeHeaderLabel);
 
         HBoxContainer codeRow = new();
         codeRow.AddThemeConstantOverride("separation", 8);
@@ -742,6 +879,11 @@ public partial class LobbyScreen : Control
             _joinCodeValueLabel.Text = _config.JoinCode;
         }
 
+        if (_copyCodeButton != null)
+        {
+            _copyCodeButton.Disabled = IsPlaceholderOrErrorJoinCode(_config.JoinCode);
+        }
+
         if (_friendlyFireToggle != null)
         {
             _friendlyFireToggle.SetPressedNoSignal(_config.FriendlyFireEnabled);
@@ -759,6 +901,7 @@ public partial class LobbyScreen : Control
         {
             _startQuestButton.Visible = _config.IsHost || !_config.IsOnlineCoop;
             _startQuestButton.Text = _config.IsOnlineCoop ? "START QUEST" : "ENTER DUNGEON";
+            _startQuestButton.Disabled = _config.IsOnlineCoop && (!_hostServerReady || !AreAllOccupiedSlotsReady());
         }
 
         RefreshPartyRoster();
@@ -908,7 +1051,7 @@ public partial class LobbyScreen : Control
 
     private void OnCopyJoinCodePressed()
     {
-        if (!string.IsNullOrWhiteSpace(_config.JoinCode))
+        if (!IsPlaceholderOrErrorJoinCode(_config.JoinCode))
         {
             DisplayServer.ClipboardSet(_config.JoinCode);
             if (_copyCodeButton != null)
@@ -916,6 +1059,31 @@ public partial class LobbyScreen : Control
                 _copyCodeButton.Text = "COPIED!";
             }
         }
+    }
+
+    private bool AreAllOccupiedSlotsReady()
+    {
+        bool anyOccupied = false;
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            if (_config.Slots[i].Occupied)
+            {
+                anyOccupied = true;
+                if (!_config.Slots[i].Ready)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return anyOccupied;
+    }
+
+    private static bool IsPlaceholderOrErrorJoinCode(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value)
+            || value.Equals("OPENING...", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("SERVER ERROR", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnConnectPressed()

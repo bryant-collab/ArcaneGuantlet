@@ -39,6 +39,7 @@ public partial class GameOverScreen : Control
     private bool _isNewTopScore;
     private int _achievedRank = -1;
     private bool _canContinueEndless;
+    private bool _allowPlayAgain = true;
     private IReadOnlyList<HighScoreEntry> _leaderboard = Array.Empty<HighScoreEntry>();
     private bool _uiBuilt;
 
@@ -74,7 +75,8 @@ public partial class GameOverScreen : Control
         bool isVictory,
         bool canContinueEndless = false,
         HighScoreStore? highScoreStore = null,
-        bool recordScore = true)
+        bool recordScore = true,
+        bool allowPlayAgain = true)
     {
         HighScoreStore store = highScoreStore ?? new HighScoreStore();
         store.Load();
@@ -89,6 +91,7 @@ public partial class GameOverScreen : Control
         _isNewTopScore = isNewTop && rank == 1;
         _achievedRank = rank;
         _canContinueEndless = isVictory && canContinueEndless;
+        _allowPlayAgain = allowPlayAgain;
         _leaderboard = new List<HighScoreEntry>(store.Entries);
 
         Visible = true;
@@ -346,6 +349,11 @@ public partial class GameOverScreen : Control
         if (_continueEndlessButton != null)
         {
             _continueEndlessButton.Visible = _canContinueEndless;
+        }
+
+        if (_playAgainButton != null)
+        {
+            _playAgainButton.Visible = _allowPlayAgain;
         }
 
         PopulateLeaderboardRows();

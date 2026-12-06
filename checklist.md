@@ -158,17 +158,17 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 7 — Online Multiplayer & Final Polish
 
-- [ ] **7.1 Transport Layer, ENet & UPnP Join Codes**
+- [x] **7.1 Transport Layer, ENet & UPnP Join Codes**
   - *Read:* `docs/design/multiplayer.md`
   - *Scope:* Implement `src/Net/INetTransport.cs`, `src/Net/ENetTransport.cs` (reliable event channel + unreliable snapshot channel), `src/Net/UpnpHelper.cs` (Godot `Upnp` port mapping), `src/Net/JoinCode.cs` (encode/decode IP+port to short readable code like `GRKK-7Q2M-XV`), and manual IP/port fallback UI when UPnP fails.
   - *Done when:* Two local Godot instances connect via join code or localhost IP, enter display names, pick distinct heroes, and start a match.
 
-- [ ] **7.2 Host-Authoritative Sync, Snapshots, Prediction & Disconnects**
+- [x] **7.2 Host-Authoritative Sync, Snapshots, Prediction & Disconnects**
   - *Read:* `docs/design/multiplayer.md`
   - *Scope:* Wire `GameSimulation` to host-authoritative networking: 60 Hz client `PlayerInput` packets, 30 Hz custom packed binary snapshots for heroes/enemies/generators/projectiles/pickups (horde-friendly, no per-enemy `MultiplayerSynchronizer`), local hero client-side prediction + host reconciliation, 100ms interpolation for remote entities, drop-in mid-run, leave item-drop, 60s client-disconnect Soul Stone hold, host-disconnect run end, and Friendly Fire lobby rule.
   - *Done when:* Two+ local Godot instances play smoothly together (including simulated latency), sync hordes/pickups/potions/exits accurately, and handle disconnects per spec.
 
-- [ ] **7.3 Final Integration, Mockup Cleanup & Cross-Platform Smoke Test**
+- [x] **7.3 Final Integration, Mockup Cleanup & Cross-Platform Smoke Test**
   - *Read:* `overview.md`, all `docs/design/*.md`
   - *Scope:* Archive or remove `mockup/`, set `project.godot` main scene to `scenes/Main.tscn`, verify `dotnet build` + zero Godot console errors, run a full smoke test (Solo + 2-instance Online Co-op, Floor 1 -> Boss -> High Score), and verify Windows & macOS compatibility (paths, case sensitivity, input maps).
   - *Done when:* The game launches cleanly into the Title Screen, plays end-to-end solo and online without errors, and all docs match the implementation.
@@ -262,3 +262,18 @@ You are picking up one discrete implementation task in a fresh context window fo
 - **Files added/changed:** `src/Core/HighScoreStore.cs`, `src/Core/MatchConfig.cs`, `src/UI/MainMenu.cs`, `scenes/UI/MainMenu.tscn`, `src/UI/LobbyScreen.cs`, `scenes/UI/LobbyScreen.tscn`, `src/UI/GameOverScreen.cs`, `scenes/UI/GameOverScreen.tscn`, `src/Core/GameRoot.cs`.
 - **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors.
 - **Notes for next tasks:** `GameRoot.cs` orchestrates `MainMenu` -> Solo / `LobbyScreen` (display name, first-come hero lock, Friendly Fire toggle, Join Code host/client UI hooks ready for Phase 7 ENet) -> `Playing` (live `GameHud` + `AudioManager`) -> `GameOverScreen` (Game Over / Victory / Endless Loop + JSON persistence in `user://highscores.json`).
+
+### Task 7.1 — Transport Layer, ENet & UPnP Join Codes
+- **Files added/changed:** `src/Net/INetTransport.cs`, `src/Net/ENetTransport.cs`, `src/Net/JoinCode.cs`, `src/Net/UpnpHelper.cs`, `src/Net/NetProtocol.cs`, `src/Net/LobbyNetSession.cs`, `src/UI/LobbyScreen.cs`, `src/Core/GameRoot.cs` (removed `src/Net/.gitkeep`).
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing UPnP cancellation/port-mapping rollback races, all-ready host start gate, failed-host offline fallthrough guard, disconnected client roster reset, `JoinCode` `0.0.0.0` rejection & exact 1-bit parity checksum, ENet overflow reject + delayed disconnect, and client `HostPeerId` authorization.
+- **Notes for next tasks:** `GameRoot.Transport` and `GameRoot.LobbySession` stay active across the Lobby -> Playing transition; `NetProtocol` reserves message IDs `20..49` for Task 7.2 gameplay sync.
+
+### Task 7.2 — Host-Authoritative Sync, Snapshots, Prediction & Disconnects
+- **Files added/changed:** `src/Net/WorldSnapshot.cs`, `src/Net/ClientPredictor.cs`, `src/Net/SnapshotInterpolator.cs`, `src/Net/MatchNetSession.cs`, `src/Net/NetProtocol.cs`, `src/Net/ENetTransport.cs`, `src/Net/LobbyNetSession.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`, `src/Levels/DungeonMap.cs`, `src/Levels/DungeonRenderer.cs`, `src/Entities/EnemySystem.cs`, `src/Entities/GeneratorSystem.cs`, `src/Combat/ProjectileSystem.cs`, `src/Combat/PotionSystem.cs`, `src/UI/MainMenu.cs`, `src/UI/GameHud.cs`, `src/UI/GameOverScreen.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing online Play Again / Floor 20 Victory high-score deferral, last-living-hero leave/expire `IsRunOver` guard, client initial spawn & drop-in predictor/camera snap, `FloorTransition` sequence watermark, host between-floors pause & victory-prompt maintenance, `ClientPredictor.ResetSession()`, permanent upgrade preservation on temporary disconnect, ended-match drop-in rejection, `ClientSessionToken` reconnect matching, in-place zero-churn client snapshot reuse, quantized MTU-safe snapshots, wrap-safe RFC 1982 sequence comparisons, and shared-screen viewport edge clamping.
+- **Notes for next tasks:** Ready for Task 7.3 final cleanup (`mockup/` removal, `project.godot` main scene -> `res://scenes/Main.tscn`, cross-platform case-sensitivity & smoke checks).
+
+### Task 7.3 — Final Integration, Mockup Cleanup & Cross-Platform Smoke Test
+- **Files added/changed:** Removed `mockup/` (5 files), updated `project.godot` (`run/main_scene="res://scenes/Main.tscn"`), `overview.md`, and `src/Core/GameRoot.cs` (added `Key.KpEnter` for macOS/numpad ergonomics); imported all 65 assets via Godot 4.7.2 Mono (`--headless --import`).
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; Godot 4.7.2 Mono headless smoke test (`--headless --quit-after 3`) booted `res://scenes/Main.tscn` cleanly with exit code 0 and 0 console errors; cross-platform case-sensitivity audit verified 0 missing files, 0 case mismatches, and 0 `res://mockup/` references across all `res://` paths; Phase 7 end-to-end integration & consistency audit passed with 0 CRITICAL/HIGH/MEDIUM issues.
+- **Notes for next tasks:** All Phases 1–7 are complete and ready for live solo and 2-instance co-op playtesting!

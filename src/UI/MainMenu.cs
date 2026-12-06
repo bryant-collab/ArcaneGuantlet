@@ -117,6 +117,16 @@ public partial class MainMenu : Control
         _statusLabel.AddThemeColorOverride("font_color", isError ? TextCrimson : TextGold);
     }
 
+    public void ShowNotice(string message, bool isError = false)
+    {
+        ShowStatusMessage(message, isError);
+    }
+
+    public void ClearNotice()
+    {
+        ShowStatusMessage(string.Empty, isError: false);
+    }
+
     private void BuildUi()
     {
         ColorRect backdrop = new()

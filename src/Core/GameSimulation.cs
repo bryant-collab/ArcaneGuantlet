@@ -68,6 +68,12 @@ public sealed class SimSoulStone
     public int ReviverSlot { get; internal set; } = -1;
     public bool IsActive { get; internal set; }
 
+    /// <summary>
+    /// True when this Soul Stone represents an unexpectedly disconnected online player
+    /// whose slot/hero/score are held for 60 seconds for reconnection.
+    /// </summary>
+    public bool IsDisconnectedHold { get; internal set; }
+
     internal SimSoulStone(int ownerSlot)
     {
         OwnerSlot = ownerSlot;
@@ -78,6 +84,7 @@ public sealed class SimSoulStone
         ReviveTicks = 0;
         ReviverSlot = -1;
         IsActive = false;
+        IsDisconnectedHold = false;
     }
 }
 
@@ -109,6 +116,8 @@ public sealed class SimHeroState
     public int SlotIndex { get; }
     public bool IsActive { get; internal set; }
     public bool IsAlive { get; internal set; }
+    public bool IsDisconnectedHold { get; internal set; }
+    public int DisconnectedSavedHealth { get; internal set; }
     public HeroClass HeroClass { get; internal set; } = HeroClass.Grokk;
 
     /// <summary>Current world-space XZ position.</summary>
@@ -258,6 +267,8 @@ public sealed class GameSimulation
     public const int CampaignFinalFloor = 20;
     public const float TreasureRoomDuration = 25.0f;
     public const float FloorTriggerRadius = 0.85f;
+    public const float SharedScreenHalfExtentX = 11.5f;
+    public const float SharedScreenHalfExtentZ = 7.5f;
 
     private const float MotionEpsilonSq = 0.0001f;
 
@@ -270,6 +281,7 @@ public sealed class GameSimulation
     public uint CurrentTick { get; private set; }
     public ulong RunSeed { get; private set; }
     public int CurrentFloor { get; private set; } = 1;
+    public int DungeonMutationVersion { get; private set; }
     public DungeonMap? CurrentMap { get; private set; }
     public DeterministicRng Rng { get; }
     public Rect2 PlayableBounds { get; private set; }
@@ -380,6 +392,7 @@ public sealed class GameSimulation
 
         CurrentMap = map;
         CurrentFloor = map.FloorNumber;
+        DungeonMutationVersion = 0;
         SetPlayableBounds(map.PlayableBounds);
         RoomExitPosition = map.ExitPosition;
 
@@ -470,6 +483,7 @@ public sealed class GameSimulation
                 stone.ReviveTicks = 0;
                 stone.ReviverSlot = -1;
                 stone.IsActive = true;
+                stone.IsDisconnectedHold = hero.IsDisconnectedHold;
             }
         }
 
@@ -626,6 +640,8 @@ public sealed class GameSimulation
         SimHeroState hero = _heroes[slot];
         hero.IsActive = false;
         hero.IsAlive = false;
+        hero.IsDisconnectedHold = false;
+        hero.DisconnectedSavedHealth = 0;
         hero.IsMoving = false;
         hero.HealthDrainTicks = 0;
         hero.ClearPermanentUpgrades();
@@ -650,6 +666,475 @@ public sealed class GameSimulation
         {
             HexedHeroSlot = -1;
         }
+    }
+
+    /// <summary>
+    /// Finds a walkable spawn position next to a living hero (for mid-run online drop-in),
+    /// falling back to the map's hero spawn or arena center.
+    /// </summary>
+    public Vector2 FindDropInSpawnPosition(float collisionRadius)
+    {
+        float safeRadius = MathF.Max(0.25f, collisionRadius);
+        Vector2 anchor = CurrentMap != null ? CurrentMap.HeroSpawns[0] : PlayableBounds.GetCenter();
+        bool foundLiving = false;
+
+        Rect2? sharedScreenBounds = ComputeSharedScreenBounds(_heroes);
+
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            SimHeroState hero = _heroes[i];
+            if (hero.IsActive && hero.IsAlive)
+            {
+                anchor = hero.Position;
+                foundLiving = true;
+                break;
+            }
+        }
+
+        if (foundLiving)
+        {
+            const int candidateDirections = 8;
+            const float offsetDist = 1.35f;
+            for (int d = 0; d < candidateDirections; d++)
+            {
+                float angle = (Mathf.Tau * d) / candidateDirections;
+                Vector2 candidate = anchor + new Vector2(MathF.Cos(angle) * offsetDist, MathF.Sin(angle) * offsetDist);
+                candidate = ClampToPlayableBounds(ResolveHeroGeneratorPushout(candidate, safeRadius), safeRadius);
+                if (CurrentMap == null || CurrentMap.IsWalkableWorldPosition(candidate, safeRadius, ignoresInteriorWalls: false))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return EnsureWalkableHeroPosition(anchor, safeRadius);
+    }
+
+    /// <summary>
+    /// Mid-run co-op drop-in: spawns a hero in <paramref name="slot"/> next to a living player
+    /// with starting health and 0 score.
+    /// </summary>
+    public SimHeroState AddDropInHero(int slot, HeroClass heroClass, Vector2? spawnPos = null)
+    {
+        ValidateSlot(slot);
+        HeroProfile profile = HeroData.GetProfile(heroClass);
+        Vector2 pos = spawnPos ?? FindDropInSpawnPosition(profile.CollisionRadius);
+        SimHeroState hero = SpawnHero(slot, pos, heroClass);
+        hero.IsDisconnectedHold = false;
+        hero.DisconnectedSavedHealth = 0;
+        hero.Score = 0;
+        hero.Gold = 0;
+        return hero;
+    }
+
+    /// <summary>
+    /// Graceful online leave: drops all carried items (Soul Vials, Bone Keys, Soul Ankh)
+    /// onto the floor at the hero's position and deactivates the slot.
+    /// </summary>
+    public void RemoveHeroAndDropItems(int slot)
+    {
+        ValidateSlot(slot);
+        SimHeroState hero = _heroes[slot];
+        if (!hero.IsActive)
+        {
+            return;
+        }
+
+        SpillHeroItemsInternal(hero, hero.Potions, hero.Keys);
+        if (hero.HasSoulAnkh)
+        {
+            hero.HasSoulAnkh = false;
+            Vector2 ankhPos = ComputeSpillPosition(hero.Position, 0, 1, PotionConstants.DefaultPickupRadius);
+            Potions.SpawnFloorPickup(FloorPickupKind.SoulAnkh, ankhPos, value: 1, radius: PotionConstants.DefaultPickupRadius);
+        }
+
+        DespawnHero(slot);
+
+        bool anyActive = false;
+        bool anyAlive = false;
+        Vector2 lastActivePos = PlayableBounds.GetCenter();
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            SimHeroState remaining = _heroes[i];
+            if (!remaining.IsActive)
+            {
+                continue;
+            }
+
+            anyActive = true;
+            lastActivePos = remaining.Position;
+            if (remaining.IsAlive)
+            {
+                anyAlive = true;
+                break;
+            }
+        }
+
+        if (anyActive && !anyAlive && !IsRunOver)
+        {
+            IsRunOver = true;
+            _events.Add(new SimEvent(
+                SimEventKind.RunOver,
+                SourceSlot: -1,
+                TargetSlot: slot,
+                Position: lastActivePos,
+                Direction: Vector2.Zero,
+                Value: 0));
+        }
+    }
+
+    /// <summary>
+    /// Unexpected online client disconnect: converts the hero into a held Soul Stone at their position,
+    /// preserving their slot, hero class, permanent upgrades, and score for the 60-second reconnection window.
+    /// </summary>
+    public void ConvertHeroToDisconnectedSoulStone(int slot)
+    {
+        ValidateSlot(slot);
+        SimHeroState hero = _heroes[slot];
+        if (!hero.IsActive)
+        {
+            return;
+        }
+
+        Vector2 safePos = EnsureWalkableHeroPosition(
+            ResolveHeroGeneratorPushout(hero.Position, hero.CollisionRadius),
+            hero.CollisionRadius);
+
+        hero.DisconnectedSavedHealth = hero.IsAlive ? Math.Max(ReviveHealth, hero.Health) : 0;
+        hero.IsAlive = false;
+        hero.IsDisconnectedHold = true;
+        hero.Position = safePos;
+        hero.PrevPosition = safePos;
+        ClearHeroTransientStateOnDisconnect(hero);
+
+        SimSoulStone stone = _soulStones[slot];
+        stone.Position = safePos;
+        stone.ReviveTicks = 0;
+        stone.ReviverSlot = -1;
+        stone.IsActive = true;
+        stone.IsDisconnectedHold = true;
+
+        _events.Add(new SimEvent(
+            SimEventKind.SoulStoneDropped,
+            SourceSlot: -1,
+            TargetSlot: slot,
+            Position: safePos,
+            Direction: Vector2.Zero,
+            Value: 0,
+            HeroClass: hero.HeroClass));
+    }
+
+    /// <summary>
+    /// Reconnects a client who returned within the 60-second Soul Stone hold window,
+    /// reclaiming their slot, hero class, and score.
+    /// </summary>
+    public bool ReconnectHeldHero(int slot)
+    {
+        ValidateSlot(slot);
+        SimHeroState hero = _heroes[slot];
+        if (!hero.IsActive || !hero.IsDisconnectedHold)
+        {
+            return false;
+        }
+
+        SimSoulStone stone = _soulStones[slot];
+        Vector2 restorePos = stone.IsActive ? stone.Position : FindDropInSpawnPosition(hero.CollisionRadius);
+        restorePos = EnsureWalkableHeroPosition(
+            ResolveHeroGeneratorPushout(restorePos, hero.CollisionRadius),
+            hero.CollisionRadius);
+
+        hero.IsDisconnectedHold = false;
+        if (hero.DisconnectedSavedHealth > 0)
+        {
+            hero.IsAlive = true;
+            hero.Health = Math.Clamp(hero.DisconnectedSavedHealth, 1, hero.MaxHealth);
+            hero.Position = restorePos;
+            hero.PrevPosition = restorePos;
+            stone.Clear();
+
+            _events.Add(new SimEvent(
+                SimEventKind.HeroRevived,
+                SourceSlot: -1,
+                TargetSlot: slot,
+                Position: restorePos,
+                Direction: hero.AimDirection,
+                Value: 0,
+                HeroClass: hero.HeroClass));
+        }
+        else
+        {
+            // Hero was already dead before disconnecting: keep Soul Stone active and revivable by teammates.
+            stone.IsDisconnectedHold = false;
+            stone.Position = restorePos;
+            stone.IsActive = true;
+        }
+
+        hero.DisconnectedSavedHealth = 0;
+        return true;
+    }
+
+    /// <summary>
+    /// Called when a disconnected player's 60-second reconnection hold expires.
+    /// Drops any remaining carried items, clears the Soul Stone, and frees the slot.
+    /// </summary>
+    public void ExpireDisconnectedHero(int slot)
+    {
+        ValidateSlot(slot);
+        RemoveHeroAndDropItems(slot);
+    }
+
+    /// <summary>
+    /// Captures all current floor dungeon mutations (opened doors, broken cracked walls,
+    /// revealed secret walls, unlocked boss exit) into <paramref name="target"/>.
+    /// </summary>
+    public void CaptureDungeonMutations(ArcaneGuantlet.Net.DungeonMutationState target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        target.Clear();
+        target.Version = DungeonMutationVersion;
+        CurrentMap?.CaptureMutations(target);
+    }
+
+    /// <summary>
+    /// Applies host dungeon mutations to the local <see cref="CurrentMap"/>.
+    /// Returns true if any tile or exit state changed.
+    /// </summary>
+    public bool ApplyDungeonMutations(ArcaneGuantlet.Net.DungeonMutationState mutations)
+    {
+        ArgumentNullException.ThrowIfNull(mutations);
+        if (CurrentMap == null)
+        {
+            return false;
+        }
+
+        bool changed = CurrentMap.ApplyMutations(mutations);
+        if (mutations.Version > DungeonMutationVersion)
+        {
+            DungeonMutationVersion = mutations.Version;
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Client-only floor load: sets <see cref="CurrentMap"/> and bounds from the deterministic map
+    /// without spawning host entities (enemies/generators/pickups arrive via <see cref="ArcaneGuantlet.Net.WorldSnapshot"/>).
+    /// </summary>
+    public void LoadClientDungeonMap(
+        DungeonMap map,
+        int treasureReturnFloor = 0,
+        float treasureTimer = 0.0f,
+        ArcaneGuantlet.Net.DungeonMutationState? mutations = null)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+
+        Projectiles.ClearAll();
+        Potions.ClearAll();
+        Enemies.ClearAll();
+        Generators.ClearAll();
+        _events.Clear();
+
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            _soulStones[i].Clear();
+        }
+
+        HexedHeroSlot = -1;
+        CurrentMap = map;
+        CurrentFloor = map.FloorNumber;
+        DungeonMutationVersion = 0;
+        SetPlayableBounds(map.PlayableBounds);
+        RoomExitPosition = map.ExitPosition;
+
+        IsInTreasureRoom = map.IsTreasureRoom;
+        TreasureRoomTimer = map.IsTreasureRoom ? MathF.Max(0.0f, treasureTimer) : 0.0f;
+        TreasureReturnFloor = map.IsTreasureRoom ? treasureReturnFloor : 0;
+
+        if (mutations != null)
+        {
+            ApplyDungeonMutations(mutations);
+        }
+
+        for (int slot = 0; slot < MaxPlayers; slot++)
+        {
+            SimHeroState hero = _heroes[slot];
+            if (!hero.IsActive)
+            {
+                continue;
+            }
+
+            Vector2 spawnPos = map.HeroSpawns[slot];
+            if (!map.IsWalkableWorldPosition(spawnPos, hero.CollisionRadius))
+            {
+                spawnPos = map.FindNearestWalkablePosition(spawnPos, hero.CollisionRadius);
+            }
+
+            hero.Position = spawnPos;
+            hero.PrevPosition = spawnPos;
+        }
+    }
+
+    /// <summary>
+    /// Computes the shared-screen movement bounding box around the living heroes' centroid
+    /// when more than one hero is active in co-op; returns null in solo play.
+    /// </summary>
+    public static Rect2? ComputeSharedScreenBounds(IReadOnlyList<SimHeroState> heroes)
+    {
+        int activeCount = 0;
+        int livingCount = 0;
+        Vector2 centroidSum = Vector2.Zero;
+
+        for (int i = 0; i < heroes.Count; i++)
+        {
+            SimHeroState h = heroes[i];
+            if (!h.IsActive)
+            {
+                continue;
+            }
+
+            activeCount++;
+            if (h.IsAlive)
+            {
+                centroidSum += h.Position;
+                livingCount++;
+            }
+        }
+
+        if (activeCount <= 1 || livingCount <= 1)
+        {
+            return null;
+        }
+
+        Vector2 centroid = centroidSum / livingCount;
+        return new Rect2(
+            centroid.X - SharedScreenHalfExtentX,
+            centroid.Y - SharedScreenHalfExtentZ,
+            SharedScreenHalfExtentX * 2.0f,
+            SharedScreenHalfExtentZ * 2.0f);
+    }
+
+    /// <summary>
+    /// Client-only visual/HUD state sync from an interpolated host <see cref="ArcaneGuantlet.Net.WorldSnapshot"/>.
+    /// Does not execute host AI/combat logic; optionally overrides the local hero's position/aim
+    /// with client-predicted values for zero-latency feel.
+    /// </summary>
+    public bool ApplyClientSnapshot(
+        ArcaneGuantlet.Net.WorldSnapshot snapshot,
+        int localSlot,
+        Vector2? predictedLocalPos = null,
+        Vector2? predictedLocalAim = null,
+        float? predictedWalkTime = null,
+        bool? predictedIsMoving = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        CurrentTick = snapshot.HostTick;
+        CurrentFloor = snapshot.FloorNumber;
+        IsInTreasureRoom = snapshot.IsTreasureRoom;
+        TreasureRoomTimer = snapshot.TreasureTimer;
+        FriendlyFireEnabled = (snapshot.Flags & ArcaneGuantlet.Net.WorldSnapshotFlags.FriendlyFire) != 0;
+        IsRunOver = (snapshot.Flags & ArcaneGuantlet.Net.WorldSnapshotFlags.MatchOver) != 0;
+        IsCampaignVictoryPromptActive = (snapshot.Flags & ArcaneGuantlet.Net.WorldSnapshotFlags.CampaignVictoryPrompt) != 0;
+        IsRunVictoryComplete = (snapshot.Flags & ArcaneGuantlet.Net.WorldSnapshotFlags.RunVictoryComplete) != 0;
+
+        int hexedSlot = -1;
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            ArcaneGuantlet.Net.HeroSnapshot hs = snapshot.Heroes[i];
+            SimHeroState hero = _heroes[i];
+
+            hero.IsActive = hs.IsOccupied;
+            if (!hs.IsOccupied)
+            {
+                hero.IsAlive = false;
+                hero.IsDisconnectedHold = false;
+                hero.IsMoving = false;
+                continue;
+            }
+
+            HeroProfile profile = HeroData.GetProfile(hs.HeroClass);
+            hero.HeroClass = hs.HeroClass;
+            hero.MoveSpeed = profile.MoveSpeedUnits;
+            hero.CollisionRadius = profile.CollisionRadius;
+            hero.IsAlive = hs.IsAlive;
+            hero.IsDisconnectedHold = !hs.IsConnected && hs.DisconnectHoldSeconds > 0.0f;
+            hero.Health = hs.Health;
+            hero.MaxHealth = hs.MaxHealth;
+            hero.Score = hs.Score;
+            hero.Gold = hs.Gold;
+            hero.Keys = hs.Keys;
+            hero.Potions = hs.Potions;
+            hero.BonusCarryCapacity = hs.BonusCarryCapacity;
+            hero.HasSoulAnkh = hs.HasSoulAnkh;
+            hero.AttackPoseTimer = hs.AttackPoseTimer;
+            hero.MeleeSwingTimer = hs.MeleeSwingTimer;
+            hero.MeleeSwingDuration = hs.MeleeSwingDuration;
+            hero.MeleeSwingDirection = hs.MeleeSwingDirection;
+            hero.BloodrageTimer = hs.BloodrageTimer;
+            hero.ShadowstepTimer = hs.ShadowstepTimer;
+            hero.RegenShimmerTimer = hs.RegenShimmerTimer;
+            hero.IsStoneForm = hs.IsStoneForm;
+            hero.ShadowCloakTimer = hs.ShadowCloakTimer;
+            hero.AegisWardTimer = hs.AegisWardTimer;
+            hero.StenchCharmTimer = hs.StenchCharmTimer;
+            hero.MirrorRuneTimer = hs.MirrorRuneTimer;
+            hero.BlinkStoneTimer = hs.BlinkStoneTimer;
+            hero.InfernoSigilTimer = hs.InfernoSigilTimer;
+            hero.IronbarkStacks = hs.IronbarkStacks;
+            hero.ArcaneStacks = hs.ArcaneStacks;
+            hero.OgresStacks = hs.OgresStacks;
+            hero.QuicksilverStacks = hs.QuicksilverStacks;
+            hero.BerserkersStacks = hs.BerserkersStacks;
+            hero.MulesSatchelStacks = hs.MulesSatchelStacks;
+
+            if (hs.IsHexed)
+            {
+                hexedSlot = i;
+            }
+
+            if (i == localSlot && hs.IsAlive && predictedLocalPos.HasValue)
+            {
+                hero.Position = predictedLocalPos.Value;
+                hero.PrevPosition = predictedLocalPos.Value;
+                hero.AimDirection = predictedLocalAim ?? hs.AimDirection;
+                hero.WalkTime = predictedWalkTime ?? hs.WalkTime;
+                hero.IsMoving = predictedIsMoving ?? hs.IsMoving;
+            }
+            else
+            {
+                hero.Position = hs.Position;
+                hero.PrevPosition = hs.Position;
+                hero.AimDirection = hs.AimDirection;
+                hero.WalkTime = hs.WalkTime;
+                hero.IsMoving = hs.IsMoving;
+            }
+        }
+
+        HexedHeroSlot = hexedSlot;
+
+        Enemies.ApplyClientSnapshot(snapshot.Enemies);
+        Generators.ApplyClientSnapshot(snapshot.Generators);
+        Projectiles.ApplyClientSnapshot(snapshot.Projectiles);
+        Potions.ApplyClientSnapshot(snapshot.ImpTurrets, snapshot.Pickups);
+
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            ArcaneGuantlet.Net.SoulStoneSnapshot ss = snapshot.SoulStones[i];
+            SimSoulStone stone = _soulStones[i];
+            stone.IsActive = ss.IsActive;
+            stone.IsDisconnectedHold = ss.IsDisconnectedHold;
+            stone.Position = ss.Position;
+            stone.ReviveTicks = (int)MathF.Round(Math.Clamp(ss.ReviveProgress, 0.0f, 1.0f) * CoopReviveTicks);
+            stone.ReviverSlot = ss.ReviveProgress > 0.0f ? 0 : -1;
+        }
+
+        bool dungeonMutated = false;
+        if (snapshot.DungeonMutationVersion > DungeonMutationVersion || snapshot.DungeonMutations.Version > DungeonMutationVersion)
+        {
+            dungeonMutated = ApplyDungeonMutations(snapshot.DungeonMutations);
+        }
+
+        return dungeonMutated;
     }
 
     /// <summary>
@@ -1177,6 +1662,11 @@ public sealed class GameSimulation
     private void ClearHeroTransientStateOnDeath(SimHeroState hero)
     {
         hero.ClearPermanentUpgrades();
+        ClearHeroTransientStateOnDisconnect(hero);
+    }
+
+    private void ClearHeroTransientStateOnDisconnect(SimHeroState hero)
+    {
         hero.ClearTimedAmulets();
         hero.HealthDrainTicks = 0;
         hero.FireCooldown = 0.0f;
@@ -1389,7 +1879,7 @@ public sealed class GameSimulation
         for (int s = 0; s < MaxPlayers; s++)
         {
             SimSoulStone stone = _soulStones[s];
-            if (!stone.IsActive)
+            if (!stone.IsActive || stone.IsDisconnectedHold)
             {
                 continue;
             }
@@ -1553,6 +2043,8 @@ public sealed class GameSimulation
             }
         }
 
+        Rect2? sharedScreenBounds = ComputeSharedScreenBounds(_heroes);
+
         for (int i = 0; i < MaxPlayers; i++)
         {
             SimHeroState hero = _heroes[i];
@@ -1655,6 +2147,7 @@ public sealed class GameSimulation
                         if (!doorTile.IsOpen && doorTile.DoorGroupId > 0 && TryConsumeKey(hero.SlotIndex))
                         {
                             CurrentMap.UnlockDoorGroup(doorTile.DoorGroupId);
+                            DungeonMutationVersion++;
                             _events.Add(new SimEvent(
                                 SimEventKind.DoorUnlocked,
                                 SourceSlot: hero.SlotIndex,
@@ -1670,6 +2163,7 @@ public sealed class GameSimulation
                     {
                         if (CurrentMap.RevealSecretWall(touchedSecret.Value.X, touchedSecret.Value.Y))
                         {
+                            DungeonMutationVersion++;
                             _events.Add(new SimEvent(
                                 SimEventKind.SecretWallRevealed,
                                 SourceSlot: hero.SlotIndex,
@@ -1682,7 +2176,13 @@ public sealed class GameSimulation
                     }
                 }
 
-                hero.Position = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
+                nextPosition = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
+                if (sharedScreenBounds.HasValue)
+                {
+                    nextPosition = ClampToRectBounds(nextPosition, sharedScreenBounds.Value, hero.CollisionRadius);
+                }
+
+                hero.Position = nextPosition;
                 hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
@@ -2410,6 +2910,7 @@ public sealed class GameSimulation
                 if (!anyLivingBoss)
                 {
                     CurrentMap.UnlockExit();
+                    DungeonMutationVersion++;
                     _events.Add(new SimEvent(
                         SimEventKind.BossDefeated,
                         SourceSlot: sourceSlot,
@@ -2873,6 +3374,7 @@ public sealed class GameSimulation
             {
                 if (broken)
                 {
+                    DungeonMutationVersion++;
                     _events.Add(new SimEvent(
                         SimEventKind.WallBroken,
                         SourceSlot: sourceSlot,
@@ -2900,6 +3402,7 @@ public sealed class GameSimulation
         {
             if (CurrentMap.RevealSecretWall(tileCoord.X, tileCoord.Y))
             {
+                DungeonMutationVersion++;
                 _events.Add(new SimEvent(
                     SimEventKind.SecretWallRevealed,
                     SourceSlot: sourceSlot,
@@ -3281,19 +3784,24 @@ public sealed class GameSimulation
 
     private Vector2 ClampToPlayableBounds(Vector2 position, float radius)
     {
+        return ClampToRectBounds(position, PlayableBounds, radius);
+    }
+
+    private static Vector2 ClampToRectBounds(Vector2 position, Rect2 bounds, float radius)
+    {
         float x = float.IsFinite(position.X) ? position.X : 0.0f;
         float z = float.IsFinite(position.Y) ? position.Y : 0.0f;
 
-        float minX = PlayableBounds.Position.X + radius;
-        float maxX = PlayableBounds.End.X - radius;
+        float minX = bounds.Position.X + radius;
+        float maxX = bounds.End.X - radius;
         float clampedX = minX > maxX
-            ? PlayableBounds.Position.X + PlayableBounds.Size.X * 0.5f
+            ? bounds.Position.X + bounds.Size.X * 0.5f
             : Math.Clamp(x, minX, maxX);
 
-        float minZ = PlayableBounds.Position.Y + radius;
-        float maxZ = PlayableBounds.End.Y - radius;
+        float minZ = bounds.Position.Y + radius;
+        float maxZ = bounds.End.Y - radius;
         float clampedZ = minZ > maxZ
-            ? PlayableBounds.Position.Y + PlayableBounds.Size.Y * 0.5f
+            ? bounds.Position.Y + bounds.Size.Y * 0.5f
             : Math.Clamp(z, minZ, maxZ);
 
         return new Vector2(clampedX, clampedZ);

@@ -169,7 +169,7 @@ public enum FloorPickupKind : byte
 /// </summary>
 public sealed class SimFloorPickup
 {
-    public uint Id { get; }
+    public uint Id { get; internal set; }
     public FloorPickupKind Kind { get; internal set; }
     public Vector2 Position { get; internal set; }
     public float Radius { get; internal set; }
@@ -191,7 +191,7 @@ public sealed class SimFloorPickup
 /// </summary>
 public sealed class SimImpTurret
 {
-    public uint Id { get; }
+    public uint Id { get; internal set; }
     public int OwnerSlot { get; internal set; }
     public Vector2 Position { get; internal set; }
     public Vector2 FacingDirection { get; internal set; } = Vector2.Right;
@@ -279,6 +279,69 @@ public sealed class PotionSystem
         _floorPickups.Clear();
         _tickPotionBlasts.Clear();
         _tickPetrifyWaves.Clear();
+    }
+
+    internal void ApplyClientSnapshot(
+        IReadOnlyList<ArcaneGuantlet.Net.ImpTurretSnapshot> turrets,
+        IReadOnlyList<ArcaneGuantlet.Net.PickupSnapshot> pickups)
+    {
+        int turretCount = turrets.Count;
+        for (int i = 0; i < turretCount; i++)
+        {
+            ArcaneGuantlet.Net.ImpTurretSnapshot t = turrets[i];
+
+            SimImpTurret turret;
+            if (i < _impTurrets.Count)
+            {
+                turret = _impTurrets[i];
+                turret.Id = t.Id;
+            }
+            else
+            {
+                turret = new SimImpTurret(t.Id);
+                _impTurrets.Add(turret);
+            }
+
+            turret.OwnerSlot = t.OwnerSlot;
+            turret.Position = t.Position;
+            turret.FacingDirection = t.FacingDirection;
+            turret.RemainingDuration = t.RemainingDuration;
+            turret.TotalDuration = PotionConstants.SummonPitDurationDrunk;
+            turret.IsActive = true;
+        }
+
+        if (_impTurrets.Count > turretCount)
+        {
+            _impTurrets.RemoveRange(turretCount, _impTurrets.Count - turretCount);
+        }
+
+        int pickupCount = pickups.Count;
+        for (int i = 0; i < pickupCount; i++)
+        {
+            ArcaneGuantlet.Net.PickupSnapshot pk = pickups[i];
+
+            SimFloorPickup pickup;
+            if (i < _floorPickups.Count)
+            {
+                pickup = _floorPickups[i];
+                pickup.Id = pk.Id;
+            }
+            else
+            {
+                pickup = new SimFloorPickup(pk.Id);
+                _floorPickups.Add(pickup);
+            }
+
+            pickup.Kind = pk.Kind;
+            pickup.Position = pk.Position;
+            pickup.Radius = PotionConstants.DefaultPickupRadius;
+            pickup.IsActive = true;
+        }
+
+        if (_floorPickups.Count > pickupCount)
+        {
+            _floorPickups.RemoveRange(pickupCount, _floorPickups.Count - pickupCount);
+        }
     }
 
     /// <summary>

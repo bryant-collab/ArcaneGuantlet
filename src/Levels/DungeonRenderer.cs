@@ -152,6 +152,129 @@ public partial class DungeonRenderer : Node3D
     }
 
     /// <summary>
+    /// Reconciles 3D door, cracked-wall, secret-wall, and boss-exit visuals against the current
+    /// <see cref="DungeonMap"/> state (used on network clients after applying host dungeon mutations).
+    /// </summary>
+    public void SyncMutationsFromMap(DungeonMap map)
+    {
+        if (map == null || !ReferenceEquals(_currentMap, map))
+        {
+            return;
+        }
+
+        if (!map.IsExitLocked)
+        {
+            UnlockBossExitVisual();
+        }
+
+        if (_doorGroupNodes.Count > 0)
+        {
+            List<int>? openedGroups = null;
+            for (int gz = 0; gz < map.Height; gz++)
+            {
+                for (int gx = 0; gx < map.Width; gx++)
+                {
+                    DungeonTile tile = map.GetTile(gx, gz);
+                    if (tile.Kind == DungeonTileKind.LockedDoor
+                        && tile.IsOpen
+                        && tile.DoorGroupId > 0
+                        && _doorGroupNodes.ContainsKey(tile.DoorGroupId))
+                    {
+                        openedGroups ??= new List<int>();
+                        if (!openedGroups.Contains(tile.DoorGroupId))
+                        {
+                            openedGroups.Add(tile.DoorGroupId);
+                        }
+                    }
+                }
+            }
+
+            if (openedGroups != null)
+            {
+                for (int i = 0; i < openedGroups.Count; i++)
+                {
+                    int groupId = openedGroups[i];
+                    if (_doorGroupNodes.TryGetValue(groupId, out List<Node3D>? nodes))
+                    {
+                        for (int n = 0; n < nodes.Count; n++)
+                        {
+                            if (GodotObject.IsInstanceValid(nodes[n]))
+                            {
+                                nodes[n].Visible = false;
+                                nodes[n].QueueFree();
+                            }
+                        }
+
+                        _doorGroupNodes.Remove(groupId);
+                    }
+                }
+            }
+        }
+
+        if (_crackedWallNodes.Count > 0)
+        {
+            List<Vector2I>? brokenWalls = null;
+            foreach (Vector2I cell in _crackedWallNodes.Keys)
+            {
+                if (map.GetTile(cell.X, cell.Y).IsOpen)
+                {
+                    brokenWalls ??= new List<Vector2I>();
+                    brokenWalls.Add(cell);
+                }
+            }
+
+            if (brokenWalls != null)
+            {
+                for (int i = 0; i < brokenWalls.Count; i++)
+                {
+                    Vector2I cell = brokenWalls[i];
+                    if (_crackedWallNodes.TryGetValue(cell, out Node3D? node))
+                    {
+                        if (GodotObject.IsInstanceValid(node))
+                        {
+                            node.Visible = false;
+                            node.QueueFree();
+                        }
+
+                        _crackedWallNodes.Remove(cell);
+                    }
+                }
+            }
+        }
+
+        if (_secretWallNodes.Count > 0)
+        {
+            List<Vector2I>? revealedSecrets = null;
+            foreach (Vector2I cell in _secretWallNodes.Keys)
+            {
+                if (map.GetTile(cell.X, cell.Y).IsOpen)
+                {
+                    revealedSecrets ??= new List<Vector2I>();
+                    revealedSecrets.Add(cell);
+                }
+            }
+
+            if (revealedSecrets != null)
+            {
+                for (int i = 0; i < revealedSecrets.Count; i++)
+                {
+                    Vector2I cell = revealedSecrets[i];
+                    if (_secretWallNodes.TryGetValue(cell, out Node3D? node))
+                    {
+                        if (GodotObject.IsInstanceValid(node))
+                        {
+                            node.Visible = false;
+                            node.QueueFree();
+                        }
+
+                        _secretWallNodes.Remove(cell);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Reacts to discrete dungeon simulation events (doors unlocked, cracked walls broken, secret walls revealed).
     /// </summary>
     public void HandleSimulationEvent(SimEvent ev)

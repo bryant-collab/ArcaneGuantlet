@@ -218,7 +218,7 @@ public static class GeneratorData
 /// </summary>
 public sealed class SimGeneratorState
 {
-    public uint Id { get; }
+    public uint Id { get; internal set; }
     public GeneratorKind Kind { get; internal set; }
     public int Tier { get; internal set; } = 1;
     public Vector2 Position { get; internal set; }
@@ -273,6 +273,41 @@ public sealed class GeneratorSystem
     public void ClearAll()
     {
         _generators.Clear();
+    }
+
+    internal void ApplyClientSnapshot(IReadOnlyList<ArcaneGuantlet.Net.GeneratorSnapshot> snapshots)
+    {
+        int count = snapshots.Count;
+        for (int i = 0; i < count; i++)
+        {
+            ArcaneGuantlet.Net.GeneratorSnapshot s = snapshots[i];
+            GeneratorProfile profile = GeneratorData.GetProfile(s.Kind);
+
+            SimGeneratorState gen;
+            if (i < _generators.Count)
+            {
+                gen = _generators[i];
+                gen.Id = s.Id;
+            }
+            else
+            {
+                gen = new SimGeneratorState(s.Id);
+                _generators.Add(gen);
+            }
+
+            gen.Kind = s.Kind;
+            gen.Tier = s.Tier;
+            gen.Position = s.Position;
+            gen.CollisionRadius = profile.CollisionRadius;
+            gen.TierHealth = s.TierHealth;
+            gen.MaxTierHealth = s.MaxTierHealth;
+            gen.IsAlive = true;
+        }
+
+        if (_generators.Count > count)
+        {
+            _generators.RemoveRange(count, _generators.Count - count);
+        }
     }
 
     /// <summary>

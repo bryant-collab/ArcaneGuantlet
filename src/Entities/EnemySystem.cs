@@ -589,7 +589,7 @@ public static class EnemyData
 /// </summary>
 public sealed class SimEnemyState
 {
-    public uint Id { get; }
+    public uint Id { get; internal set; }
     public EnemyKind Kind { get; internal set; }
     public int Tier { get; internal set; } = 1;
     public Vector2 Position { get; internal set; }
@@ -708,6 +708,60 @@ public sealed class EnemySystem
     public void ClearAll()
     {
         _enemies.Clear();
+    }
+
+    internal void ApplyClientSnapshot(IReadOnlyList<ArcaneGuantlet.Net.EnemySnapshot> snapshots)
+    {
+        int count = snapshots.Count;
+        for (int i = 0; i < count; i++)
+        {
+            ArcaneGuantlet.Net.EnemySnapshot s = snapshots[i];
+            EnemyProfile profile = EnemyData.GetProfile(s.Kind);
+
+            SimEnemyState enemy;
+            if (i < _enemies.Count)
+            {
+                enemy = _enemies[i];
+                enemy.Id = s.Id;
+            }
+            else
+            {
+                enemy = new SimEnemyState(s.Id);
+                _enemies.Add(enemy);
+            }
+
+            enemy.Kind = s.Kind;
+            enemy.Tier = s.Tier;
+            enemy.Position = s.Position;
+            enemy.PrevPosition = s.Position;
+            enemy.FacingDirection = s.FacingDirection;
+            enemy.Health = s.Health;
+            enemy.MaxHealth = s.MaxHealth;
+            enemy.CollisionRadius = profile.CollisionRadius;
+            enemy.MoveSpeed = profile.MoveSpeed;
+            enemy.IsAlive = true;
+            enemy.IsMoving = (s.Flags & ArcaneGuantlet.Net.EnemySnapshotFlags.Moving) != 0;
+            enemy.IsInvisible = (s.Flags & ArcaneGuantlet.Net.EnemySnapshotFlags.Invisible) != 0;
+            enemy.PetrifyTimer = (s.Flags & ArcaneGuantlet.Net.EnemySnapshotFlags.Petrified) != 0 ? 1.0f : 0.0f;
+            enemy.AttackPoseTimer = (s.Flags & ArcaneGuantlet.Net.EnemySnapshotFlags.AttackPose) != 0 ? 0.15f : 0.0f;
+            enemy.AttachedHeroSlot = s.AttachedHeroSlot;
+            enemy.WalkTime = s.WalkTime;
+            enemy.OrbitAngle = s.OrbitAngle;
+
+            if ((s.Flags & ArcaneGuantlet.Net.EnemySnapshotFlags.HasVenom) != 0)
+            {
+                enemy.Venom.Apply(0);
+            }
+            else
+            {
+                enemy.Venom.Clear();
+            }
+        }
+
+        if (_enemies.Count > count)
+        {
+            _enemies.RemoveRange(count, _enemies.Count - count);
+        }
     }
 
     /// <summary>

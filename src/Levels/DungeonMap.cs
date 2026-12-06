@@ -403,6 +403,102 @@ public sealed class DungeonMap
         IsExitLocked = false;
     }
 
+    /// <summary>
+    /// Captures all dynamic dungeon geometry mutations (unlocked doors, broken cracked walls,
+    /// revealed secret walls, unlocked boss exit) for network synchronization.
+    /// </summary>
+    public void CaptureMutations(ArcaneGuantlet.Net.DungeonMutationState target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        target.UnlockedDoorGroups.Clear();
+        target.BrokenCrackedWalls.Clear();
+        target.RevealedSecretWalls.Clear();
+        target.IsExitUnlocked = IsBossFloor && !IsExitLocked;
+
+        HashSet<int>? seenDoors = null;
+        for (int gz = 0; gz < Height; gz++)
+        {
+            int rowOffset = gz * Width;
+            for (int gx = 0; gx < Width; gx++)
+            {
+                DungeonTile tile = _tiles[rowOffset + gx];
+                if (!tile.IsOpen)
+                {
+                    continue;
+                }
+
+                switch (tile.Kind)
+                {
+                    case DungeonTileKind.LockedDoor when tile.DoorGroupId > 0:
+                        seenDoors ??= new HashSet<int>();
+                        if (seenDoors.Add(tile.DoorGroupId))
+                        {
+                            target.UnlockedDoorGroups.Add(tile.DoorGroupId);
+                        }
+                        break;
+
+                    case DungeonTileKind.CrackedWall:
+                        target.BrokenCrackedWalls.Add(new Vector2I(gx, gz));
+                        break;
+
+                    case DungeonTileKind.SecretWall:
+                        target.RevealedSecretWalls.Add(new Vector2I(gx, gz));
+                        break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies dynamic dungeon mutations received from the host so client collision geometry
+    /// matches the host's map identically. Returns true if any tile or exit state changed.
+    /// </summary>
+    public bool ApplyMutations(ArcaneGuantlet.Net.DungeonMutationState mutations)
+    {
+        ArgumentNullException.ThrowIfNull(mutations);
+        bool changed = false;
+
+        if (mutations.IsExitUnlocked && IsExitLocked)
+        {
+            IsExitLocked = false;
+            changed = true;
+        }
+
+        for (int i = 0; i < mutations.UnlockedDoorGroups.Count; i++)
+        {
+            if (UnlockDoorGroup(mutations.UnlockedDoorGroups[i]) > 0)
+            {
+                changed = true;
+            }
+        }
+
+        for (int i = 0; i < mutations.BrokenCrackedWalls.Count; i++)
+        {
+            Vector2I cell = mutations.BrokenCrackedWalls[i];
+            if (InBounds(cell.X, cell.Y))
+            {
+                ref DungeonTile tile = ref _tiles[cell.Y * Width + cell.X];
+                if (tile.Kind == DungeonTileKind.CrackedWall && !tile.IsOpen)
+                {
+                    tile.HitPoints = 0;
+                    tile.IsOpen = true;
+                    changed = true;
+                }
+            }
+        }
+
+        for (int i = 0; i < mutations.RevealedSecretWalls.Count; i++)
+        {
+            Vector2I cell = mutations.RevealedSecretWalls[i];
+            if (RevealSecretWall(cell.X, cell.Y))
+            {
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
     public bool IsTileSolidForHero(int gx, int gz, bool ignoresInteriorWalls)
     {
         if (!InBounds(gx, gz))

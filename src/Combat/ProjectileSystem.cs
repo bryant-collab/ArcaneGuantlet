@@ -103,7 +103,7 @@ public readonly record struct ProjectileSpawnRequest(
 /// </summary>
 public sealed class SimProjectile
 {
-    public uint Id { get; }
+    public uint Id { get; internal set; }
     public Vector2 PrevPosition { get; internal set; }
     public Vector2 Position { get; internal set; }
     public Vector2 Velocity { get; internal set; }
@@ -179,6 +179,43 @@ public sealed class ProjectileSystem
         _projectiles.Clear();
         _tickEvents.Clear();
         _tickTileHits.Clear();
+    }
+
+    internal void ApplyClientSnapshot(IReadOnlyList<ArcaneGuantlet.Net.ProjectileSnapshot> snapshots)
+    {
+        int count = snapshots.Count;
+        for (int i = 0; i < count; i++)
+        {
+            ArcaneGuantlet.Net.ProjectileSnapshot s = snapshots[i];
+
+            SimProjectile proj;
+            if (i < _projectiles.Count)
+            {
+                proj = _projectiles[i];
+                proj.Id = s.Id;
+            }
+            else
+            {
+                proj = new SimProjectile(s.Id);
+                _projectiles.Add(proj);
+            }
+
+            proj.Kind = s.Kind;
+            proj.OwnerKind = s.OwnerKind;
+            proj.OwnerSlot = s.OwnerSlot;
+            proj.Position = s.Position;
+            proj.PrevPosition = s.Position;
+            proj.Velocity = s.Velocity;
+            proj.Height = s.Height;
+            proj.PrevHeight = s.Height;
+            proj.IsLobbed = s.IsLobbed;
+            proj.IsActive = true;
+        }
+
+        if (_projectiles.Count > count)
+        {
+            _projectiles.RemoveRange(count, _projectiles.Count - count);
+        }
     }
 
     /// <summary>

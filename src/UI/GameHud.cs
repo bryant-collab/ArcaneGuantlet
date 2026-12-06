@@ -149,6 +149,8 @@ public partial class GameHud : CanvasLayer
     private TextureRect? _reaperAlertIcon;
     private PanelContainer? _shatteredFlaskBadge;
     private TextureRect? _shatteredFlaskIcon;
+    private PanelContainer? _pauseBannerPanel;
+    private Label? _pauseBannerLabel;
 
     private bool _isBuilt;
     private float _cachedSidebarWidthPixels = 316.8f;
@@ -200,6 +202,18 @@ public partial class GameHud : CanvasLayer
         _bossArrivalTimer = 0.0f;
         _hadLivingBoss = false;
         _hadLivingReaper = false;
+        SetBetweenFloorsPaused(false);
+    }
+
+    /// <summary>
+    /// Shows or hides the between-floors pause indicator banner in online co-op.
+    /// </summary>
+    public void SetBetweenFloorsPaused(bool paused)
+    {
+        if (_pauseBannerPanel != null)
+        {
+            _pauseBannerPanel.Visible = paused;
+        }
     }
 
     /// <summary>
@@ -549,6 +563,35 @@ public partial class GameHud : CanvasLayer
             contentMarginV: 6);
         _bossBarPanel.AddThemeStyleboxOverride("panel", bossPanelStyle);
         parent.AddChild(_bossBarPanel);
+
+        // Top-center between-floors pause banner (online co-op only).
+        _pauseBannerPanel = new PanelContainer
+        {
+            Name = "PauseBetweenFloorsBanner",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            AnchorLeft = 0.5f,
+            AnchorTop = 0.0f,
+            AnchorRight = 0.5f,
+            AnchorBottom = 0.0f,
+            OffsetLeft = -180.0f,
+            OffsetTop = 74.0f,
+            OffsetRight = 180.0f,
+            OffsetBottom = 112.0f,
+        };
+        _pauseBannerPanel.AddThemeStyleboxOverride("panel", CreatePanelStyle(
+            StoneDarkBg,
+            GoldBright,
+            borderWidthLeft: 2,
+            borderWidthTop: 2,
+            borderWidthRight: 2,
+            borderWidthBottom: 2,
+            cornerRadius: 5,
+            contentMarginH: 14,
+            contentMarginV: 6));
+        _pauseBannerLabel = CreateStyledLabel("PAUSED BETWEEN FLOORS", 15, GoldBright, HorizontalAlignment.Center);
+        _pauseBannerPanel.AddChild(_pauseBannerLabel);
+        parent.AddChild(_pauseBannerPanel);
 
         VBoxContainer bossVBox = new()
         {

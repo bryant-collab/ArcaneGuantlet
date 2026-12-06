@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="Arcane Gauntlet"
-run/main_scene="res://mockup/style_mockup.tscn"
+run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.7", "C#", "Forward Plus")
 
 [display]
