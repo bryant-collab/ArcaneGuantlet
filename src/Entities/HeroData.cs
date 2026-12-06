@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Generic;
+using ArcaneGuantlet.Combat;
+using Godot;
+
+namespace ArcaneGuantlet.Entities;
+
+/// <summary>
+/// The 4 locked playable hero classes in Arcane Gauntlet.
+/// </summary>
+public enum HeroClass : byte
+{
+    Grokk = 0,
+    Vesper = 1,
+    Malachar = 2,
+    Nyx = 3,
+}
+
+/// <summary>
+/// Immutable profile containing a hero's exact 1–5 design stat ratings,
+/// derived deterministic combat/movement constants, and art asset paths.
+/// </summary>
+public sealed class HeroProfile
+{
+    public HeroClass HeroClass { get; }
+    public string DisplayName { get; }
+    public string Title { get; }
+    public Color PlayerColor { get; }
+    public Color MeleeSlashColor { get; }
+
+    // Exact 1–5 stat ratings from docs/design/characters.md
+    public int ArmorStat { get; }
+    public int ShotPowerStat { get; }
+    public int ShotSpeedStat { get; }
+    public int MeleeStat { get; }
+    public int MagicStat { get; }
+    public int MoveSpeedStat { get; }
+
+    // Derived deterministic gameplay constants
+    public int MaxHealth { get; }
+    public int StartingPotions { get; }
+    public float MoveSpeedUnits { get; }
+    public float ArmorDamageMultiplier { get; }
+    public ProjectileKind ProjectileKind { get; }
+    public int ShotDamage { get; }
+    public float ShotSpeed { get; }
+    public float ShotCooldown { get; }
+    public float ShotRadius { get; }
+    public float ShotLifetime { get; }
+    public int MeleeDamage { get; }
+    public float MeleeRange { get; }
+    public float MeleeArcHalfAngleRadians { get; }
+    public float MeleeArcCos { get; }
+    public float MeleeCooldown { get; }
+    public float MeleeSwingDuration { get; }
+    public int MagicBaseDamage { get; }
+
+    // Presentation & collision dimensions
+    public float CollisionRadius { get; }
+    public float VisualHeightUnits { get; }
+    public float ShadowRadius { get; }
+
+    // Art asset paths & sprite orientation
+    public string IdleSpritePath { get; }
+    public string AttackSpritePath { get; }
+    public bool AttackSpriteFacesLeft { get; }
+    public string? StoneFormSpritePath { get; }
+    public string? CompanionSpritePath { get; }
+    public string PortraitSpritePath { get; }
+
+    public HeroProfile(
+        HeroClass heroClass,
+        string displayName,
+        string title,
+        Color playerColor,
+        Color meleeSlashColor,
+        int armorStat,
+        int shotPowerStat,
+        int shotSpeedStat,
+        int meleeStat,
+        int magicStat,
+        int moveSpeedStat,
+        ProjectileKind projectileKind,
+        float shotRadius,
+        float shotLifetime,
+        float meleeArcHalfAngleDegrees,
+        float meleeCooldown,
+        float meleeSwingDuration,
+        float collisionRadius,
+        float visualHeightUnits,
+        float shadowRadius,
+        string idleSpritePath,
+        string attackSpritePath,
+        string? stoneFormSpritePath,
+        string? companionSpritePath,
+        string portraitSpritePath,
+        bool attackSpriteFacesLeft = false)
+    {
+        HeroClass = heroClass;
+        DisplayName = displayName;
+        Title = title;
+        PlayerColor = playerColor;
+        MeleeSlashColor = meleeSlashColor;
+
+        ArmorStat = armorStat;
+        ShotPowerStat = shotPowerStat;
+        ShotSpeedStat = shotSpeedStat;
+        MeleeStat = meleeStat;
+        MagicStat = magicStat;
+        MoveSpeedStat = moveSpeedStat;
+
+        MaxHealth = HeroData.DefaultMaxHealth;
+        StartingPotions = HeroData.DefaultStartingPotions;
+
+        // Deterministic stat-to-gameplay derivations so all 4 heroes feel unmistakably distinct.
+        MoveSpeedUnits = 3.60f + moveSpeedStat * 0.75f;
+        ArmorDamageMultiplier = 1.00f - (armorStat - 1) * 0.125f;
+        ProjectileKind = projectileKind;
+        ShotDamage = 6 + shotPowerStat * 5;
+        ShotSpeed = 10.0f + shotSpeedStat * 2.5f;
+        ShotCooldown = 0.52f - (shotSpeedStat - 1) * 0.085f;
+        ShotRadius = shotRadius;
+        ShotLifetime = shotLifetime;
+
+        MeleeDamage = 5 + meleeStat * 7;
+        MeleeRange = 1.55f + meleeStat * 0.22f;
+        MeleeArcHalfAngleRadians = Mathf.DegToRad(meleeArcHalfAngleDegrees);
+        MeleeArcCos = MathF.Cos(MeleeArcHalfAngleRadians);
+        MeleeCooldown = meleeCooldown;
+        MeleeSwingDuration = meleeSwingDuration;
+
+        MagicBaseDamage = 25 * magicStat;
+
+        CollisionRadius = collisionRadius;
+        VisualHeightUnits = visualHeightUnits;
+        ShadowRadius = shadowRadius;
+
+        IdleSpritePath = idleSpritePath;
+        AttackSpritePath = attackSpritePath;
+        AttackSpriteFacesLeft = attackSpriteFacesLeft;
+        StoneFormSpritePath = stoneFormSpritePath;
+        CompanionSpritePath = companionSpritePath;
+        PortraitSpritePath = portraitSpritePath;
+    }
+}
+
+/// <summary>
+/// Central registry of all 4 playable hero profiles and slot identity colors.
+/// Pure C# data with zero Godot Node dependencies.
+/// </summary>
+public static class HeroData
+{
+    public const int DefaultMaxHealth = 500;
+    public const int DefaultStartingPotions = 1;
+
+    public static readonly Color PlayerOneColor = new(0.92f, 0.18f, 0.16f, 0.76f);   // Red (Grokk)
+    public static readonly Color PlayerTwoColor = new(0.20f, 0.56f, 0.96f, 0.76f);   // Blue (Vesper)
+    public static readonly Color PlayerThreeColor = new(0.96f, 0.80f, 0.18f, 0.76f); // Yellow (Malachar)
+    public static readonly Color PlayerFourColor = new(0.22f, 0.86f, 0.36f, 0.76f);  // Green (Nyx)
+
+    private static readonly Color[] SlotRingColors =
+    [
+        PlayerOneColor,
+        PlayerTwoColor,
+        PlayerThreeColor,
+        PlayerFourColor,
+    ];
+
+    public static readonly HeroProfile Grokk = new(
+        heroClass: HeroClass.Grokk,
+        displayName: "Grokk",
+        title: "Troll Berserker",
+        playerColor: PlayerOneColor,
+        meleeSlashColor: new Color(1.00f, 0.36f, 0.18f, 0.88f),
+        armorStat: 3,
+        shotPowerStat: 5,
+        shotSpeedStat: 2,
+        meleeStat: 5,
+        magicStat: 1,
+        moveSpeedStat: 2,
+        projectileKind: ProjectileKind.TuskSpear,
+        shotRadius: 0.30f,
+        shotLifetime: 1.60f,
+        meleeArcHalfAngleDegrees: 72.0f,
+        meleeCooldown: 0.46f,
+        meleeSwingDuration: 0.24f,
+        collisionRadius: 0.58f,
+        visualHeightUnits: 2.35f,
+        shadowRadius: 0.78f,
+        idleSpritePath: "res://assets/sprites/heroes/grokk.png",
+        attackSpritePath: "res://assets/sprites/heroes/grokk_attack.png",
+        stoneFormSpritePath: null,
+        companionSpritePath: null,
+        portraitSpritePath: "res://assets/sprites/ui/portrait_grokk.png");
+
+    public static readonly HeroProfile Vesper = new(
+        heroClass: HeroClass.Vesper,
+        displayName: "Vesper",
+        title: "Gargoyle",
+        playerColor: PlayerTwoColor,
+        meleeSlashColor: new Color(0.46f, 0.78f, 1.00f, 0.86f),
+        armorStat: 5,
+        shotPowerStat: 3,
+        shotSpeedStat: 3,
+        meleeStat: 3,
+        magicStat: 3,
+        moveSpeedStat: 3,
+        projectileKind: ProjectileKind.StoneShard,
+        shotRadius: 0.24f,
+        shotLifetime: 1.45f,
+        meleeArcHalfAngleDegrees: 58.0f,
+        meleeCooldown: 0.36f,
+        meleeSwingDuration: 0.19f,
+        collisionRadius: 0.55f,
+        visualHeightUnits: 2.25f,
+        shadowRadius: 0.75f,
+        idleSpritePath: "res://assets/sprites/heroes/vesper.png",
+        attackSpritePath: "res://assets/sprites/heroes/vesper_attack.png",
+        stoneFormSpritePath: "res://assets/sprites/heroes/vesper_stone.png",
+        companionSpritePath: null,
+        portraitSpritePath: "res://assets/sprites/ui/portrait_vesper.png",
+        attackSpriteFacesLeft: true);
+
+    public static readonly HeroProfile Malachar = new(
+        heroClass: HeroClass.Malachar,
+        displayName: "Malachar",
+        title: "Demonologist",
+        playerColor: PlayerThreeColor,
+        meleeSlashColor: new Color(1.00f, 0.78f, 0.22f, 0.82f),
+        armorStat: 1,
+        shotPowerStat: 3,
+        shotSpeedStat: 3,
+        meleeStat: 1,
+        magicStat: 5,
+        moveSpeedStat: 3,
+        projectileKind: ProjectileKind.ImpFireBolt,
+        shotRadius: 0.25f,
+        shotLifetime: 1.50f,
+        meleeArcHalfAngleDegrees: 36.0f,
+        meleeCooldown: 0.42f,
+        meleeSwingDuration: 0.16f,
+        collisionRadius: 0.52f,
+        visualHeightUnits: 2.20f,
+        shadowRadius: 0.72f,
+        idleSpritePath: "res://assets/sprites/heroes/malachar.png",
+        attackSpritePath: "res://assets/sprites/heroes/malachar_attack.png",
+        stoneFormSpritePath: null,
+        companionSpritePath: "res://assets/sprites/heroes/malachar_imp.png",
+        portraitSpritePath: "res://assets/sprites/ui/portrait_malachar.png");
+
+    public static readonly HeroProfile Nyx = new(
+        heroClass: HeroClass.Nyx,
+        displayName: "Nyx",
+        title: "Shadow Elf Assassin",
+        playerColor: PlayerFourColor,
+        meleeSlashColor: new Color(0.32f, 0.96f, 0.42f, 0.86f),
+        armorStat: 2,
+        shotPowerStat: 2,
+        shotSpeedStat: 5,
+        meleeStat: 2,
+        magicStat: 3,
+        moveSpeedStat: 5,
+        projectileKind: ProjectileKind.PoisonedDagger,
+        shotRadius: 0.20f,
+        shotLifetime: 1.15f,
+        meleeArcHalfAngleDegrees: 52.0f,
+        meleeCooldown: 0.24f,
+        meleeSwingDuration: 0.14f,
+        collisionRadius: 0.50f,
+        visualHeightUnits: 2.15f,
+        shadowRadius: 0.68f,
+        idleSpritePath: "res://assets/sprites/heroes/nyx.png",
+        attackSpritePath: "res://assets/sprites/heroes/nyx_attack.png",
+        stoneFormSpritePath: null,
+        companionSpritePath: null,
+        portraitSpritePath: "res://assets/sprites/ui/portrait_nyx.png");
+
+    private static readonly HeroProfile[] AllProfiles =
+    [
+        Grokk,
+        Vesper,
+        Malachar,
+        Nyx,
+    ];
+
+    public static IReadOnlyList<HeroProfile> Profiles => AllProfiles;
+
+    public static HeroProfile GetProfile(HeroClass heroClass)
+    {
+        return heroClass switch
+        {
+            HeroClass.Grokk => Grokk,
+            HeroClass.Vesper => Vesper,
+            HeroClass.Malachar => Malachar,
+            HeroClass.Nyx => Nyx,
+            _ => Grokk,
+        };
+    }
+
+    public static Color GetSlotRingColor(int slotIndex)
+    {
+        if (slotIndex >= 0 && slotIndex < SlotRingColors.Length)
+        {
+            return SlotRingColors[slotIndex];
+        }
+
+        return PlayerOneColor;
+    }
+}

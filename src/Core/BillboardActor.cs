@@ -78,16 +78,20 @@ public partial class BillboardActor : Node3D
         Color? playerRingColor = null)
     {
         _heightUnits = Mathf.Max(0.1f, heightUnits);
-        float safeShadowRadius = Mathf.Max(0.1f, shadowRadius);
+        float safeShadowRadius = Mathf.Max(0.0f, shadowRadius);
+        float ringRadius = (safeShadowRadius > 0.001f ? safeShadowRadius : 0.55f) + 0.11f;
 
         if (!_initialized)
         {
-            _shadowDisc = CreateShadowDisc(safeShadowRadius);
-            AddChild(_shadowDisc);
+            if (safeShadowRadius > 0.001f)
+            {
+                _shadowDisc = CreateShadowDisc(safeShadowRadius);
+                AddChild(_shadowDisc);
+            }
 
             if (playerRingColor.HasValue)
             {
-                _playerRing = CreatePlayerRing(safeShadowRadius + 0.11f, playerRingColor.Value);
+                _playerRing = CreatePlayerRing(ringRadius, playerRingColor.Value);
                 AddChild(_playerRing);
             }
 
@@ -108,7 +112,7 @@ public partial class BillboardActor : Node3D
         else
         {
             UpdateShadowDisc(safeShadowRadius);
-            UpdatePlayerRing(safeShadowRadius + 0.11f, playerRingColor);
+            UpdatePlayerRing(ringRadius, playerRingColor);
         }
 
         SetTexture(texture);
@@ -349,7 +353,25 @@ public partial class BillboardActor : Node3D
 
     private void UpdateShadowDisc(float radius)
     {
-        if (_shadowDisc?.Mesh is CylinderMesh disc)
+        if (radius <= 0.001f)
+        {
+            if (_shadowDisc != null)
+            {
+                _shadowDisc.Visible = false;
+            }
+
+            return;
+        }
+
+        if (_shadowDisc == null)
+        {
+            _shadowDisc = CreateShadowDisc(radius);
+            AddChild(_shadowDisc);
+            return;
+        }
+
+        _shadowDisc.Visible = true;
+        if (_shadowDisc.Mesh is CylinderMesh disc)
         {
             disc.TopRadius = radius;
             disc.BottomRadius = radius;

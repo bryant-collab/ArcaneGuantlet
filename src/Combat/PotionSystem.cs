@@ -1,0 +1,598 @@
+using System;
+using System.Collections.Generic;
+using ArcaneGuantlet.Entities;
+using Godot;
+
+namespace ArcaneGuantlet.Combat;
+
+/// <summary>
+/// Locked deterministic constants for class potions, hero passives, and Venom Blades.
+/// </summary>
+public static class PotionConstants
+{
+    public const float BloodrageDurationDrunk = 6.0f;
+    public const float PetrifyDurationDrunk = 3.0f;
+    public const float SummonPitDurationDrunk = 8.0f;
+    public const float ShadowstepDurationDrunk = 3.0f;
+
+    public const float BloodrageDamageMultiplier = 1.5f;
+    public const float StoneFormStandThreshold = 1.5f;
+    public const float StoneFormDamageMultiplier = 0.5f;
+    public const float TrollHideFoodHealMultiplier = 1.25f;
+    public const int BaseFoodHeal = 100;
+    public const int TrollHideFoodHeal = 125;
+    public const float RegenShimmerDuration = 0.85f;
+
+    /// <summary>Malachar's Imp Fetch range: 1 dungeon tile = 2.0 world units.</summary>
+    public const float ImpFetchRange = 2.0f;
+
+    public const float DefaultPickupRadius = 0.45f;
+    public const float ImpTurretFireInterval = 0.45f;
+    public const float ImpTurretMaxRange = 11.0f;
+    public const float ImpTurretShotLifetime = 1.25f;
+}
+
+/// <summary>
+/// Deterministic constants for Nyx's Venom Blades passive.
+/// </summary>
+public static class VenomConstants
+{
+    public const int Damage = 1;
+    public const float DelaySeconds = 1.0f;
+}
+
+/// <summary>
+/// Deterministic per-enemy poison state for Nyx's Venom Blades passive.
+/// Enemies that survive a Poisoned Dagger hit take +1 damage after 1.0s (never applied to heroes).
+/// </summary>
+public struct SimVenomState
+{
+    public bool IsActive { get; private set; }
+    public float RemainingTimer { get; private set; }
+    public int Damage { get; private set; }
+    public int SourceSlot { get; private set; }
+
+    /// <summary>
+    /// Applies Venom Blades to an enemy. If already ticking, keeps the active countdown
+    /// so rapid dagger hits do not delay the +1 damage proc.
+    /// </summary>
+    public void Apply(int sourceSlot)
+    {
+        SourceSlot = sourceSlot;
+        Damage = VenomConstants.Damage;
+        if (!IsActive)
+        {
+            IsActive = true;
+            RemainingTimer = VenomConstants.DelaySeconds;
+        }
+    }
+
+    /// <summary>
+    /// Advances the poison timer by <paramref name="fixedDelta"/>.
+    /// Returns true and outputs <paramref name="poisonDamage"/> and <paramref name="sourceSlot"/>
+    /// on the tick the poison procs.
+    /// </summary>
+    public bool Step(float fixedDelta, out int poisonDamage, out int sourceSlot)
+    {
+        poisonDamage = 0;
+        sourceSlot = -1;
+        if (!IsActive)
+        {
+            return false;
+        }
+
+        float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
+        RemainingTimer -= dt;
+        if (RemainingTimer <= 0.0f)
+        {
+            poisonDamage = Damage;
+            sourceSlot = SourceSlot;
+            Clear();
+            return true;
+        }
+
+        return false;
+    }
+
+    public void Clear()
+    {
+        IsActive = false;
+        RemainingTimer = 0.0f;
+        Damage = 0;
+        SourceSlot = -1;
+    }
+}
+
+/// <summary>
+/// Candidate enemy target descriptor used by Imp Turret targeting.
+/// Explicitly tracks invisibility (Cultist Shade / Archmage) and Reaper immunity.
+/// </summary>
+public readonly record struct TurretTarget(
+    uint TargetId,
+    Vector2 Position,
+    bool IsAlive,
+    bool IsInvisible,
+    bool IsReaper)
+{
+    public bool IsValidForTurret => IsAlive && !IsInvisible && !IsReaper;
+}
+
+/// <summary>
+/// Callback delegate allowing enemy systems (Tasks 3.3/3.4) to supply the nearest valid enemy
+/// for Malachar's stationary Imp Turret. Implementations MUST exclude dead enemies,
+/// invisible Shades/Archmages, and The Reaper.
+/// </summary>
+public delegate bool TryFindNearestTurretTarget(
+    Vector2 turretPosition,
+    float maxRange,
+    out Vector2 targetPosition);
+
+/// <summary>
+/// Deterministic floor pickup categories needed for Shot Potions, Imp Fetch, and Troll Hide.
+/// </summary>
+public enum FloorPickupKind : byte
+{
+    SoulVial = 0,
+    GoldHoard = 1,
+    Food = 2,
+}
+
+/// <summary>
+/// Deterministic simulation state for a floor pickup.
+/// Pure C# data container with zero Godot scene-tree dependencies.
+/// </summary>
+public sealed class SimFloorPickup
+{
+    public uint Id { get; }
+    public FloorPickupKind Kind { get; internal set; }
+    public Vector2 Position { get; internal set; }
+    public float Radius { get; internal set; }
+    public int Value { get; internal set; }
+    public bool IsActive { get; internal set; }
+
+    internal SimFloorPickup(uint id)
+    {
+        Id = id;
+    }
+}
+
+/// <summary>
+/// Deterministic simulation state for Malachar's stationary Imp Turret (Summon Pit).
+/// Fires <see cref="ProjectileOwnerKind.ImpTurret"/> / <see cref="ProjectileKind.ImpTurretBolt"/>
+/// at the nearest valid enemy target and never damages heroes.
+/// </summary>
+public sealed class SimImpTurret
+{
+    public uint Id { get; }
+    public int OwnerSlot { get; internal set; }
+    public Vector2 Position { get; internal set; }
+    public Vector2 FacingDirection { get; internal set; } = Vector2.Right;
+    public float RemainingDuration { get; internal set; }
+    public float TotalDuration { get; internal set; }
+    public float FireCooldown { get; internal set; }
+    public float FireInterval { get; internal set; }
+    public float MaxRange { get; internal set; }
+    public int Damage { get; internal set; }
+    public float ShotSpeed { get; internal set; }
+    public float ShotRadius { get; internal set; }
+    public float ShotLifetime { get; internal set; }
+    public bool IsActive { get; internal set; }
+
+    internal SimImpTurret(uint id)
+    {
+        Id = id;
+    }
+}
+
+/// <summary>
+/// Deterministic payload emitted when Vesper triggers Petrify (drunk or shot),
+/// consumed by enemy systems (Tasks 3.3/3.4) to freeze non-Reaper/non-Generator enemies
+/// and slow Corrosive Slime &amp; Bone Dragon.
+/// </summary>
+public readonly record struct PetrifyWave(
+    int CasterSlot,
+    Vector2 Origin,
+    int MagicDamage,
+    float Duration,
+    bool IsShotVial);
+
+/// <summary>
+/// Deterministic result of triggering a class potion (drunk or shot).
+/// Exposed per tick so enemy/generator systems can apply screen-wide magic damage
+/// (including Reaper potion-only kills) without coupling to Godot Nodes.
+/// </summary>
+public readonly record struct PotionTriggerResult(
+    HeroClass HeroClass,
+    int CasterSlot,
+    Vector2 Origin,
+    bool IsShotVial,
+    int MagicDamage,
+    float EffectDuration,
+    uint SpawnedTurretId);
+
+/// <summary>
+/// Pure C# deterministic system managing class potion triggers (drunk &amp; shot),
+/// Malachar's stationary Imp Turrets, Petrify waves, and floor pickups.
+/// Contains no Godot Node inheritance and zero non-deterministic RNG calls.
+/// </summary>
+public sealed class PotionSystem
+{
+    private const float DirectionEpsilonSq = 0.000001f;
+
+    private readonly List<SimImpTurret> _impTurrets = new(8);
+    private readonly List<SimFloorPickup> _floorPickups = new(32);
+    private readonly List<PotionTriggerResult> _tickPotionBlasts = new(8);
+    private readonly List<PetrifyWave> _tickPetrifyWaves = new(4);
+
+    private uint _nextTurretId = 1;
+    private uint _nextPickupId = 1;
+
+    public IReadOnlyList<SimImpTurret> ImpTurrets => _impTurrets;
+    public IReadOnlyList<SimFloorPickup> FloorPickups => _floorPickups;
+    public IReadOnlyList<PotionTriggerResult> TickPotionBlasts => _tickPotionBlasts;
+    public IReadOnlyList<PetrifyWave> TickPetrifyWaves => _tickPetrifyWaves;
+
+    /// <summary>
+    /// Clears per-tick potion blast and Petrify wave records.
+    /// Call once at the start of each simulation tick.
+    /// </summary>
+    public void ClearTickEvents()
+    {
+        _tickPotionBlasts.Clear();
+        _tickPetrifyWaves.Clear();
+    }
+
+    /// <summary>
+    /// Resets all turrets, floor pickups, and per-tick potion records.
+    /// </summary>
+    public void ClearAll()
+    {
+        _impTurrets.Clear();
+        _floorPickups.Clear();
+        _tickPotionBlasts.Clear();
+        _tickPetrifyWaves.Clear();
+    }
+
+    /// <summary>
+    /// Imp Fetch strictly collects Gold Hoards only — never Soul Vials, Food, Keys, or Cursed Chests.
+    /// </summary>
+    public static bool CanImpFetch(FloorPickupKind kind)
+    {
+        return kind == FloorPickupKind.GoldHoard;
+    }
+
+    /// <summary>
+    /// Computes deterministic screen-wide magic damage for a class potion.
+    /// Drunk potions deal full MagicBaseDamage; shot potions deal half (minimum 1).
+    /// </summary>
+    public static int ComputeMagicDamage(HeroClass heroClass, bool isShotVial)
+    {
+        int baseDamage = Math.Max(1, HeroData.GetProfile(heroClass).MagicBaseDamage);
+        return isShotVial ? Math.Max(1, baseDamage / 2) : baseDamage;
+    }
+
+    /// <summary>
+    /// Computes deterministic class effect duration for a drunk or shot potion.
+    /// Shot potions last exactly half as long as drunk potions.
+    /// </summary>
+    public static float ComputeEffectDuration(HeroClass heroClass, bool isShotVial)
+    {
+        float fullDuration = heroClass switch
+        {
+            HeroClass.Grokk => PotionConstants.BloodrageDurationDrunk,
+            HeroClass.Vesper => PotionConstants.PetrifyDurationDrunk,
+            HeroClass.Malachar => PotionConstants.SummonPitDurationDrunk,
+            HeroClass.Nyx => PotionConstants.ShadowstepDurationDrunk,
+            _ => PotionConstants.BloodrageDurationDrunk,
+        };
+
+        return isShotVial ? fullDuration * 0.5f : fullDuration;
+    }
+
+    /// <summary>
+    /// Triggers a deterministic class potion effect (drunk or shot).
+    /// Spawns Malachar's stationary Imp Turret and records Vesper's Petrify wave automatically.
+    /// Friendly Fire Rule: potions never damage heroes/teammates.
+    /// </summary>
+    public PotionTriggerResult TriggerClassPotion(
+        HeroClass heroClass,
+        int casterSlot,
+        Vector2 origin,
+        bool isShotVial)
+    {
+        Vector2 safeOrigin = SanitizeVector(origin);
+        int magicDamage = ComputeMagicDamage(heroClass, isShotVial);
+        float duration = ComputeEffectDuration(heroClass, isShotVial);
+        uint turretId = 0;
+
+        if (heroClass == HeroClass.Malachar)
+        {
+            SimImpTurret turret = SpawnImpTurret(casterSlot, safeOrigin, duration);
+            turretId = turret.Id;
+        }
+        else if (heroClass == HeroClass.Vesper)
+        {
+            _tickPetrifyWaves.Add(new PetrifyWave(
+                CasterSlot: casterSlot,
+                Origin: safeOrigin,
+                MagicDamage: magicDamage,
+                Duration: duration,
+                IsShotVial: isShotVial));
+        }
+
+        var result = new PotionTriggerResult(
+            HeroClass: heroClass,
+            CasterSlot: casterSlot,
+            Origin: safeOrigin,
+            IsShotVial: isShotVial,
+            MagicDamage: magicDamage,
+            EffectDuration: duration,
+            SpawnedTurretId: turretId);
+
+        _tickPotionBlasts.Add(result);
+        return result;
+    }
+
+    /// <summary>
+    /// Spawns a deterministic floor pickup (Soul Vial, Gold Hoard, or Food).
+    /// </summary>
+    public SimFloorPickup SpawnFloorPickup(
+        FloorPickupKind kind,
+        Vector2 position,
+        int value = 100,
+        float radius = PotionConstants.DefaultPickupRadius)
+    {
+        Vector2 safePos = SanitizeVector(position);
+        float safeRadius = float.IsFinite(radius) ? MathF.Max(0.15f, radius) : PotionConstants.DefaultPickupRadius;
+        int safeValue = Math.Max(1, value);
+
+        var pickup = new SimFloorPickup(_nextPickupId++)
+        {
+            Kind = kind,
+            Position = safePos,
+            Radius = safeRadius,
+            Value = safeValue,
+            IsActive = true,
+        };
+
+        _floorPickups.Add(pickup);
+        return pickup;
+    }
+
+    /// <summary>
+    /// Marks a floor pickup inactive so it is pruned at the end of the tick.
+    /// </summary>
+    public void DeactivateFloorPickup(SimFloorPickup pickup)
+    {
+        pickup.IsActive = false;
+    }
+
+    /// <summary>
+    /// Deterministically finds the nearest valid turret target from a candidate span,
+    /// explicitly excluding dead enemies, invisible Shades/Archmages, and The Reaper.
+    /// </summary>
+    public static bool FindNearestValidTarget(
+        Vector2 turretPosition,
+        float maxRange,
+        ReadOnlySpan<TurretTarget> candidates,
+        out TurretTarget nearestTarget)
+    {
+        nearestTarget = default;
+        if (candidates.IsEmpty || !float.IsFinite(maxRange) || maxRange <= 0.0f)
+        {
+            return false;
+        }
+
+        float bestDistSq = maxRange * maxRange;
+        bool found = false;
+
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            TurretTarget candidate = candidates[i];
+            if (!candidate.IsValidForTurret)
+            {
+                continue;
+            }
+
+            float distSq = turretPosition.DistanceSquaredTo(candidate.Position);
+            if (!float.IsFinite(distSq) || distSq > bestDistSq)
+            {
+                continue;
+            }
+
+            if (!found || distSq < bestDistSq || (distSq == bestDistSq && candidate.TargetId < nearestTarget.TargetId))
+            {
+                bestDistSq = distSq;
+                nearestTarget = candidate;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// Advances all active Imp Turrets by one fixed tick and fires Imp-Fire Bolts
+    /// at the nearest valid enemy supplied by <paramref name="targetProvider"/>.
+    /// </summary>
+    public void StepImpTurrets(
+        float fixedDelta,
+        ProjectileSystem projectiles,
+        TryFindNearestTurretTarget? targetProvider)
+    {
+        float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
+
+        for (int i = 0; i < _impTurrets.Count; i++)
+        {
+            SimImpTurret turret = _impTurrets[i];
+            if (!turret.IsActive)
+            {
+                continue;
+            }
+
+            turret.RemainingDuration -= dt;
+            if (turret.RemainingDuration <= 0.0f)
+            {
+                turret.RemainingDuration = 0.0f;
+                turret.IsActive = false;
+                continue;
+            }
+
+            turret.FireCooldown = MathF.Max(0.0f, turret.FireCooldown - dt);
+            if (turret.FireCooldown > 0.0f || targetProvider == null)
+            {
+                continue;
+            }
+
+            if (targetProvider(turret.Position, turret.MaxRange, out Vector2 targetPos))
+            {
+                FireTurretBolt(turret, targetPos, projectiles);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Overload of <see cref="StepImpTurrets(float, ProjectileSystem, TryFindNearestTurretTarget?)"/>
+    /// accepting a direct span of <see cref="TurretTarget"/> candidates.
+    /// </summary>
+    public void StepImpTurrets(
+        float fixedDelta,
+        ProjectileSystem projectiles,
+        ReadOnlySpan<TurretTarget> candidateTargets)
+    {
+        float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
+
+        for (int i = 0; i < _impTurrets.Count; i++)
+        {
+            SimImpTurret turret = _impTurrets[i];
+            if (!turret.IsActive)
+            {
+                continue;
+            }
+
+            turret.RemainingDuration -= dt;
+            if (turret.RemainingDuration <= 0.0f)
+            {
+                turret.RemainingDuration = 0.0f;
+                turret.IsActive = false;
+                continue;
+            }
+
+            turret.FireCooldown = MathF.Max(0.0f, turret.FireCooldown - dt);
+            if (turret.FireCooldown > 0.0f || candidateTargets.IsEmpty)
+            {
+                continue;
+            }
+
+            if (FindNearestValidTarget(turret.Position, turret.MaxRange, candidateTargets, out TurretTarget target))
+            {
+                FireTurretBolt(turret, target.Position, projectiles);
+            }
+        }
+    }
+
+    private static void FireTurretBolt(SimImpTurret turret, Vector2 targetPos, ProjectileSystem projectiles)
+    {
+        Vector2 toTarget = SanitizeVector(targetPos) - turret.Position;
+        if (toTarget.LengthSquared() <= DirectionEpsilonSq)
+        {
+            toTarget = turret.FacingDirection;
+        }
+
+        Vector2 fireDir = NormalizeSafe(toTarget);
+        turret.FacingDirection = fireDir;
+        turret.FireCooldown = turret.FireInterval;
+
+        Vector2 spawnOrigin = turret.Position + fireDir * 0.45f;
+        projectiles.Spawn(new ProjectileSpawnRequest(
+            Kind: ProjectileKind.ImpTurretBolt,
+            OwnerKind: ProjectileOwnerKind.ImpTurret,
+            OwnerSlot: turret.OwnerSlot,
+            Origin: spawnOrigin,
+            Direction: fireDir,
+            Speed: turret.ShotSpeed,
+            Radius: turret.ShotRadius,
+            Damage: turret.Damage,
+            Lifetime: turret.ShotLifetime,
+            AppliesVenom: false));
+    }
+
+    /// <summary>
+    /// Compacts inactive turrets and floor pickups deterministically.
+    /// </summary>
+    public void PruneInactive()
+    {
+        int turretWrite = 0;
+        for (int i = 0; i < _impTurrets.Count; i++)
+        {
+            if (_impTurrets[i].IsActive)
+            {
+                _impTurrets[turretWrite++] = _impTurrets[i];
+            }
+        }
+
+        if (turretWrite < _impTurrets.Count)
+        {
+            _impTurrets.RemoveRange(turretWrite, _impTurrets.Count - turretWrite);
+        }
+
+        int pickupWrite = 0;
+        for (int i = 0; i < _floorPickups.Count; i++)
+        {
+            if (_floorPickups[i].IsActive)
+            {
+                _floorPickups[pickupWrite++] = _floorPickups[i];
+            }
+        }
+
+        if (pickupWrite < _floorPickups.Count)
+        {
+            _floorPickups.RemoveRange(pickupWrite, _floorPickups.Count - pickupWrite);
+        }
+    }
+
+    private SimImpTurret SpawnImpTurret(int ownerSlot, Vector2 position, float duration)
+    {
+        HeroProfile malachar = HeroData.Malachar;
+        float safeDuration = float.IsFinite(duration) ? MathF.Max(0.1f, duration) : PotionConstants.SummonPitDurationDrunk;
+
+        var turret = new SimImpTurret(_nextTurretId++)
+        {
+            OwnerSlot = ownerSlot,
+            Position = position,
+            FacingDirection = Vector2.Right,
+            RemainingDuration = safeDuration,
+            TotalDuration = safeDuration,
+            FireCooldown = 0.15f,
+            FireInterval = PotionConstants.ImpTurretFireInterval,
+            MaxRange = PotionConstants.ImpTurretMaxRange,
+            Damage = malachar.ShotDamage,
+            ShotSpeed = malachar.ShotSpeed,
+            ShotRadius = malachar.ShotRadius,
+            ShotLifetime = PotionConstants.ImpTurretShotLifetime,
+            IsActive = true,
+        };
+
+        _impTurrets.Add(turret);
+        return turret;
+    }
+
+    private static Vector2 SanitizeVector(Vector2 value)
+    {
+        float x = float.IsFinite(value.X) ? value.X : 0.0f;
+        float y = float.IsFinite(value.Y) ? value.Y : 0.0f;
+        return new Vector2(x, y);
+    }
+
+    private static Vector2 NormalizeSafe(Vector2 value)
+    {
+        Vector2 safe = SanitizeVector(value);
+        float lenSq = safe.LengthSquared();
+        if (lenSq <= DirectionEpsilonSq)
+        {
+            return Vector2.Right;
+        }
+
+        return safe / MathF.Sqrt(lenSq);
+    }
+}

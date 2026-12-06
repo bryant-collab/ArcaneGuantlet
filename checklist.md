@@ -80,12 +80,12 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 3 — Heroes, Combat & Enemies
 
-- [ ] **3.1 Playable Heroes — Stats, Ranged & Melee Combat**
+- [x] **3.1 Playable Heroes — Stats, Ranged & Melee Combat**
   - *Read:* `docs/design/characters.md`, `docs/design/controls-audio-ui.md`
   - *Scope:* Implement `src/Entities/HeroData.cs` (exact 1–5 stat profiles for Grokk, Vesper, Malachar, Nyx) and `src/Entities/HeroController.cs` + `src/Combat/ProjectileSystem.cs`. Wire up each hero's distinct projectile (Tusk-Spear, Stone Shards, Imp-Fire Bolts, Poisoned Daggers), dedicated melee attack with swing/slash pose + arc VFX, and collision.
   - *Done when:* You can spawn and play all 4 heroes in the arena, shoot, melee, and feel their distinct speed/armor/power profiles.
 
-- [ ] **3.2 Hero Passives & Class Potions (Drunk & Shot)**
+- [x] **3.2 Hero Passives & Class Potions (Drunk & Shot)**
   - *Read:* `docs/design/characters.md`
   - *Scope:* Implement all 4 class potions (screen-wide magic damage scaled by Magic stat + class side effect) and all 4 passives:
     - Grokk: **Bloodrage** (+50% dmg 6s) + **Troll Hide** (+25% food heal).
@@ -95,12 +95,12 @@ You are picking up one discrete implementation task in a fresh context window fo
     - **Shot Potions:** shooting a floor vial triggers shooter's effect at half damage & half duration.
   - *Done when:* All 4 potions, passives, and shot-potion rules work deterministically and `dotnet build` passes.
 
-- [ ] **3.3 Core 6 Enemies & 3-Tier Generators**
+- [x] **3.3 Core 6 Enemies & 3-Tier Generators**
   - *Read:* `docs/design/enemies.md`
   - *Scope:* Implement `src/Entities/EnemySystem.cs` and `src/Entities/GeneratorSystem.cs` for all 6 core enemies (**Wraith** melee-immune contact explode, **Ghoul** melee swarmer, **Hellhound** fireball + bite, **Goblin Bomber** arcing bombs over walls + flee, **Cultist Shade** periodic invisibility + shot immunity, **The Reaper** contact drain + potion-only kill) and their 6 generators (3 tiers; hits knock down 1 tier; spawns match current tier).
   - *Done when:* All 6 enemies & generators behave per spec with Tier 1–3 shader styling and no-gore death effects.
 
-- [ ] **3.4 Extra 6 Enemies & Bone Dragon Boss**
+- [x] **3.4 Extra 6 Enemies & Bone Dragon Boss**
   - *Read:* `docs/design/enemies.md`
   - *Scope:* Implement the 6 generator-less extras: **Kobold Pickpocket** (steals potion/treasure & flees to exit, drops bonus on death), **Blood Leech** (latches & drains until shot off; blocked by Stone Form), **Cursed Hex** (floating mark passed by touch, jumps on Shadowstep), **Cult Archmage** (teleport + hex bolts), **Corrosive Slime** (unkillable wandering hazard, slowed by Petrify), and **Bone Dragon** (multi-tile boss, breath attack, high HP, slowed by Petrify).
   - *Done when:* All 6 extras and the Bone Dragon boss function with all hero-ability interactions from `enemies.md`.
@@ -215,3 +215,23 @@ You are picking up one discrete implementation task in a fresh context window fo
   - `assets/sprites/items/` (22 RGBA PNGs, ~256px max dim): 10 core pickups (`roast_haunch.png`, `mead_flask.png`, `tainted_mead.png`, `bone_key.png`, `gold_hoard.png`, `cursed_chest.png`, `soul_vial.png`, `black_vial.png`, `soul_ankh.png`, `soul_stone.png`), 6 permanent upgrades (`upgrade_{ironbark,arcane,ogres,quicksilver,berserkers}_draught.png`, `upgrade_mules_satchel.png`), 6 timed amulets (`amulet_{shadow_cloak,aegis_ward,stench_charm,mirror_rune,blink_stone,inferno_sigil}.png`).
   - `assets/sprites/ui/` (7 RGBA PNGs): 3 HUD alerts (`alert_low_food.png`, `alert_shattered_flask.png`, `alert_reaper_skull.png`) and 4 hero portraits (`portrait_{grokk,vesper,malachar,nyx}.png`, 256×256 with Red/Blue/Yellow/Green beveled frames).
 - **Verification:** All 29 icons verified RGBA with transparent corners, zero chroma fringe, and distinct silhouettes over dark checkerboard; `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors.
+
+### Task 3.1 — Playable Heroes — Stats, Ranged & Melee Combat
+- **Files added/changed:** `src/Entities/HeroData.cs`, `src/Combat/ProjectileSystem.cs`, `src/Entities/HeroController.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`, `src/Core/BillboardActor.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing ImpTurret friendly-fire guard, wall-hugging projectile spawn clamp margin, Vesper attack-sprite facing inversion (`AttackSpriteFacesLeft`), angular target-radius melee arc test, Malachar shoulder-imp shadow disc suppression, and projectile mesh/material caching.
+- **Notes for next tasks:** All 4 heroes are playable in the arena (`1`–`4` switches P1 class, `F5` toggles spawning all 4 slots). `GameSimulation.IsInsideMeleeArc`, `ProjectileSystem`, and `SimEvent` are pure C# deterministic and ready for Tasks 3.2–3.4.
+
+### Task 3.2 — Hero Passives & Class Potions (Drunk & Shot)
+- **Files added/changed:** `src/Combat/PotionSystem.cs`, `src/Core/GameSimulation.cs`, `src/Entities/HeroController.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing StonePebble cleanup on deactivation, `SimVenomState.Step` kill-credit `sourceSlot` capture, `NaN` guard in `FindNearestValidTarget`, `ProjectileKind.ImpTurretBolt` usage, and `!ignoreArmor` gating on Stone Form.
+- **Notes for next tasks:** `Simulation.Potions.TickPotionBlasts` and `TickPetrifyWaves` deliver screen-wide magic damage and Petrify durations; `Simulation.TurretTargetProvider` and `Simulation.FindNearestVisibleHero` are ready for Task 3.3/3.4 enemy AI and Imp Turret targeting. Debug keys `F6` (spawn test pickups) and `F7` (+1 potion) are active in the arena.
+
+### Task 3.3 — Core 6 Enemies & 3-Tier Generators
+- **Files added/changed:** `src/Entities/EnemySystem.cs`, `src/Entities/GeneratorSystem.cs`, `src/Entities/EnemyVisualController.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing drunk-potion same-tick resolution order, grounded enemy-vs-generator solid pushout, Goblin Bomber spawn-offset flight distance, and burst-particle cap (`MaxActiveParticles = 160`).
+- **Notes for next tasks:** All 6 core enemies (Wraith, Ghoul, Hellhound, Goblin Bomber, Cultist Shade, Reaper) and all 6 3-tier `.glb` generators work deterministically with Tier 1–3 shader styling and strictly no-gore death/explosion effects. Debug key `F8` spawns all 6 core generators in the arena.
+
+### Task 3.4 — Extra 6 Enemies & Bone Dragon Boss
+- **Files added/changed:** `src/Entities/EnemySystem.cs`, `src/Entities/EnemyVisualController.cs`, `src/Combat/ProjectileSystem.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after fixing latched Blood Leech detachment on Nyx's Shadowstep, removing Cursed Hex's elevated shadow disc (`shadowRadius: 0.0f`), preserving safe teleport fallback for Cult Archmage, fixing Kobold Pickpocket vanish puff color, and removing duplicate `ProjectileKind.HexBolt`.
+- **Notes for next tasks:** All 6 extra enemies (Kobold Pickpocket, Blood Leech, Cursed Hex, Cult Archmage, Corrosive Slime) and the multi-tile Bone Dragon boss are wired with every hero-ability interaction from `docs/design/enemies.md`. Debug keys `F9` (spawn 5 extra enemies) and `F10` (spawn Bone Dragon) are active in the arena.
