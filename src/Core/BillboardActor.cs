@@ -3,6 +3,18 @@ using Godot;
 namespace ArcaneGuantlet.Core;
 
 /// <summary>
+/// Four cardinal screen-space facing directions for 2.5D billboard characters.
+/// In world XZ / sim XY: East = +X, West = -X, South = +Y/+Z (toward camera), North = -Y/-Z (away).
+/// </summary>
+public enum CardinalDirection : byte
+{
+    South = 0,
+    North = 1,
+    East = 2,
+    West = 3,
+}
+
+/// <summary>
 /// Purely visual 2.5D character/enemy actor: Y-billboard cutout quad with dark-fantasy shader,
 /// grounded shadow disc, optional player identity ring, procedural walk/squash animation,
 /// and shader-driven status effects (hit-flash, tier rim/tint, Bloodrage, Petrify, Venom,
@@ -157,6 +169,35 @@ public partial class BillboardActor : Node3D
         {
             SetFlipH(dx < 0f);
         }
+    }
+
+    /// <summary>
+    /// Resolves a 2D aim/movement direction into one of the 4 cardinal directions
+    /// (North = -Y, South = +Y, East = +X, West = -X) with diagonal hysteresis so
+    /// aiming near 45 degrees does not flicker between adjacent facings.
+    /// </summary>
+    public static CardinalDirection ResolveCardinalDirection(Vector2 direction, CardinalDirection current)
+    {
+        if (direction.LengthSquared() < 0.0001f)
+        {
+            return current;
+        }
+
+        const float axisHysteresis = 1.12f;
+        float ax = Mathf.Abs(direction.X);
+        float ay = Mathf.Abs(direction.Y);
+
+        bool currentlyHorizontal = current == CardinalDirection.East || current == CardinalDirection.West;
+        bool preferHorizontal = currentlyHorizontal
+            ? ay <= ax * axisHysteresis
+            : ax > ay * axisHysteresis;
+
+        if (preferHorizontal)
+        {
+            return direction.X < 0.0f ? CardinalDirection.West : CardinalDirection.East;
+        }
+
+        return direction.Y < 0.0f ? CardinalDirection.North : CardinalDirection.South;
     }
 
     /// <summary>

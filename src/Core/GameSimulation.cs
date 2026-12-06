@@ -129,6 +129,9 @@ public sealed class SimHeroState
     /// <summary>Normalized XZ aim direction.</summary>
     public Vector2 AimDirection { get; internal set; } = Vector2.Right;
 
+    /// <summary>Current tick's XZ movement input direction (zero when stationary).</summary>
+    public Vector2 MoveDirection { get; internal set; } = Vector2.Zero;
+
     public float MoveSpeed { get; internal set; } = GameSimulation.DefaultMoveSpeed;
     public float CollisionRadius { get; internal set; } = GameSimulation.DefaultCollisionRadius;
 
@@ -2299,6 +2302,7 @@ public sealed class GameSimulation
 
             float moveLenSq = input.Move.LengthSquared();
             hero.IsMoving = moveLenSq > MotionEpsilonSq;
+            hero.MoveDirection = hero.IsMoving ? input.Move : Vector2.Zero;
             if (hero.IsMoving)
             {
                 Vector2 nextPosition = hero.Position + input.Move * (hero.MoveSpeed * FixedDelta);

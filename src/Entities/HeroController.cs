@@ -22,19 +22,27 @@ public partial class HeroController : Node3D
     public HeroClass HeroClass { get; private set; } = HeroClass.Grokk;
     public BillboardActor? BodyActor { get; private set; }
     public BillboardActor? ImpActor { get; private set; }
+    public CardinalDirection Facing => _facing;
 
     private MeshInstance3D? _meleeArcMesh;
     private StandardMaterial3D? _meleeArcMaterial;
 
     private Texture2D? _idleTexture;
+    private Texture2D? _idleBackTexture;
+    private Texture2D? _idleSideTexture;
     private Texture2D? _attackTexture;
+    private Texture2D? _attackBackTexture;
+    private Texture2D? _attackSideTexture;
     private Texture2D? _stoneFormTexture;
+    private Texture2D? _stoneFormBackTexture;
+    private Texture2D? _stoneFormSideTexture;
     private Texture2D? _impTexture;
     private Texture2D? _activeTexture;
 
     private HeroProfile _profile = HeroData.Grokk;
     private bool _initialized;
-    private bool _facingLeft;
+    private CardinalDirection _facing = CardinalDirection.East;
+    private Vector2 _lastAimDirection = Vector2.Right;
     private float _impBobTime;
     private float _statusPulseTime;
 
@@ -104,18 +112,22 @@ public partial class HeroController : Node3D
         Name = $"HeroSlot{SlotIndex}_{_profile.DisplayName}";
 
         _idleTexture = LoadTextureOrWarn(_profile.IdleSpritePath, "idle");
+        _idleBackTexture = LoadOptionalTexture(_profile.IdleBackSpritePath, "idle-back");
+        _idleSideTexture = LoadOptionalTexture(_profile.IdleSideSpritePath, "idle-side");
         _attackTexture = LoadTextureOrWarn(_profile.AttackSpritePath, "attack");
-        _stoneFormTexture = !string.IsNullOrEmpty(_profile.StoneFormSpritePath)
-            ? LoadTextureOrWarn(_profile.StoneFormSpritePath, "stone-form")
-            : null;
-        _impTexture = !string.IsNullOrEmpty(_profile.CompanionSpritePath)
-            ? LoadTextureOrWarn(_profile.CompanionSpritePath, "companion")
-            : null;
+        _attackBackTexture = LoadOptionalTexture(_profile.AttackBackSpritePath, "attack-back");
+        _attackSideTexture = LoadOptionalTexture(_profile.AttackSideSpritePath, "attack-side");
+        _stoneFormTexture = LoadOptionalTexture(_profile.StoneFormSpritePath, "stone-form");
+        _stoneFormBackTexture = LoadOptionalTexture(_profile.StoneFormBackSpritePath, "stone-form-back");
+        _stoneFormSideTexture = LoadOptionalTexture(_profile.StoneFormSideSpritePath, "stone-form-side");
+        _impTexture = LoadOptionalTexture(_profile.CompanionSpritePath, "companion");
 
-        _activeTexture = _idleTexture;
+        _facing = CardinalDirection.East;
+        _lastAimDirection = Vector2.Right;
+        _activeTexture = _idleSideTexture ?? _idleTexture;
 
         BodyActor?.Initialize(
-            texture: _idleTexture,
+            texture: _activeTexture,
             heightUnits: _profile.VisualHeightUnits,
             shadowRadius: _profile.ShadowRadius,
             playerRingColor: _profile.PlayerColor);
@@ -164,10 +176,7 @@ public partial class HeroController : Node3D
         Vector2 interpPos = state.PrevPosition.Lerp(state.Position, alpha);
         Position = new Vector3(interpPos.X, 0.0f, interpPos.Y);
 
-        if (Mathf.Abs(state.AimDirection.X) > 0.01f)
-        {
-            _facingLeft = state.AimDirection.X < 0.0f;
-        }
+        UpdateCardinalFacing(state);
 
         BodyActor.UpdateWalkAnimation(state.WalkTime, state.IsMoving, delta);
 
@@ -335,6 +344,43 @@ public partial class HeroController : Node3D
         }
     }
 
+    private void UpdateCardinalFacing(SimHeroState state)
+    {
+        bool isAttacking = state.AttackPoseTimer > 0.0f || state.MeleeSwingTimer > 0.0f;
+        if (isAttacking)
+        {
+            _facing = BillboardActor.ResolveCardinalDirection(state.AimDirection, _facing);
+            _lastAimDirection = state.AimDirection;
+            return;
+        }
+
+        if (state.IsMoving)
+        {
+            Vector2 moveDir = state.MoveDirection.LengthSquared() > 0.0001f
+                ? state.MoveDirection
+                : (state.Position - state.PrevPosition);
+            if (moveDir.LengthSquared() > 0.000001f)
+            {
+                _facing = BillboardActor.ResolveCardinalDirection(moveDir, _facing);
+            }
+
+            // Track latest aim so releasing WASD doesn't snap back to a stationary mouse cursor.
+            _lastAimDirection = state.AimDirection;
+            return;
+        }
+
+        // Standing still and not attacking: only turn to aim when the player actively moves the mouse/stick.
+        if (state.AimDirection.LengthSquared() > 0.0001f && _lastAimDirection.LengthSquared() > 0.0001f)
+        {
+            float dot = state.AimDirection.Normalized().Dot(_lastAimDirection.Normalized());
+            if (dot < 0.996f)
+            {
+                _facing = BillboardActor.ResolveCardinalDirection(state.AimDirection, _facing);
+                _lastAimDirection = state.AimDirection;
+            }
+        }
+    }
+
     private void UpdatePoseAndSquash(SimHeroState state)
     {
         if (BodyActor == null)
@@ -342,13 +388,13 @@ public partial class HeroController : Node3D
             return;
         }
 
-        Texture2D? desiredTexture = _idleTexture;
+        Texture2D? desiredTexture;
+        bool effectiveFlip = false;
         Vector3 squash = Vector3.One;
-        bool usingAttackSprite = false;
 
         if (state.IsStoneForm && _stoneFormTexture != null)
         {
-            desiredTexture = _stoneFormTexture;
+            desiredTexture = ResolveStoneFormPose(out effectiveFlip);
             if (state.AttackPoseTimer > 0.0f)
             {
                 float recoil = Mathf.Clamp(state.AttackPoseTimer / 0.18f, 0.0f, 1.0f);
@@ -361,13 +407,16 @@ public partial class HeroController : Node3D
         }
         else if (state.AttackPoseTimer > 0.0f && _attackTexture != null)
         {
-            desiredTexture = _attackTexture;
-            usingAttackSprite = true;
+            desiredTexture = ResolveAttackPose(out effectiveFlip);
             float lunge = Mathf.Clamp(state.AttackPoseTimer / 0.18f, 0.0f, 1.0f);
             squash = new Vector3(
                 1.0f + lunge * 0.12f,
                 1.0f - lunge * 0.07f,
                 1.0f);
+        }
+        else
+        {
+            desiredTexture = ResolveIdlePose(out effectiveFlip);
         }
 
         if (state.IsBloodrageActive)
@@ -382,11 +431,90 @@ public partial class HeroController : Node3D
             BodyActor.SetTexture(desiredTexture);
         }
 
-        bool effectiveFlip = (usingAttackSprite && _profile.AttackSpriteFacesLeft)
-            ? !_facingLeft
-            : _facingLeft;
         BodyActor.SetFlipH(effectiveFlip);
         BodyActor.SetSquashStretch(squash);
+    }
+
+    private Texture2D? ResolveIdlePose(out bool flipH)
+    {
+        switch (_facing)
+        {
+            case CardinalDirection.North:
+                flipH = false;
+                return _idleBackTexture ?? _idleTexture;
+
+            case CardinalDirection.East:
+                flipH = false;
+                return _idleSideTexture ?? _idleTexture;
+
+            case CardinalDirection.West:
+                flipH = true;
+                return _idleSideTexture ?? _idleTexture;
+
+            case CardinalDirection.South:
+            default:
+                flipH = false;
+                return _idleTexture;
+        }
+    }
+
+    private Texture2D? ResolveAttackPose(out bool flipH)
+    {
+        switch (_facing)
+        {
+            case CardinalDirection.North:
+                flipH = false;
+                // Keep hero facing North even if a class lacks a dedicated back-attack sprite.
+                return _attackBackTexture ?? _idleBackTexture ?? _attackTexture;
+
+            case CardinalDirection.East:
+                if (_attackSideTexture != null)
+                {
+                    flipH = false;
+                    return _attackSideTexture;
+                }
+
+                flipH = _profile.AttackSpriteFacesLeft;
+                return _attackTexture;
+
+            case CardinalDirection.West:
+                if (_attackSideTexture != null)
+                {
+                    flipH = true;
+                    return _attackSideTexture;
+                }
+
+                flipH = !_profile.AttackSpriteFacesLeft;
+                return _attackTexture;
+
+            case CardinalDirection.South:
+            default:
+                flipH = false;
+                return _attackTexture;
+        }
+    }
+
+    private Texture2D? ResolveStoneFormPose(out bool flipH)
+    {
+        switch (_facing)
+        {
+            case CardinalDirection.North:
+                flipH = false;
+                return _stoneFormBackTexture ?? _stoneFormTexture;
+
+            case CardinalDirection.East:
+                flipH = false;
+                return _stoneFormSideTexture ?? _stoneFormTexture;
+
+            case CardinalDirection.West:
+                flipH = true;
+                return _stoneFormSideTexture ?? _stoneFormTexture;
+
+            case CardinalDirection.South:
+            default:
+                flipH = false;
+                return _stoneFormTexture;
+        }
     }
 
     private void ConfigureImpFamiliar()
@@ -426,7 +554,13 @@ public partial class HeroController : Node3D
         }
 
         _impBobTime = (_impBobTime + MathF.Max(0.0f, delta) * 4.5f) % Mathf.Tau;
-        float sideX = _facingLeft ? 0.58f : -0.58f;
+        (float sideX, float offsetZ) = _facing switch
+        {
+            CardinalDirection.West => (0.58f, -0.08f),
+            CardinalDirection.North => (-0.56f, 0.12f),
+            CardinalDirection.South => (-0.56f, -0.14f),
+            _ => (-0.58f, -0.08f),
+        };
         float bobY = Mathf.Sin(_impBobTime) * 0.12f;
 
         Vector2 lungeOffset = Vector2.Zero;
@@ -439,7 +573,7 @@ public partial class HeroController : Node3D
         ImpActor.Position = new Vector3(
             sideX + lungeOffset.X,
             ImpHoverBaseY + bobY,
-            -0.08f + lungeOffset.Y);
+            offsetZ + lungeOffset.Y);
         ImpActor.SetFacingFromX(state.AimDirection.X);
     }
 
@@ -530,6 +664,11 @@ public partial class HeroController : Node3D
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         return mesh;
+    }
+
+    private static Texture2D? LoadOptionalTexture(string? path, string label)
+    {
+        return !string.IsNullOrEmpty(path) ? LoadTextureOrWarn(path, label) : null;
     }
 
     private static Texture2D? LoadTextureOrWarn(string path, string label)

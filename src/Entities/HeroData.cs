@@ -70,10 +70,18 @@ public sealed class HeroProfile
     public float ShadowRadius { get; }
 
     // Art asset paths & sprite orientation
+    // South (front) is the primary IdleSpritePath / AttackSpritePath.
+    // North (back) uses *BackSpritePath; East (right) uses *SideSpritePath; West mirrors East via flip_h.
     public string IdleSpritePath { get; }
+    public string? IdleBackSpritePath { get; }
+    public string? IdleSideSpritePath { get; }
     public string AttackSpritePath { get; }
+    public string? AttackBackSpritePath { get; }
+    public string? AttackSideSpritePath { get; }
     public bool AttackSpriteFacesLeft { get; }
     public string? StoneFormSpritePath { get; }
+    public string? StoneFormBackSpritePath { get; }
+    public string? StoneFormSideSpritePath { get; }
     public string? CompanionSpritePath { get; }
     public string PortraitSpritePath { get; }
 
@@ -110,7 +118,13 @@ public sealed class HeroProfile
         float meleeStaminaCost,
         float staminaRegenPerSecond,
         bool attackSpriteFacesLeft = false,
-        float shotDamageMultiplier = 1.0f)
+        float shotDamageMultiplier = 1.0f,
+        string? idleBackSpritePath = null,
+        string? idleSideSpritePath = null,
+        string? attackBackSpritePath = null,
+        string? attackSideSpritePath = null,
+        string? stoneFormBackSpritePath = null,
+        string? stoneFormSideSpritePath = null)
     {
         HeroClass = heroClass;
         DisplayName = displayName;
@@ -172,9 +186,15 @@ public sealed class HeroProfile
         ShadowRadius = shadowRadius;
 
         IdleSpritePath = idleSpritePath;
+        IdleBackSpritePath = idleBackSpritePath;
+        IdleSideSpritePath = idleSideSpritePath;
         AttackSpritePath = attackSpritePath;
+        AttackBackSpritePath = attackBackSpritePath;
+        AttackSideSpritePath = attackSideSpritePath;
         AttackSpriteFacesLeft = attackSpriteFacesLeft;
         StoneFormSpritePath = stoneFormSpritePath;
+        StoneFormBackSpritePath = stoneFormBackSpritePath;
+        StoneFormSideSpritePath = stoneFormSideSpritePath;
         CompanionSpritePath = companionSpritePath;
         PortraitSpritePath = portraitSpritePath;
     }
@@ -241,7 +261,11 @@ public static class HeroData
         magicRegenPerSecond: 16.0f,
         maxStamina: 120.0f,
         meleeStaminaCost: 12.0f,
-        staminaRegenPerSecond: 28.0f);
+        staminaRegenPerSecond: 28.0f,
+        idleBackSpritePath: "res://assets/sprites/heroes/grokk_back.png",
+        idleSideSpritePath: "res://assets/sprites/heroes/grokk_side.png",
+        attackBackSpritePath: "res://assets/sprites/heroes/grokk_attack_back.png",
+        attackSideSpritePath: "res://assets/sprites/heroes/grokk_attack_side.png");
 
     public static readonly HeroProfile Vesper = new(
         heroClass: HeroClass.Vesper,
@@ -275,7 +299,10 @@ public static class HeroData
         maxStamina: 100.0f,
         meleeStaminaCost: 13.0f,
         staminaRegenPerSecond: 22.0f,
-        attackSpriteFacesLeft: true);
+        attackSpriteFacesLeft: true,
+        idleBackSpritePath: "res://assets/sprites/heroes/vesper_back.png",
+        idleSideSpritePath: "res://assets/sprites/heroes/vesper_side.png",
+        attackBackSpritePath: "res://assets/sprites/heroes/vesper_attack_back.png");
 
     public static readonly HeroProfile Malachar = new(
         heroClass: HeroClass.Malachar,
@@ -309,7 +336,10 @@ public static class HeroData
         maxStamina: 80.0f,
         meleeStaminaCost: 16.0f,
         staminaRegenPerSecond: 16.0f,
-        shotDamageMultiplier: 1.20f);
+        shotDamageMultiplier: 1.20f,
+        idleBackSpritePath: "res://assets/sprites/heroes/malachar_back.png",
+        idleSideSpritePath: "res://assets/sprites/heroes/malachar_side.png",
+        attackBackSpritePath: "res://assets/sprites/heroes/malachar_attack_back.png");
 
     public static readonly HeroProfile Nyx = new(
         heroClass: HeroClass.Nyx,
@@ -342,7 +372,10 @@ public static class HeroData
         magicRegenPerSecond: 22.0f,
         maxStamina: 100.0f,
         meleeStaminaCost: 10.0f,
-        staminaRegenPerSecond: 22.0f);
+        staminaRegenPerSecond: 22.0f,
+        idleBackSpritePath: "res://assets/sprites/heroes/nyx_back.png",
+        idleSideSpritePath: "res://assets/sprites/heroes/nyx_side.png",
+        attackSideSpritePath: "res://assets/sprites/heroes/nyx_attack_side.png");
 
     private static readonly HeroProfile[] AllProfiles =
     [
