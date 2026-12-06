@@ -45,6 +45,7 @@ public partial class GameRoot : Node3D
     public GameHud? Hud { get; private set; }
     public HighScoreStore HighScores { get; } = new();
     public KeybindStore Keybinds { get; } = new();
+    public DisplaySettingsStore DisplaySettings { get; } = new();
     public MainMenu? MainMenu { get; private set; }
     public LobbyScreen? LobbyScreen { get; private set; }
     public GameOverScreen? GameOverScreen { get; private set; }
@@ -274,6 +275,8 @@ public partial class GameRoot : Node3D
         _heroControllers[LocalPlayerSlot]?.SyncFromSimulation(p1State, alpha: 1.0f, delta: 0.0f);
 
         Keybinds.Load();
+        DisplaySettings.Load();
+        DisplaySettings.ApplyToWindow();
         InputGatherer = new InputGatherer(Keybinds);
 
         Camera = new SharedCamera
@@ -307,6 +310,7 @@ public partial class GameRoot : Node3D
         MainMenu.Name = "MainMenu";
         _menuLayer.AddChild(MainMenu);
         MainMenu.SetKeybindStore(Keybinds);
+        MainMenu.SetDisplaySettingsStore(DisplaySettings);
 
         LobbyScreen = InstantiateSceneOrDefault<LobbyScreen>("res://scenes/UI/LobbyScreen.tscn");
         LobbyScreen.Name = "LobbyScreen";
@@ -322,6 +326,7 @@ public partial class GameRoot : Node3D
         PauseMenu.Name = "PauseMenu";
         PauseMenu.Visible = false;
         _menuLayer.AddChild(PauseMenu);
+        PauseMenu.SetDisplaySettingsStore(DisplaySettings);
 
         Transport = new ENetTransport();
         LobbySession = new LobbyNetSession(Transport);
@@ -409,7 +414,14 @@ public partial class GameRoot : Node3D
         {
             if (pauseActionJustPressed)
             {
-                ResumeSinglePlayer();
+                if (PauseMenu is { IsOptionsOpen: true })
+                {
+                    PauseMenu.CloseOptions();
+                }
+                else
+                {
+                    ResumeSinglePlayer();
+                }
             }
 
             return;
