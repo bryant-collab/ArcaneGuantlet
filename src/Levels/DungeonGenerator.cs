@@ -140,14 +140,14 @@ public static class DungeonGenerator
         int bossOriginZ = (height - HandcraftedRooms.BossArenaHeight) / 2;
         int maxRoomRightX = isBossFloor ? bossOriginX - 2 : width - 2;
 
-        // 1. Place non-overlapping rectangular procedural rooms (at least 4x4 each).
+        // 1. Place non-overlapping rectangular procedural rooms (at least 7x7 each).
         List<RoomDraft> rooms = GenerateRooms(width, height, maxRoomRightX, targetRoomCount, rng);
         for (int i = 0; i < rooms.Count; i++)
         {
             CarveRect(tiles, width, height, rooms[i].X, rooms[i].Z, rooms[i].Width, rooms[i].Height);
         }
 
-        // 2. Connect procedural rooms with 2-tile-wide corridors (MST + 1..2 loop edges).
+        // 2. Connect procedural rooms with 3-tile-wide corridors (MST + 1..2 loop edges).
         ConnectRoomsWithCorridors(tiles, width, height, rooms, rng);
 
         var reservedTiles = new bool[width * height];
@@ -175,11 +175,12 @@ public static class DungeonGenerator
                 pickups,
                 preplacedTorches);
 
-            // Connect the easternmost procedural room to the Boss Arena via a 2-tile-wide grand entry corridor.
+            // Connect the easternmost procedural room to the Boss Arena via a 3-tile-wide grand entry corridor.
             int anchorRoomIdx = SelectBossCorridorAnchorRoom(rooms, bossOriginZ + HandcraftedRooms.BossArenaHeight / 2);
             CarveGrandBossCorridor(tiles, width, height, rooms[anchorRoomIdx], bossOriginX, bossStamp.EntryCorridorZ);
 
-            // Reserve the immediate 2-tile threshold entering the boss chamber.
+            // Reserve the immediate 3-tile threshold entering the boss chamber.
+            reservedTiles[(bossStamp.EntryCorridorZ - 1) * width + (bossOriginX - 1)] = true;
             reservedTiles[bossStamp.EntryCorridorZ * width + (bossOriginX - 1)] = true;
             reservedTiles[(bossStamp.EntryCorridorZ + 1) * width + (bossOriginX - 1)] = true;
 
@@ -369,14 +370,14 @@ public static class DungeonGenerator
         {
             if (floor <= 14)
             {
-                width = 33;
-                height = 21;
+                width = 55;
+                height = 31;
                 targetRooms = 6;
             }
             else
             {
-                width = 35;
-                height = 23;
+                width = 59;
+                height = 33;
                 targetRooms = 7;
             }
 
@@ -385,26 +386,26 @@ public static class DungeonGenerator
 
         if (floor <= 4)
         {
-            width = 21;
-            height = 17;
+            width = 37;
+            height = 29;
             targetRooms = 5 + (floor >= 3 ? 1 : 0);
         }
         else if (floor <= 9)
         {
-            width = 25;
-            height = 19;
+            width = 43;
+            height = 31;
             targetRooms = 6 + (floor >= 7 ? 1 : 0);
         }
         else if (floor <= 14)
         {
-            width = 27;
-            height = 21;
+            width = 47;
+            height = 33;
             targetRooms = 7 + (floor >= 12 ? 1 : 0);
         }
         else
         {
-            width = 29;
-            height = 23;
+            width = 51;
+            height = 35;
             targetRooms = 8 + (floor >= 17 ? 1 : 0);
         }
     }
@@ -436,12 +437,12 @@ public static class DungeonGenerator
     {
         var rooms = new List<RoomDraft>(targetRoomCount + 1);
         int playableW = maxRoomRightX - 2;
-        int maxRoomW = playableW >= 21 ? 6 : 5;
-        int maxRoomH = height >= 21 ? 6 : 5;
-        const int minRoomSize = 4;
+        int maxRoomW = playableW >= 37 ? 10 : 9;
+        int maxRoomH = height >= 31 ? 9 : 8;
+        const int minRoomSize = 7;
         const int padding = 2;
 
-        int attempts = 240;
+        int attempts = 400;
         for (int attempt = 0; attempt < attempts && rooms.Count < targetRoomCount; attempt++)
         {
             int rw = rng.NextInt(minRoomSize, maxRoomW + 1);
@@ -486,8 +487,8 @@ public static class DungeonGenerator
             {
                 for (int c = 0; c < cols; c++)
                 {
-                    int rw = Math.Clamp(cellW - 1, 4, 5);
-                    int rh = Math.Clamp(cellH - 2, 4, 5);
+                    int rw = Math.Clamp(cellW - 2, minRoomSize, maxRoomW);
+                    int rh = Math.Clamp(cellH - 2, minRoomSize, maxRoomH);
                     int cellOriginX = 2 + c * cellW;
                     int cellOriginZ = 2 + r * cellH;
                     int rx = Math.Clamp(cellOriginX, 2, Math.Max(2, maxRoomRightX - rw));
@@ -675,13 +676,13 @@ public static class DungeonGenerator
     {
         int minX = Math.Clamp(Math.Min(x0, x1), 1, width - 2);
         int maxX = Math.Clamp(Math.Max(x0, x1), 1, width - 2);
-        int z0 = Math.Clamp(z, 1, height - 3);
-        int z1 = z0 + 1;
+        int z0 = Math.Clamp(z - 1, 1, height - 4);
 
         for (int gx = minX; gx <= maxX; gx++)
         {
             CarveFloorIfInterior(tiles, width, gx, z0);
-            CarveFloorIfInterior(tiles, width, gx, z1);
+            CarveFloorIfInterior(tiles, width, gx, z0 + 1);
+            CarveFloorIfInterior(tiles, width, gx, z0 + 2);
         }
     }
 
@@ -689,13 +690,13 @@ public static class DungeonGenerator
     {
         int minZ = Math.Clamp(Math.Min(z0, z1), 1, height - 2);
         int maxZ = Math.Clamp(Math.Max(z0, z1), 1, height - 2);
-        int x0 = Math.Clamp(x, 1, width - 3);
-        int x1 = x0 + 1;
+        int x0 = Math.Clamp(x - 1, 1, width - 4);
 
         for (int gz = minZ; gz <= maxZ; gz++)
         {
             CarveFloorIfInterior(tiles, width, x0, gz);
-            CarveFloorIfInterior(tiles, width, x1, gz);
+            CarveFloorIfInterior(tiles, width, x0 + 1, gz);
+            CarveFloorIfInterior(tiles, width, x0 + 2, gz);
         }
     }
 
@@ -737,12 +738,12 @@ public static class DungeonGenerator
         int bossOriginX,
         int entryCorridorZ)
     {
-        int anchorX = Math.Clamp(anchorRoom.Center.X, 1, bossOriginX - 3);
+        int anchorX = Math.Clamp(anchorRoom.Center.X, 2, bossOriginX - 4);
         int anchorZ = anchorRoom.Center.Y;
 
         // Vertical leg stays strictly west of the boss chamber divider wall (bossOriginX - 1).
         CarveVerticalStrip(tiles, width, height, anchorZ, entryCorridorZ, anchorX);
-        // Horizontal 2-tile-wide grand entry corridor punches straight into the Boss Arena west entrance.
+        // Horizontal 3-tile-wide grand entry corridor punches straight into the Boss Arena west entrance.
         CarveHorizontalStrip(tiles, width, height, anchorX, bossOriginX, entryCorridorZ);
     }
 
@@ -1585,11 +1586,13 @@ public static class DungeonGenerator
                 continue;
             }
 
-            // Candidate symmetric interior pillar spots inset by 1 tile from room edges.
+            // Candidate symmetric interior pillar spots inset by 2 tiles in spacious rooms
+            // so players keep a full 2-tile maneuvering lane around every pillar.
+            int inset = (room.Width >= 7 && room.Height >= 7) ? 2 : 1;
             Vector2I[] spots =
             [
-                new Vector2I(room.X + 1, room.Z + 1),
-                new Vector2I(room.X + room.Width - 2, room.Z + room.Height - 2),
+                new Vector2I(room.X + inset, room.Z + inset),
+                new Vector2I(room.X + room.Width - 1 - inset, room.Z + room.Height - 1 - inset),
             ];
 
             int placedInRoom = 0;

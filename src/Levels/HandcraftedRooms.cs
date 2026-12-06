@@ -13,8 +13,8 @@ namespace ArcaneGuantlet.Levels;
 /// </summary>
 public static class HandcraftedRooms
 {
-    public const int BossArenaWidth = 11;
-    public const int BossArenaHeight = 9;
+    public const int BossArenaWidth = 13;
+    public const int BossArenaHeight = 11;
 
     public const int TreasureRoomWidth = 17;
     public const int TreasureRoomHeight = 13;
@@ -175,7 +175,7 @@ public static class HandcraftedRooms
     }
 
     /// <summary>
-    /// Stamps the handcrafted 11x9 Bone Dragon Boss Arena at (<paramref name="originX"/>, <paramref name="originZ"/>)
+    /// Stamps the handcrafted 13x11 Bone Dragon Boss Arena at (<paramref name="originX"/>, <paramref name="originZ"/>)
     /// on the far east end of a boss floor, reserving all interior tiles so procedural passes never overwrite it.
     /// </summary>
     public static BossArenaStampResult StampBossArena(
@@ -199,7 +199,7 @@ public static class HandcraftedRooms
                 $"Boss arena ({BossArenaWidth}x{BossArenaHeight}) at ({originX},{originZ}) does not fit inside {mapWidth}x{mapHeight}.");
         }
 
-        // 1. Carve clean 11x9 interior floor and reserve every tile in the chamber.
+        // 1. Carve clean 13x11 interior floor and reserve every tile in the chamber.
         for (int lz = 0; lz < BossArenaHeight; lz++)
         {
             int gz = originZ + lz;
@@ -217,14 +217,14 @@ public static class HandcraftedRooms
             }
         }
 
-        // 2. Place 4 symmetrical stone pillars framing the arena while keeping a wide 5x5+ central court
-        //    (x = 3..7, z = 2..6) completely unobstructed for the Bone Dragon (radius 1.45f).
+        // 2. Place 4 symmetrical stone pillars framing the arena with a 2-tile outer lane and a wide 7x5 central court
+        //    (x = 3..9, z = 3..7) completely unobstructed for the Bone Dragon (radius 1.45f).
         ReadOnlySpan<Vector2I> pillarOffsets =
         [
-            new Vector2I(2, 1),
-            new Vector2I(8, 1),
-            new Vector2I(2, 7),
-            new Vector2I(8, 7),
+            new Vector2I(2, 2),
+            new Vector2I(10, 2),
+            new Vector2I(2, 8),
+            new Vector2I(10, 8),
         ];
 
         for (int i = 0; i < pillarOffsets.Length; i++)
@@ -239,13 +239,13 @@ public static class HandcraftedRooms
         tiles[exitTile.Y * mapWidth + exitTile.X].Kind = DungeonTileKind.ExitStairs;
 
         // 4. Spawn Bone Dragon at center-east of the boss chamber with guaranteed 1.45m clearance.
-        var bossTile = new Vector2I(originX + 6, originZ + BossArenaHeight / 2);
+        var bossTile = new Vector2I(originX + 7, originZ + BossArenaHeight / 2);
         Vector2 bossPos = GridToWorld(bossTile.X, bossTile.Y, mapWidth, mapHeight);
         float bossRadius = EnemyData.BoneDragon.CollisionRadius;
 
         if (!IsCircleWalkableOnGrid(tiles, mapWidth, mapHeight, bossPos, bossRadius))
         {
-            bossTile = new Vector2I(originX + 5, originZ + BossArenaHeight / 2);
+            bossTile = new Vector2I(originX + 6, originZ + BossArenaHeight / 2);
             bossPos = GridToWorld(bossTile.X, bossTile.Y, mapWidth, mapHeight);
         }
 
@@ -254,29 +254,29 @@ public static class HandcraftedRooms
         enemies.Add(bossSpawn);
 
         // 5. Place 2 tactical supply pickups tucked in the north and south boss room alcoves.
-        Vector2 northSupplyPos = GridToWorld(originX + 5, originZ, mapWidth, mapHeight);
-        Vector2 southSupplyPos = GridToWorld(originX + 5, originZ + BossArenaHeight - 1, mapWidth, mapHeight);
+        Vector2 northSupplyPos = GridToWorld(originX + 6, originZ, mapWidth, mapHeight);
+        Vector2 southSupplyPos = GridToWorld(originX + 6, originZ + BossArenaHeight - 1, mapWidth, mapHeight);
         pickups.Add(new DungeonPickupSpawn(FloorPickupKind.RoastHaunch, northSupplyPos));
         pickups.Add(new DungeonPickupSpawn(FloorPickupKind.SoulVial, southSupplyPos));
 
         // 6. Add 8 symmetrical wall torches framing the boss chamber (north, south, east, west walls).
-        //    The grand entry corridor enters at local z = 3..4, so west wall torches at local z = 1 and z = 7 remain intact.
+        //    The grand entry corridor enters at local z = 4..6, so west wall torches at local z = 1 and z = 9 remain intact.
         ReadOnlySpan<TorchWallSpec> bossTorches =
         [
-            new(originX + 2, originZ - 1, 0, 1),
-            new(originX + 8, originZ - 1, 0, 1),
-            new(originX + 2, originZ + BossArenaHeight, 0, -1),
-            new(originX + 8, originZ + BossArenaHeight, 0, -1),
+            new(originX + 3, originZ - 1, 0, 1),
+            new(originX + 9, originZ - 1, 0, 1),
+            new(originX + 3, originZ + BossArenaHeight, 0, -1),
+            new(originX + 9, originZ + BossArenaHeight, 0, -1),
             new(originX + BossArenaWidth, originZ + 2, -1, 0),
-            new(originX + BossArenaWidth, originZ + 6, -1, 0),
+            new(originX + BossArenaWidth, originZ + 8, -1, 0),
             new(originX - 1, originZ + 1, 1, 0),
-            new(originX - 1, originZ + 7, 1, 0),
+            new(originX - 1, originZ + 9, 1, 0),
         ];
 
         AddValidatedTorches(tiles, mapWidth, mapHeight, bossTorches, torches);
 
-        // Grand entry corridor enters at local z = 3 (spanning z = 3 and z = 4).
-        int entryCorridorZ = originZ + 3;
+        // Grand entry corridor enters centered at local z = 5 (spanning z = 4, 5, and 6).
+        int entryCorridorZ = originZ + BossArenaHeight / 2;
 
         return new BossArenaStampResult(
             RoomX: originX,
