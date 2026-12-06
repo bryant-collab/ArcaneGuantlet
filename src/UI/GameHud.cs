@@ -9,16 +9,16 @@ using Godot;
 namespace ArcaneGuantlet.UI;
 
 /// <summary>
-/// Classic Gauntlet right-hand sidebar HUD, compact top dungeon/boss overlay,
-/// and non-text flashing visual alert cues for Arcane Gauntlet.
+/// Diablo-style bottom HUD with animated crystal orbs (Health, Magic, Stamina),
+/// Keys &amp; Potions to the left of Health, Permanent Items to the right of the orbs,
+/// compact top dungeon/boss overlay, and optional top-right co-op teammate frames.
 /// </summary>
 public partial class GameHud : CanvasLayer
 {
-    public const float DefaultSidebarWidthRatio = 0.165f;
-    public const float MinSidebarWidthPixels = 224.0f;
-    public const float MaxSidebarWidthPixels = 340.0f;
     public const int LowHealthThreshold = 200;
     public const int CriticalHealthThreshold = 100;
+    public const float DefaultMagicMax = 100.0f;
+    public const float DefaultStaminaMax = 100.0f;
 
     private const float ShatteredFlaskAlertDuration = 2.25f;
     private const float BossArrivalAlertDuration = 3.50f;
@@ -26,21 +26,34 @@ public partial class GameHud : CanvasLayer
 
     // Dark-fantasy stone & antique gold palette (no gore/blood styling).
     private static readonly Color StoneDarkBg = new(0.075f, 0.067f, 0.090f, 0.94f);
-    private static readonly Color StoneCardBg = new(0.115f, 0.102f, 0.138f, 0.95f);
-    private static readonly Color StoneCardLocalBg = new(0.145f, 0.128f, 0.172f, 0.97f);
-    private static readonly Color StoneCardInactiveBg = new(0.082f, 0.075f, 0.098f, 0.72f);
-    private static readonly Color StoneTrackBg = new(0.055f, 0.048f, 0.068f, 0.96f);
+    private static readonly Color StoneInsetBg = new(0.055f, 0.048f, 0.068f, 0.96f);
+    private static readonly Color StoneCardBg = new(0.115f, 0.102f, 0.138f, 0.92f);
     private static readonly Color GoldTrim = new(0.68f, 0.53f, 0.24f, 0.95f);
     private static readonly Color GoldBright = new(0.95f, 0.80f, 0.38f, 1.0f);
     private static readonly Color GoldMuted = new(0.54f, 0.45f, 0.30f, 0.78f);
+    private static readonly Color SocketEmptyBorder = new(0.28f, 0.24f, 0.32f, 0.65f);
     private static readonly Color TextPrimary = new(0.94f, 0.91f, 0.84f, 1.0f);
-    private static readonly Color TextMuted = new(0.60f, 0.56f, 0.52f, 0.88f);
+    private static readonly Color TextMuted = new(0.62f, 0.58f, 0.54f, 0.88f);
+
     private static readonly Color HpHealthyColor = new(0.20f, 0.74f, 0.36f, 1.0f);
-    private static readonly Color HpCautionColor = new(0.88f, 0.58f, 0.16f, 1.0f);
-    private static readonly Color HpCriticalColor = new(0.88f, 0.22f, 0.18f, 1.0f);
+    private static readonly Color HpCautionColor = new(0.92f, 0.62f, 0.18f, 1.0f);
+    private static readonly Color HpCriticalColor = new(0.96f, 0.24f, 0.18f, 1.0f);
     private static readonly Color BossBarFillColor = new(0.76f, 0.18f, 0.26f, 1.0f);
     private static readonly Color ReviveBarFillColor = new(0.32f, 0.78f, 0.96f, 1.0f);
     private static readonly Color AmuletBarFillColor = new(0.86f, 0.70f, 0.26f, 1.0f);
+
+    // Crystal orb color palettes
+    private static readonly Color HealthOrbLiquid = new(0.84f, 0.12f, 0.16f, 1.0f);
+    private static readonly Color HealthOrbDeep = new(0.28f, 0.02f, 0.05f, 1.0f);
+    private static readonly Color HealthOrbHighlight = new(1.00f, 0.54f, 0.46f, 1.0f);
+
+    private static readonly Color MagicOrbLiquid = new(0.16f, 0.42f, 0.92f, 1.0f);
+    private static readonly Color MagicOrbDeep = new(0.04f, 0.10f, 0.34f, 1.0f);
+    private static readonly Color MagicOrbHighlight = new(0.56f, 0.84f, 1.00f, 1.0f);
+
+    private static readonly Color StaminaOrbLiquid = new(0.16f, 0.72f, 0.34f, 1.0f);
+    private static readonly Color StaminaOrbDeep = new(0.04f, 0.22f, 0.10f, 1.0f);
+    private static readonly Color StaminaOrbHighlight = new(0.58f, 0.98f, 0.64f, 1.0f);
 
     private static readonly AmuletDescriptor[] AmuletDescriptors =
     [
@@ -50,6 +63,17 @@ public partial class GameHud : CanvasLayer
         new(AmuletSlotKind.MirrorRune, "res://assets/sprites/items/amulet_mirror_rune.png", new Color(0.82f, 0.92f, 1.00f, 1.0f)),
         new(AmuletSlotKind.BlinkStone, "res://assets/sprites/items/amulet_blink_stone.png", new Color(0.92f, 0.56f, 0.98f, 1.0f)),
         new(AmuletSlotKind.InfernoSigil, "res://assets/sprites/items/amulet_inferno_sigil.png", new Color(1.00f, 0.54f, 0.20f, 1.0f)),
+    ];
+
+    private static readonly PermanentItemDescriptor[] PermanentItemDescriptors =
+    [
+        new(PermanentItemKind.IronbarkDraught, "res://assets/sprites/items/upgrade_ironbark_draught.png", "Ironbark Draught (Armor)", new Color(0.64f, 0.74f, 0.52f, 1.0f)),
+        new(PermanentItemKind.ArcaneDraught, "res://assets/sprites/items/upgrade_arcane_draught.png", "Arcane Draught (Magic Power)", new Color(0.44f, 0.72f, 1.00f, 1.0f)),
+        new(PermanentItemKind.OgresDraught, "res://assets/sprites/items/upgrade_ogres_draught.png", "Ogre's Draught (Shot Power)", new Color(0.94f, 0.56f, 0.26f, 1.0f)),
+        new(PermanentItemKind.QuicksilverDraught, "res://assets/sprites/items/upgrade_quicksilver_draught.png", "Quicksilver Draught (Shot Speed)", new Color(0.76f, 0.88f, 0.98f, 1.0f)),
+        new(PermanentItemKind.BerserkersDraught, "res://assets/sprites/items/upgrade_berserkers_draught.png", "Berserker's Draught (Melee Power)", new Color(0.94f, 0.34f, 0.32f, 1.0f)),
+        new(PermanentItemKind.MulesSatchel, "res://assets/sprites/items/upgrade_mules_satchel.png", "Mule's Satchel (Carry Capacity)", new Color(0.88f, 0.72f, 0.38f, 1.0f)),
+        new(PermanentItemKind.SoulAnkh, "res://assets/sprites/items/soul_ankh.png", "Soul Ankh (Auto-Revive)", GoldBright),
     ];
 
     private enum AmuletSlotKind
@@ -62,9 +86,26 @@ public partial class GameHud : CanvasLayer
         InfernoSigil = 5,
     }
 
+    private enum PermanentItemKind
+    {
+        IronbarkDraught = 0,
+        ArcaneDraught = 1,
+        OgresDraught = 2,
+        QuicksilverDraught = 3,
+        BerserkersDraught = 4,
+        MulesSatchel = 5,
+        SoulAnkh = 6,
+    }
+
     private readonly record struct AmuletDescriptor(
         AmuletSlotKind Kind,
         string IconPath,
+        Color AccentColor);
+
+    private readonly record struct PermanentItemDescriptor(
+        PermanentItemKind Kind,
+        string IconPath,
+        string Tooltip,
         Color AccentColor);
 
     private sealed class AmuletBadgeWidgets
@@ -75,57 +116,45 @@ public partial class GameHud : CanvasLayer
         public required Label TimerLabel { get; init; }
     }
 
-    private sealed class HeroCardWidgets
+    private sealed class PermanentItemSlotWidgets
+    {
+        public required PanelContainer SlotPanel { get; init; }
+        public required StyleBoxFlat SlotStyle { get; init; }
+        public required TextureRect Icon { get; init; }
+        public required Label CountBadge { get; init; }
+        public required Color AccentColor { get; init; }
+        public required PermanentItemKind Kind { get; init; }
+    }
+
+    private sealed class TeammateCardWidgets
     {
         public required PanelContainer CardPanel { get; init; }
         public required StyleBoxFlat CardStyle { get; init; }
-        public required ColorRect AccentStripe { get; init; }
-        public required VBoxContainer ActiveContent { get; init; }
-        public required VBoxContainer EmptyContent { get; init; }
-        public required Label EmptySlotLabel { get; init; }
-
         public required PanelContainer PortraitFrame { get; init; }
         public required StyleBoxFlat PortraitFrameStyle { get; init; }
         public required TextureRect PortraitTexture { get; init; }
         public required TextureRect LowHealthAlertIcon { get; init; }
-        public required TextureRect CardFlaskAlertIcon { get; init; }
-
-        public required Label PlayerNameLabel { get; init; }
-        public required Label HeroClassLabel { get; init; }
-        public required Label ScoreLabel { get; init; }
-
+        public required Label NameLabel { get; init; }
         public required ProgressBar HpBar { get; init; }
         public required StyleBoxFlat HpBarFillStyle { get; init; }
         public required Label HpValueLabel { get; init; }
-
         public required Label KeyCountLabel { get; init; }
         public required Label VialCountLabel { get; init; }
-        public required TextureRect SoulAnkhIcon { get; init; }
-
-        public required HBoxContainer StatusBadgeRow { get; init; }
-        public required Label StatusBadgeLabel { get; init; }
-
-        public required HBoxContainer AmuletRow { get; init; }
-        public required AmuletBadgeWidgets[] AmuletBadges { get; init; }
-
-        public required PanelContainer FallenBanner { get; init; }
         public required TextureRect SoulStoneIcon { get; init; }
-        public required Label FallenStatusLabel { get; init; }
         public required ProgressBar ReviveProgressBar { get; init; }
-
         public HeroClass? LastPortraitClass { get; set; }
-        public bool? LastActiveState { get; set; }
-        public bool? LastLocalState { get; set; }
     }
 
     private readonly string[] _playerNames = new string[GameSimulation.MaxPlayers];
-    private readonly HeroCardWidgets[] _heroCards = new HeroCardWidgets[GameSimulation.MaxPlayers];
+    private readonly TeammateCardWidgets[] _teammateCards = new TeammateCardWidgets[GameSimulation.MaxPlayers];
     private readonly Texture2D?[] _portraitTextures = new Texture2D?[4];
     private readonly Texture2D?[] _amuletTextures = new Texture2D?[AmuletDescriptors.Length];
+    private readonly Texture2D?[] _permanentItemTextures = new Texture2D?[PermanentItemDescriptors.Length];
+    private readonly AmuletBadgeWidgets[] _localAmuletBadges = new AmuletBadgeWidgets[AmuletDescriptors.Length];
+    private readonly PermanentItemSlotWidgets[] _permanentItemSlots = new PermanentItemSlotWidgets[PermanentItemDescriptors.Length];
 
     private Texture2D? _boneKeyTexture;
     private Texture2D? _soulVialTexture;
-    private Texture2D? _soulAnkhTexture;
     private Texture2D? _soulStoneTexture;
     private Texture2D? _alertLowFoodTexture;
     private Texture2D? _alertShatteredFlaskTexture;
@@ -133,29 +162,71 @@ public partial class GameHud : CanvasLayer
 
     private Control? _rootControl;
     private Control? _playfieldOverlay;
-    private PanelContainer? _sidebarPanel;
+
+    // Top-left floor & global alerts
     private PanelContainer? _floorPlaque;
     private StyleBoxFlat? _floorPlaqueStyle;
     private Label? _floorLabel;
     private Label? _floorSubLabel;
-
-    private PanelContainer? _bossBarPanel;
-    private Label? _bossNameLabel;
-    private ProgressBar? _bossHpBar;
-    private Label? _bossHpValueLabel;
-
     private HBoxContainer? _alertOverlayRow;
     private PanelContainer? _reaperAlertBadge;
     private TextureRect? _reaperAlertIcon;
     private PanelContainer? _shatteredFlaskBadge;
     private TextureRect? _shatteredFlaskIcon;
+
+    // Top-center boss & pause
+    private PanelContainer? _bossBarPanel;
+    private Label? _bossNameLabel;
+    private ProgressBar? _bossHpBar;
+    private Label? _bossHpValueLabel;
     private PanelContainer? _pauseBannerPanel;
     private Label? _pauseBannerLabel;
 
+    // Top-right co-op teammate stack (hidden in solo play)
+    private VBoxContainer? _teammateStack;
+
+    // Bottom Diablo-style HUD dock
+    private VBoxContainer? _bottomAnchorStack;
+    private HBoxContainer? _floatingStatusRow;
+    private PanelContainer? _localStatusBadge;
+    private Label? _localStatusLabel;
+    private HBoxContainer? _localAmuletRow;
+    private PanelContainer? _localFallenBanner;
+    private TextureRect? _localSoulStoneIcon;
+    private Label? _localFallenStatusLabel;
+    private ProgressBar? _localReviveProgressBar;
+
+    private PanelContainer? _bottomDockPanel;
+    private StyleBoxFlat? _bottomDockStyle;
+
+    // Local Hero Identity (far left of bottom dock)
+    private PanelContainer? _localPortraitFrame;
+    private StyleBoxFlat? _localPortraitFrameStyle;
+    private TextureRect? _localPortraitTexture;
+    private TextureRect? _localLowHealthIcon;
+    private TextureRect? _localFlaskAlertIcon;
+    private Label? _localNameLabel;
+    private Label? _localClassLabel;
+    private Label? _localScoreLabel;
+    private HeroClass? _lastLocalPortraitClass;
+
+    // Keys & Potions panel (immediately to the left of Health orb)
+    private Label? _localKeyCountLabel;
+    private Label? _localVialCountLabel;
+    private Label? _localCarryCapLabel;
+
+    // Three Crystal Orbs (Health red, Magic blue, Stamina green)
+    private CrystalOrbControl? _healthOrb;
+    private CrystalOrbControl? _magicOrb;
+    private CrystalOrbControl? _staminaOrb;
+    private HBoxContainer? _orbsRow;
+
+    // Permanent Items tray (immediately to the right of the orbs)
+    private HBoxContainer? _permanentItemsRow;
+
     private bool _isBuilt;
-    private float _cachedSidebarWidthPixels = 316.8f;
-    private float _cachedSidebarWidthRatio = DefaultSidebarWidthRatio;
     private Vector2 _lastViewportSize = Vector2.Zero;
+    private float _cachedBottomBarHeightPixels = 108.0f;
 
     private double _pulseClock;
     private float _shatteredFlaskTimer;
@@ -164,15 +235,28 @@ public partial class GameHud : CanvasLayer
     private bool _hadLivingBoss;
     private bool _hadLivingReaper;
 
-    /// <summary>
-    /// Fraction of viewport width currently occupied by the right-hand sidebar (0..1).
-    /// </summary>
-    public float SidebarWidthRatio => _cachedSidebarWidthRatio;
+    // UI-ready Magic & Stamina meter state (simulation wiring comes in next round).
+    private float _magicCurrent = DefaultMagicMax;
+    private float _magicMax = DefaultMagicMax;
+    private float _staminaCurrent = DefaultStaminaMax;
+    private float _staminaMax = DefaultStaminaMax;
+    private bool _hasExplicitMagicValue;
+    private bool _hasExplicitStaminaValue;
 
     /// <summary>
-    /// Width of the right-hand sidebar in viewport pixels.
+    /// Retained for compatibility; the right-hand sidebar has been replaced by the bottom HUD.
     /// </summary>
-    public float SidebarWidthPixels => _cachedSidebarWidthPixels;
+    public float SidebarWidthRatio => 0.0f;
+
+    /// <summary>
+    /// Retained for compatibility; the right-hand sidebar has been replaced by the bottom HUD.
+    /// </summary>
+    public float SidebarWidthPixels => 0.0f;
+
+    /// <summary>
+    /// Height of the bottom Diablo-style HUD dock in viewport pixels.
+    /// </summary>
+    public float BottomBarHeightPixels => _cachedBottomBarHeightPixels;
 
     public override void _Ready()
     {
@@ -192,7 +276,7 @@ public partial class GameHud : CanvasLayer
     }
 
     /// <summary>
-    /// Resets transient alert timers and boss/reaper tracking between matches.
+    /// Resets transient alert timers, boss/reaper tracking, and meter overrides between matches.
     /// </summary>
     public void ResetSessionState()
     {
@@ -202,7 +286,33 @@ public partial class GameHud : CanvasLayer
         _bossArrivalTimer = 0.0f;
         _hadLivingBoss = false;
         _hadLivingReaper = false;
+        _magicCurrent = DefaultMagicMax;
+        _magicMax = DefaultMagicMax;
+        _staminaCurrent = DefaultStaminaMax;
+        _staminaMax = DefaultStaminaMax;
+        _hasExplicitMagicValue = false;
+        _hasExplicitStaminaValue = false;
         SetBetweenFloorsPaused(false);
+    }
+
+    /// <summary>
+    /// Updates the blue Magic crystal orb readout (ready for ranged-power resource integration).
+    /// </summary>
+    public void SetMagicMeter(float current, float max)
+    {
+        _magicMax = MathF.Max(1.0f, max);
+        _magicCurrent = Mathf.Clamp(current, 0.0f, _magicMax);
+        _hasExplicitMagicValue = true;
+    }
+
+    /// <summary>
+    /// Updates the green Stamina crystal orb readout (ready for melee-stamina resource integration).
+    /// </summary>
+    public void SetStaminaMeter(float current, float max)
+    {
+        _staminaMax = MathF.Max(1.0f, max);
+        _staminaCurrent = Mathf.Clamp(current, 0.0f, _staminaMax);
+        _hasExplicitStaminaValue = true;
     }
 
     /// <summary>
@@ -286,8 +396,8 @@ public partial class GameHud : CanvasLayer
     }
 
     /// <summary>
-    /// Synchronizes all HUD widgets, hero cards, floor/timer plaque, boss HP bar,
-    /// and flashing non-text alert cues from the deterministic simulation state.
+    /// Synchronizes all HUD widgets, bottom crystal orbs, keys/potions, permanent items,
+    /// floor/timer plaque, boss HP bar, alerts, and co-op teammate cards from simulation state.
     /// </summary>
     public void SyncFromSimulation(GameSimulation simulation, int localPlayerSlot, double delta)
     {
@@ -336,16 +446,32 @@ public partial class GameHud : CanvasLayer
         UpdateBossBar(hasLivingBoss, bossHealth, bossMaxHealth);
         UpdateGlobalAlertCues(hasLivingReaper);
 
+        int safeLocalSlot = Math.Clamp(localPlayerSlot, 0, GameSimulation.MaxPlayers - 1);
         IReadOnlyList<SimHeroState> heroes = simulation.Heroes;
         IReadOnlyList<SimSoulStone> soulStones = simulation.SoulStones;
 
+        SimHeroState localHero = heroes[safeLocalSlot];
+        SimSoulStone localSoulStone = soulStones[safeLocalSlot];
+        bool localIsHexed = simulation.HexedHeroSlot == safeLocalSlot;
+        UpdateLocalBottomHud(safeLocalSlot, localHero, localSoulStone, localIsHexed, snapOrbs: dt <= 0.0f);
+
+        bool anyTeammateVisible = false;
         for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
         {
+            TeammateCardWidgets card = _teammateCards[slot];
             SimHeroState hero = heroes[slot];
-            SimSoulStone soulStone = soulStones[slot];
-            bool isLocal = slot == localPlayerSlot;
-            bool isHexed = simulation.HexedHeroSlot == slot;
-            UpdateHeroCard(slot, hero, soulStone, isLocal, isHexed);
+            bool showTeammate = slot != safeLocalSlot && hero.IsActive;
+            card.CardPanel.Visible = showTeammate;
+            if (showTeammate)
+            {
+                anyTeammateVisible = true;
+                UpdateTeammateCard(slot, hero, soulStones[slot]);
+            }
+        }
+
+        if (_teammateStack != null)
+        {
+            _teammateStack.Visible = anyTeammateVisible;
         }
     }
 
@@ -373,9 +499,13 @@ public partial class GameHud : CanvasLayer
             _amuletTextures[i] = LoadTextureSafe(AmuletDescriptors[i].IconPath);
         }
 
+        for (int i = 0; i < PermanentItemDescriptors.Length; i++)
+        {
+            _permanentItemTextures[i] = LoadTextureSafe(PermanentItemDescriptors[i].IconPath);
+        }
+
         _boneKeyTexture = LoadTextureSafe("res://assets/sprites/items/bone_key.png");
         _soulVialTexture = LoadTextureSafe("res://assets/sprites/items/soul_vial.png");
-        _soulAnkhTexture = LoadTextureSafe("res://assets/sprites/items/soul_ankh.png");
         _soulStoneTexture = LoadTextureSafe("res://assets/sprites/items/soul_stone.png");
 
         _alertLowFoodTexture = LoadTextureSafe("res://assets/sprites/ui/alert_low_food.png");
@@ -403,62 +533,21 @@ public partial class GameHud : CanvasLayer
         _rootControl.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         AddChild(_rootControl);
 
-        // Left ~83% playfield overlay (floor indicator, boss HP bar, global alert icons).
+        // Full-width playfield overlay (top floor plaque, boss HP bar, global alerts, co-op teammate cards).
         _playfieldOverlay = new Control
         {
             Name = "PlayfieldOverlay",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            AnchorLeft = 0.0f,
-            AnchorTop = 0.0f,
-            AnchorRight = 1.0f - DefaultSidebarWidthRatio,
-            AnchorBottom = 1.0f,
         };
+        _playfieldOverlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _rootControl.AddChild(_playfieldOverlay);
 
-        BuildPlayfieldOverlay(_playfieldOverlay);
-
-        // Right-hand Classic Gauntlet sidebar.
-        _sidebarPanel = new PanelContainer
-        {
-            Name = "RightSidebar",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            AnchorLeft = 1.0f - DefaultSidebarWidthRatio,
-            AnchorTop = 0.0f,
-            AnchorRight = 1.0f,
-            AnchorBottom = 1.0f,
-        };
-
-        StyleBoxFlat sidebarStyle = CreatePanelStyle(
-            StoneDarkBg,
-            GoldTrim,
-            borderWidthLeft: 3,
-            borderWidthTop: 0,
-            borderWidthRight: 0,
-            borderWidthBottom: 0,
-            cornerRadius: 0,
-            contentMarginH: 8,
-            contentMarginV: 8);
-        _sidebarPanel.AddThemeStyleboxOverride("panel", sidebarStyle);
-        _rootControl.AddChild(_sidebarPanel);
-
-        VBoxContainer sidebarStack = new()
-        {
-            Name = "HeroCardStack",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-        };
-        sidebarStack.AddThemeConstantOverride("separation", 8);
-        _sidebarPanel.AddChild(sidebarStack);
-
-        for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
-        {
-            _heroCards[slot] = BuildHeroCard(slot);
-            sidebarStack.AddChild(_heroCards[slot].CardPanel);
-        }
+        BuildTopOverlay(_playfieldOverlay);
+        BuildTeammateOverlay(_playfieldOverlay);
+        BuildBottomDiabloHud(_rootControl);
     }
 
-    private void BuildPlayfieldOverlay(Control parent)
+    private void BuildTopOverlay(Control parent)
     {
         // Top-left compact floor / treasure timer plaque + non-text alert badges.
         HBoxContainer topLeftStrip = new()
@@ -626,142 +715,106 @@ public partial class GameHud : CanvasLayer
             MaxValue = 700.0,
             Value = 700.0,
         };
-        _bossHpBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneTrackBg, 3, GoldMuted, 1));
+        _bossHpBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneInsetBg, 3, GoldMuted, 1));
         _bossHpBar.AddThemeStyleboxOverride("fill", CreateFlatBox(BossBarFillColor, 3));
         bossVBox.AddChild(_bossHpBar);
     }
 
-    private HeroCardWidgets BuildHeroCard(int slot)
+    private void BuildTeammateOverlay(Control parent)
+    {
+        _teammateStack = new VBoxContainer
+        {
+            Name = "CoopTeammateStack",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            AnchorLeft = 1.0f,
+            AnchorTop = 0.0f,
+            AnchorRight = 1.0f,
+            AnchorBottom = 0.0f,
+            OffsetLeft = -228.0f,
+            OffsetTop = 12.0f,
+            OffsetRight = -14.0f,
+            OffsetBottom = 260.0f,
+        };
+        _teammateStack.AddThemeConstantOverride("separation", 6);
+        parent.AddChild(_teammateStack);
+
+        for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
+        {
+            _teammateCards[slot] = BuildTeammateCard(slot);
+            _teammateCards[slot].CardPanel.Visible = false;
+            _teammateStack.AddChild(_teammateCards[slot].CardPanel);
+        }
+    }
+
+    private TeammateCardWidgets BuildTeammateCard(int slot)
     {
         Color slotColor = GetSolidSlotColor(slot);
 
         PanelContainer cardPanel = new()
         {
-            Name = $"HeroCard_{slot}",
+            Name = $"TeammateCard_{slot}",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(210.0f, 54.0f),
         };
-
         StyleBoxFlat cardStyle = CreatePanelStyle(
-            StoneCardInactiveBg,
-            new Color(0.28f, 0.25f, 0.32f, 0.85f),
+            StoneCardBg,
+            slotColor with { A = 0.78f },
             borderWidthLeft: 2,
             borderWidthTop: 2,
             borderWidthRight: 2,
             borderWidthBottom: 2,
             cornerRadius: 6,
             contentMarginH: 6,
-            contentMarginV: 6);
+            contentMarginV: 5);
         cardPanel.AddThemeStyleboxOverride("panel", cardStyle);
 
-        HBoxContainer outerRow = new()
-        {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-        };
-        outerRow.AddThemeConstantOverride("separation", 6);
-        cardPanel.AddChild(outerRow);
-
-        ColorRect accentStripe = new()
-        {
-            Name = "AccentStripe",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            CustomMinimumSize = new Vector2(4.0f, 0.0f),
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            Color = slotColor with { A = 0.30f },
-        };
-        outerRow.AddChild(accentStripe);
-
-        Control contentHost = new()
-        {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-        };
-        outerRow.AddChild(contentHost);
-
-        // Inactive / Empty slot view
-        VBoxContainer emptyContent = new()
-        {
-            Name = "EmptyContent",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Alignment = BoxContainer.AlignmentMode.Center,
-        };
-        emptyContent.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        emptyContent.AddThemeConstantOverride("separation", 4);
-        contentHost.AddChild(emptyContent);
-
-        Label emptySlotTag = CreateStyledLabel($"P{slot + 1}", 12, slotColor with { A = 0.55f }, HorizontalAlignment.Center);
-        emptyContent.AddChild(emptySlotTag);
-
-        Label emptySlotLabel = CreateStyledLabel("EMPTY SLOT", 13, TextMuted with { A = 0.55f }, HorizontalAlignment.Center);
-        emptyContent.AddChild(emptySlotLabel);
-
-        // Active hero view
-        VBoxContainer activeContent = new()
-        {
-            Name = "ActiveContent",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Visible = false,
-        };
-        activeContent.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        activeContent.AddThemeConstantOverride("separation", 5);
-        contentHost.AddChild(activeContent);
-
-        // Top row: Portrait + Name / Class / Score
-        HBoxContainer headerRow = new()
+        HBoxContainer row = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
-        headerRow.AddThemeConstantOverride("separation", 7);
-        activeContent.AddChild(headerRow);
+        row.AddThemeConstantOverride("separation", 6);
+        cardPanel.AddChild(row);
 
         PanelContainer portraitFrame = new()
         {
-            Name = "PortraitFrame",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            CustomMinimumSize = new Vector2(50.0f, 50.0f),
-            SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
+            CustomMinimumSize = new Vector2(40.0f, 40.0f),
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         };
         StyleBoxFlat portraitFrameStyle = CreatePanelStyle(
-            StoneTrackBg,
+            StoneInsetBg,
             slotColor,
-            borderWidthLeft: 2,
-            borderWidthTop: 2,
-            borderWidthRight: 2,
-            borderWidthBottom: 2,
-            cornerRadius: 4,
-            contentMarginH: 2,
-            contentMarginV: 2);
+            2,
+            2,
+            2,
+            2,
+            4,
+            2,
+            2);
         portraitFrame.AddThemeStyleboxOverride("panel", portraitFrameStyle);
-        headerRow.AddChild(portraitFrame);
+        row.AddChild(portraitFrame);
 
-        Control portraitOverlayHost = new()
+        Control portraitHost = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
-        portraitFrame.AddChild(portraitOverlayHost);
+        portraitFrame.AddChild(portraitHost);
 
         TextureRect portraitTexture = new()
         {
-            Name = "Portrait",
             MouseFilter = Control.MouseFilterEnum.Ignore,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
         };
         portraitTexture.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        portraitOverlayHost.AddChild(portraitTexture);
+        portraitHost.AddChild(portraitTexture);
 
-        // Low-health flashing roast haunch alert icon overlaid on the portrait corner
-        TextureRect lowHealthAlertIcon = new()
+        TextureRect lowHealthIcon = new()
         {
-            Name = "LowHealthAlert",
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Texture = _alertLowFoodTexture,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
@@ -772,12 +825,368 @@ public partial class GameHud : CanvasLayer
             AnchorRight = 1.0f,
             AnchorBottom = 1.0f,
         };
-        portraitOverlayHost.AddChild(lowHealthAlertIcon);
+        portraitHost.AddChild(lowHealthIcon);
 
-        // Brief shattered flask overlay on shooter's portrait when they shoot food
-        TextureRect cardFlaskAlertIcon = new()
+        VBoxContainer infoCol = new()
         {
-            Name = "CardFlaskAlert",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        infoCol.AddThemeConstantOverride("separation", 3);
+        row.AddChild(infoCol);
+
+        HBoxContainer nameAndCounters = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        nameAndCounters.AddThemeConstantOverride("separation", 6);
+        infoCol.AddChild(nameAndCounters);
+
+        Label nameLabel = CreateStyledLabel($"P{slot + 1}", 12, TextPrimary, HorizontalAlignment.Left);
+        nameLabel.ClipText = true;
+        nameLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        nameLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        nameAndCounters.AddChild(nameLabel);
+
+        Label keyCountLabel = AddCompactCounter(nameAndCounters, _boneKeyTexture, "0", 13);
+        Label vialCountLabel = AddCompactCounter(nameAndCounters, _soulVialTexture, "1", 13);
+
+        TextureRect soulStoneIcon = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Texture = _soulStoneTexture,
+            CustomMinimumSize = new Vector2(14.0f, 14.0f),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            Visible = false,
+        };
+        nameAndCounters.AddChild(soulStoneIcon);
+
+        Control hpHost = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(0.0f, 14.0f),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        infoCol.AddChild(hpHost);
+
+        ProgressBar hpBar = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ShowPercentage = false,
+            MinValue = 0.0,
+            MaxValue = HeroData.DefaultMaxHealth,
+            Value = HeroData.DefaultMaxHealth,
+        };
+        hpBar.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        hpBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneInsetBg, 2, GoldMuted, 1));
+        StyleBoxFlat hpFill = CreateFlatBox(HpHealthyColor, 2);
+        hpBar.AddThemeStyleboxOverride("fill", hpFill);
+        hpHost.AddChild(hpBar);
+
+        Label hpValueLabel = CreateStyledLabel("500", 10, TextPrimary, HorizontalAlignment.Center);
+        hpValueLabel.VerticalAlignment = VerticalAlignment.Center;
+        hpValueLabel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        hpHost.AddChild(hpValueLabel);
+
+        ProgressBar reviveBar = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(0.0f, 5.0f),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            MinValue = 0.0,
+            MaxValue = 1.0,
+            Value = 0.0,
+            Visible = false,
+        };
+        reviveBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneInsetBg, 2));
+        reviveBar.AddThemeStyleboxOverride("fill", CreateFlatBox(ReviveBarFillColor, 2));
+        infoCol.AddChild(reviveBar);
+
+        return new TeammateCardWidgets
+        {
+            CardPanel = cardPanel,
+            CardStyle = cardStyle,
+            PortraitFrame = portraitFrame,
+            PortraitFrameStyle = portraitFrameStyle,
+            PortraitTexture = portraitTexture,
+            LowHealthAlertIcon = lowHealthIcon,
+            NameLabel = nameLabel,
+            HpBar = hpBar,
+            HpBarFillStyle = hpFill,
+            HpValueLabel = hpValueLabel,
+            KeyCountLabel = keyCountLabel,
+            VialCountLabel = vialCountLabel,
+            SoulStoneIcon = soulStoneIcon,
+            ReviveProgressBar = reviveBar,
+        };
+    }
+
+    private void BuildBottomDiabloHud(Control parent)
+    {
+        // Bottom-anchored stack: keeps the Diablo dock pinned neatly to the bottom center,
+        // with optional floating status/amulets/fallen banner right above it.
+        _bottomAnchorStack = new VBoxContainer
+        {
+            Name = "BottomHudStack",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Alignment = BoxContainer.AlignmentMode.End,
+            AnchorLeft = 0.0f,
+            AnchorTop = 1.0f,
+            AnchorRight = 1.0f,
+            AnchorBottom = 1.0f,
+            GrowVertical = Control.GrowDirection.Begin,
+            OffsetLeft = 0.0f,
+            OffsetRight = 0.0f,
+            OffsetTop = -220.0f,
+            OffsetBottom = -10.0f,
+        };
+        _bottomAnchorStack.AddThemeConstantOverride("separation", 6);
+        parent.AddChild(_bottomAnchorStack);
+
+        // Floating row above the bottom bar: active class/hex status, timed amulets, fallen/revive banner.
+        _floatingStatusRow = new HBoxContainer
+        {
+            Name = "FloatingStatusRow",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Alignment = BoxContainer.AlignmentMode.Center,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+            Visible = false,
+        };
+        _floatingStatusRow.AddThemeConstantOverride("separation", 8);
+        _bottomAnchorStack.AddChild(_floatingStatusRow);
+
+        _localStatusBadge = new PanelContainer
+        {
+            Name = "LocalStatusBadge",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        _localStatusBadge.AddThemeStyleboxOverride(
+            "panel",
+            CreatePanelStyle(StoneDarkBg, GoldBright, 2, 2, 2, 2, 4, 10, 4));
+        _localStatusLabel = CreateStyledLabel(string.Empty, 12, GoldBright, HorizontalAlignment.Center);
+        _localStatusBadge.AddChild(_localStatusLabel);
+        _floatingStatusRow.AddChild(_localStatusBadge);
+
+        _localAmuletRow = new HBoxContainer
+        {
+            Name = "LocalAmuletRow",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        _localAmuletRow.AddThemeConstantOverride("separation", 5);
+        _floatingStatusRow.AddChild(_localAmuletRow);
+
+        for (int i = 0; i < AmuletDescriptors.Length; i++)
+        {
+            _localAmuletBadges[i] = BuildAmuletBadge(i);
+            _localAmuletRow.AddChild(_localAmuletBadges[i].Container);
+        }
+
+        _localFallenBanner = new PanelContainer
+        {
+            Name = "LocalFallenBanner",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            CustomMinimumSize = new Vector2(180.0f, 0.0f),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        _localFallenBanner.AddThemeStyleboxOverride(
+            "panel",
+            CreatePanelStyle(
+                new Color(0.14f, 0.08f, 0.12f, 0.95f),
+                new Color(0.62f, 0.42f, 0.72f, 0.94f),
+                2,
+                2,
+                2,
+                2,
+                5,
+                10,
+                4));
+        _floatingStatusRow.AddChild(_localFallenBanner);
+
+        VBoxContainer fallenVBox = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        fallenVBox.AddThemeConstantOverride("separation", 3);
+        _localFallenBanner.AddChild(fallenVBox);
+
+        HBoxContainer fallenHeader = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        fallenHeader.AddThemeConstantOverride("separation", 6);
+        fallenVBox.AddChild(fallenHeader);
+
+        _localSoulStoneIcon = new TextureRect
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Texture = _soulStoneTexture,
+            CustomMinimumSize = new Vector2(18.0f, 18.0f),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            Visible = false,
+        };
+        fallenHeader.AddChild(_localSoulStoneIcon);
+
+        _localFallenStatusLabel = CreateStyledLabel("FALLEN", 12, new Color(0.88f, 0.80f, 0.98f, 1.0f), HorizontalAlignment.Center);
+        fallenHeader.AddChild(_localFallenStatusLabel);
+
+        _localReviveProgressBar = new ProgressBar
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(140.0f, 6.0f),
+            MinValue = 0.0,
+            MaxValue = 1.0,
+            Value = 0.0,
+            Visible = false,
+        };
+        _localReviveProgressBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneInsetBg, 2));
+        _localReviveProgressBar.AddThemeStyleboxOverride("fill", CreateFlatBox(ReviveBarFillColor, 2));
+        fallenVBox.AddChild(_localReviveProgressBar);
+
+        // Main bottom ornate stone & antique gold HUD dock
+        _bottomDockPanel = new PanelContainer
+        {
+            Name = "DiabloBottomDock",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkEnd,
+        };
+        _bottomDockStyle = CreatePanelStyle(
+            StoneDarkBg,
+            GoldTrim,
+            borderWidthLeft: 2,
+            borderWidthTop: 3,
+            borderWidthRight: 2,
+            borderWidthBottom: 2,
+            cornerRadius: 10,
+            contentMarginH: 14,
+            contentMarginV: 8);
+        _bottomDockPanel.AddThemeStyleboxOverride("panel", _bottomDockStyle);
+        _bottomAnchorStack.AddChild(_bottomDockPanel);
+
+        HBoxContainer dockRow = new()
+        {
+            Name = "DockRow",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        dockRow.AddThemeConstantOverride("separation", 12);
+        _bottomDockPanel.AddChild(dockRow);
+
+        // 1. Far-left: Local Hero Portrait + Name + Class + Score
+        dockRow.AddChild(BuildLocalIdentitySection());
+
+        dockRow.AddChild(CreateVerticalDivider());
+
+        // 2. Immediately to the left of the Health crystal orb: Keys & Potions
+        dockRow.AddChild(BuildKeysAndPotionsSection());
+
+        // 3. Center: Three Diablo-style Crystal Orbs — Health (red), Magic (blue), Stamina (green)
+        _orbsRow = new HBoxContainer
+        {
+            Name = "CrystalOrbsRow",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Alignment = BoxContainer.AlignmentMode.Center,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        _orbsRow.AddThemeConstantOverride("separation", 10);
+        dockRow.AddChild(_orbsRow);
+
+        _healthOrb = new CrystalOrbControl { Name = "HealthOrb" };
+        _healthOrb.ConfigureTheme("HP", HealthOrbLiquid, HealthOrbDeep, HealthOrbHighlight, GoldTrim, timeOffset: 0.0f);
+        _orbsRow.AddChild(_healthOrb);
+
+        _magicOrb = new CrystalOrbControl { Name = "MagicOrb" };
+        _magicOrb.ConfigureTheme("MP", MagicOrbLiquid, MagicOrbDeep, MagicOrbHighlight, GoldTrim, timeOffset: 2.1f);
+        _orbsRow.AddChild(_magicOrb);
+
+        _staminaOrb = new CrystalOrbControl { Name = "StaminaOrb" };
+        _staminaOrb.ConfigureTheme("SP", StaminaOrbLiquid, StaminaOrbDeep, StaminaOrbHighlight, GoldTrim, timeOffset: 4.3f);
+        _orbsRow.AddChild(_staminaOrb);
+
+        dockRow.AddChild(CreateVerticalDivider());
+
+        // 4. Right of the crystal orbs: Permanent Items tray
+        dockRow.AddChild(BuildPermanentItemsSection());
+    }
+
+    private Control BuildLocalIdentitySection()
+    {
+        HBoxContainer identityRow = new()
+        {
+            Name = "LocalHeroIdentity",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        identityRow.AddThemeConstantOverride("separation", 8);
+
+        _localPortraitFrame = new PanelContainer
+        {
+            Name = "LocalPortraitFrame",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(56.0f, 56.0f),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        _localPortraitFrameStyle = CreatePanelStyle(
+            StoneInsetBg,
+            GoldBright,
+            2,
+            2,
+            2,
+            2,
+            6,
+            2,
+            2);
+        _localPortraitFrame.AddThemeStyleboxOverride("panel", _localPortraitFrameStyle);
+        identityRow.AddChild(_localPortraitFrame);
+
+        Control portraitOverlayHost = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+        };
+        _localPortraitFrame.AddChild(portraitOverlayHost);
+
+        _localPortraitTexture = new TextureRect
+        {
+            Name = "Portrait",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+        };
+        _localPortraitTexture.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        portraitOverlayHost.AddChild(_localPortraitTexture);
+
+        _localLowHealthIcon = new TextureRect
+        {
+            Name = "LocalLowHealthAlert",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Texture = _alertLowFoodTexture,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            Visible = false,
+            AnchorLeft = 0.42f,
+            AnchorTop = 0.42f,
+            AnchorRight = 1.0f,
+            AnchorBottom = 1.0f,
+        };
+        portraitOverlayHost.AddChild(_localLowHealthIcon);
+
+        _localFlaskAlertIcon = new TextureRect
+        {
+            Name = "LocalFlaskAlert",
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Texture = _alertShatteredFlaskTexture,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
@@ -788,220 +1197,159 @@ public partial class GameHud : CanvasLayer
             AnchorRight = 0.62f,
             AnchorBottom = 0.62f,
         };
-        portraitOverlayHost.AddChild(cardFlaskAlertIcon);
+        portraitOverlayHost.AddChild(_localFlaskAlertIcon);
 
-        VBoxContainer identityColumn = new()
+        VBoxContainer textCol = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(94.0f, 0.0f),
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         };
-        identityColumn.AddThemeConstantOverride("separation", 1);
-        headerRow.AddChild(identityColumn);
+        textCol.AddThemeConstantOverride("separation", 1);
+        identityRow.AddChild(textCol);
 
-        Label playerNameLabel = CreateStyledLabel($"P{slot + 1}", 14, TextPrimary, HorizontalAlignment.Left);
-        playerNameLabel.ClipText = true;
-        playerNameLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        identityColumn.AddChild(playerNameLabel);
+        _localNameLabel = CreateStyledLabel("Grokk", 14, TextPrimary, HorizontalAlignment.Left);
+        _localNameLabel.ClipText = true;
+        _localNameLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        textCol.AddChild(_localNameLabel);
 
-        Label heroClassLabel = CreateStyledLabel("Grokk", 11, slotColor, HorizontalAlignment.Left);
-        heroClassLabel.ClipText = true;
-        identityColumn.AddChild(heroClassLabel);
+        _localClassLabel = CreateStyledLabel("Berserker", 11, TextMuted, HorizontalAlignment.Left);
+        _localClassLabel.ClipText = true;
+        textCol.AddChild(_localClassLabel);
 
-        Label scoreLabel = CreateStyledLabel("0", 13, GoldBright, HorizontalAlignment.Left);
-        identityColumn.AddChild(scoreLabel);
+        _localScoreLabel = CreateStyledLabel("0", 14, GoldBright, HorizontalAlignment.Left);
+        textCol.AddChild(_localScoreLabel);
 
-        // HP bar row with overlaid numeric HP
-        Control hpBarHost = new()
+        return identityRow;
+    }
+
+    private Control BuildKeysAndPotionsSection()
+    {
+        PanelContainer panel = new()
+        {
+            Name = "KeysAndPotionsPanel",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        panel.AddThemeStyleboxOverride(
+            "panel",
+            CreatePanelStyle(StoneInsetBg, GoldMuted, 1, 1, 1, 1, 6, 10, 6));
+
+        VBoxContainer stack = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            CustomMinimumSize = new Vector2(0.0f, 18.0f),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
         };
-        activeContent.AddChild(hpBarHost);
+        stack.AddThemeConstantOverride("separation", 5);
+        panel.AddChild(stack);
 
-        ProgressBar hpBar = new()
+        _localKeyCountLabel = AddLabeledInventoryRow(stack, _boneKeyTexture, "KEYS", "0", 24);
+        _localVialCountLabel = AddLabeledInventoryRow(stack, _soulVialTexture, "VIALS", "1", 24);
+
+        _localCarryCapLabel = CreateStyledLabel("1 / 10", 10, TextMuted, HorizontalAlignment.Center);
+        stack.AddChild(_localCarryCapLabel);
+
+        return panel;
+    }
+
+    private Control BuildPermanentItemsSection()
+    {
+        VBoxContainer wrapper = new()
         {
-            Name = "HpBar",
+            Name = "PermanentItemsSection",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            ShowPercentage = false,
-            MinValue = 0.0,
-            MaxValue = HeroData.DefaultMaxHealth,
-            Value = HeroData.DefaultMaxHealth,
+            Alignment = BoxContainer.AlignmentMode.Center,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         };
-        hpBar.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        hpBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneTrackBg, 3, GoldMuted, 1));
-        StyleBoxFlat hpFillStyle = CreateFlatBox(HpHealthyColor, 3);
-        hpBar.AddThemeStyleboxOverride("fill", hpFillStyle);
-        hpBarHost.AddChild(hpBar);
+        wrapper.AddThemeConstantOverride("separation", 4);
 
-        Label hpValueLabel = CreateStyledLabel("500", 12, TextPrimary, HorizontalAlignment.Center);
-        hpValueLabel.VerticalAlignment = VerticalAlignment.Center;
-        hpValueLabel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        hpBarHost.AddChild(hpValueLabel);
+        Label header = CreateStyledLabel("RELICS & UPGRADES", 10, GoldMuted, HorizontalAlignment.Left);
+        wrapper.AddChild(header);
 
-        // Inventory row: Bone Keys, Soul Vials, Soul Ankh
-        HBoxContainer inventoryRow = new()
+        PanelContainer trayPanel = new()
         {
+            Name = "PermanentItemsTray",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
-        inventoryRow.AddThemeConstantOverride("separation", 10);
-        activeContent.AddChild(inventoryRow);
+        trayPanel.AddThemeStyleboxOverride(
+            "panel",
+            CreatePanelStyle(StoneInsetBg, GoldMuted, 1, 1, 1, 1, 6, 8, 6));
+        wrapper.AddChild(trayPanel);
 
-        Label keyCountLabel = AddInventoryCounter(inventoryRow, _boneKeyTexture, "0");
-        Label vialCountLabel = AddInventoryCounter(inventoryRow, _soulVialTexture, "1");
-
-        Control spacer = new()
+        _permanentItemsRow = new HBoxContainer
         {
+            Name = "PermanentItemsRow",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
         };
-        inventoryRow.AddChild(spacer);
+        _permanentItemsRow.AddThemeConstantOverride("separation", 6);
+        trayPanel.AddChild(_permanentItemsRow);
 
-        TextureRect soulAnkhIcon = new()
+        for (int i = 0; i < PermanentItemDescriptors.Length; i++)
         {
-            Name = "SoulAnkhIcon",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Texture = _soulAnkhTexture,
-            CustomMinimumSize = new Vector2(20.0f, 20.0f),
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            Visible = false,
-            Modulate = GoldBright,
-        };
-        inventoryRow.AddChild(soulAnkhIcon);
-
-        // Active class/hex status strip (Bloodrage, Shadowstep, Stone Form, Hexed)
-        HBoxContainer statusBadgeRow = new()
-        {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Visible = false,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-        };
-        activeContent.AddChild(statusBadgeRow);
-
-        Label statusBadgeLabel = CreateStyledLabel(string.Empty, 10, GoldBright, HorizontalAlignment.Left);
-        statusBadgeLabel.ClipText = true;
-        statusBadgeLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        statusBadgeRow.AddChild(statusBadgeLabel);
-
-        // Timed Amulet badges row
-        HBoxContainer amuletRow = new()
-        {
-            Name = "AmuletRow",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Visible = false,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-        };
-        amuletRow.AddThemeConstantOverride("separation", 4);
-        activeContent.AddChild(amuletRow);
-
-        AmuletBadgeWidgets[] amuletBadges = new AmuletBadgeWidgets[AmuletDescriptors.Length];
-        for (int i = 0; i < AmuletDescriptors.Length; i++)
-        {
-            amuletBadges[i] = BuildAmuletBadge(i);
-            amuletRow.AddChild(amuletBadges[i].Container);
+            _permanentItemSlots[i] = BuildPermanentItemSlot(i);
+            _permanentItemsRow.AddChild(_permanentItemSlots[i].SlotPanel);
         }
 
-        // Dead / Soul Stone / Revive progress banner
-        PanelContainer fallenBanner = new()
-        {
-            Name = "FallenBanner",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            Visible = false,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-        };
-        fallenBanner.AddThemeStyleboxOverride(
-            "panel",
-            CreatePanelStyle(
-                new Color(0.14f, 0.08f, 0.12f, 0.94f),
-                new Color(0.54f, 0.36f, 0.62f, 0.90f),
-                1,
-                1,
-                1,
-                1,
-                4,
-                6,
-                3));
-        activeContent.AddChild(fallenBanner);
+        return wrapper;
+    }
 
-        VBoxContainer fallenVBox = new()
-        {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-        };
-        fallenVBox.AddThemeConstantOverride("separation", 3);
-        fallenBanner.AddChild(fallenVBox);
+    private PermanentItemSlotWidgets BuildPermanentItemSlot(int descriptorIndex)
+    {
+        PermanentItemDescriptor desc = PermanentItemDescriptors[descriptorIndex];
 
-        HBoxContainer fallenTopRow = new()
+        PanelContainer slotPanel = new()
+        {
+            Name = $"PermanentSlot_{desc.Kind}",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            TooltipText = desc.Tooltip,
+            CustomMinimumSize = new Vector2(42.0f, 42.0f),
+        };
+        StyleBoxFlat slotStyle = CreatePanelStyle(
+            new Color(0.065f, 0.058f, 0.082f, 0.96f),
+            SocketEmptyBorder,
+            borderWidthLeft: 2,
+            borderWidthTop: 2,
+            borderWidthRight: 2,
+            borderWidthBottom: 2,
+            cornerRadius: 5,
+            contentMarginH: 3,
+            contentMarginV: 3);
+        slotPanel.AddThemeStyleboxOverride("panel", slotStyle);
+
+        Control slotHost = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
-        fallenTopRow.AddThemeConstantOverride("separation", 5);
-        fallenVBox.AddChild(fallenTopRow);
+        slotPanel.AddChild(slotHost);
 
-        TextureRect soulStoneIcon = new()
+        TextureRect icon = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Texture = _soulStoneTexture,
-            CustomMinimumSize = new Vector2(16.0f, 16.0f),
+            Texture = _permanentItemTextures[descriptorIndex],
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            Visible = false,
+            Modulate = new Color(0.45f, 0.43f, 0.50f, 0.28f),
         };
-        fallenTopRow.AddChild(soulStoneIcon);
+        icon.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        slotHost.AddChild(icon);
 
-        Label fallenStatusLabel = CreateStyledLabel("FALLEN", 11, new Color(0.86f, 0.78f, 0.96f, 1.0f), HorizontalAlignment.Left);
-        fallenStatusLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        fallenTopRow.AddChild(fallenStatusLabel);
+        Label countBadge = CreateStyledLabel(string.Empty, 11, GoldBright, HorizontalAlignment.Right);
+        countBadge.VerticalAlignment = VerticalAlignment.Bottom;
+        countBadge.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        countBadge.Visible = false;
+        slotHost.AddChild(countBadge);
 
-        ProgressBar reviveProgressBar = new()
+        return new PermanentItemSlotWidgets
         {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            ShowPercentage = false,
-            CustomMinimumSize = new Vector2(0.0f, 6.0f),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            MinValue = 0.0,
-            MaxValue = 1.0,
-            Value = 0.0,
-            Visible = false,
-        };
-        reviveProgressBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneTrackBg, 2));
-        reviveProgressBar.AddThemeStyleboxOverride("fill", CreateFlatBox(ReviveBarFillColor, 2));
-        fallenVBox.AddChild(reviveProgressBar);
-
-        return new HeroCardWidgets
-        {
-            CardPanel = cardPanel,
-            CardStyle = cardStyle,
-            AccentStripe = accentStripe,
-            ActiveContent = activeContent,
-            EmptyContent = emptyContent,
-            EmptySlotLabel = emptySlotLabel,
-            PortraitFrame = portraitFrame,
-            PortraitFrameStyle = portraitFrameStyle,
-            PortraitTexture = portraitTexture,
-            LowHealthAlertIcon = lowHealthAlertIcon,
-            CardFlaskAlertIcon = cardFlaskAlertIcon,
-            PlayerNameLabel = playerNameLabel,
-            HeroClassLabel = heroClassLabel,
-            ScoreLabel = scoreLabel,
-            HpBar = hpBar,
-            HpBarFillStyle = hpFillStyle,
-            HpValueLabel = hpValueLabel,
-            KeyCountLabel = keyCountLabel,
-            VialCountLabel = vialCountLabel,
-            SoulAnkhIcon = soulAnkhIcon,
-            StatusBadgeRow = statusBadgeRow,
-            StatusBadgeLabel = statusBadgeLabel,
-            AmuletRow = amuletRow,
-            AmuletBadges = amuletBadges,
-            FallenBanner = fallenBanner,
-            SoulStoneIcon = soulStoneIcon,
-            FallenStatusLabel = fallenStatusLabel,
-            ReviveProgressBar = reviveProgressBar,
+            SlotPanel = slotPanel,
+            SlotStyle = slotStyle,
+            Icon = icon,
+            CountBadge = countBadge,
+            AccentColor = desc.AccentColor,
+            Kind = desc.Kind,
         };
     }
 
@@ -1013,20 +1361,20 @@ public partial class GameHud : CanvasLayer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Visible = false,
-            CustomMinimumSize = new Vector2(30.0f, 34.0f),
+            CustomMinimumSize = new Vector2(36.0f, 40.0f),
         };
         container.AddThemeStyleboxOverride(
             "panel",
             CreatePanelStyle(
-                StoneTrackBg,
-                desc.AccentColor with { A = 0.85f },
+                StoneDarkBg,
+                desc.AccentColor with { A = 0.88f },
                 1,
                 1,
                 1,
                 1,
+                4,
                 3,
-                2,
-                2));
+                3));
 
         VBoxContainer vbox = new()
         {
@@ -1040,7 +1388,7 @@ public partial class GameHud : CanvasLayer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Texture = _amuletTextures[descriptorIndex],
-            CustomMinimumSize = new Vector2(18.0f, 18.0f),
+            CustomMinimumSize = new Vector2(20.0f, 20.0f),
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
             SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
@@ -1051,7 +1399,7 @@ public partial class GameHud : CanvasLayer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             ShowPercentage = false,
-            CustomMinimumSize = new Vector2(24.0f, 4.0f),
+            CustomMinimumSize = new Vector2(28.0f, 4.0f),
             MinValue = 0.0,
             MaxValue = SimHeroState.DefaultAmuletDuration,
             Value = SimHeroState.DefaultAmuletDuration,
@@ -1072,31 +1420,77 @@ public partial class GameHud : CanvasLayer
         };
     }
 
-    private static Label AddInventoryCounter(HBoxContainer parent, Texture2D? texture, string initialText)
+    private static Label AddLabeledInventoryRow(
+        VBoxContainer parent,
+        Texture2D? texture,
+        string tooltipName,
+        string initialValue,
+        int iconSizePx)
+    {
+        HBoxContainer row = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            TooltipText = tooltipName,
+            Alignment = BoxContainer.AlignmentMode.Begin,
+        };
+        row.AddThemeConstantOverride("separation", 7);
+        parent.AddChild(row);
+
+        TextureRect icon = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Texture = texture,
+            CustomMinimumSize = new Vector2(iconSizePx, iconSizePx),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        row.AddChild(icon);
+
+        Label countLabel = CreateStyledLabel(initialValue, 16, TextPrimary, HorizontalAlignment.Right);
+        countLabel.CustomMinimumSize = new Vector2(28.0f, 0.0f);
+        countLabel.VerticalAlignment = VerticalAlignment.Center;
+        row.AddChild(countLabel);
+
+        return countLabel;
+    }
+
+    private static Label AddCompactCounter(HBoxContainer parent, Texture2D? texture, string initialText, int iconSizePx)
     {
         HBoxContainer pair = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        pair.AddThemeConstantOverride("separation", 4);
+        pair.AddThemeConstantOverride("separation", 3);
         parent.AddChild(pair);
 
         TextureRect icon = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Texture = texture,
-            CustomMinimumSize = new Vector2(18.0f, 18.0f),
+            CustomMinimumSize = new Vector2(iconSizePx, iconSizePx),
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         };
         pair.AddChild(icon);
 
-        Label countLabel = CreateStyledLabel(initialText, 13, TextPrimary, HorizontalAlignment.Left);
+        Label countLabel = CreateStyledLabel(initialText, 11, TextPrimary, HorizontalAlignment.Left);
         countLabel.VerticalAlignment = VerticalAlignment.Center;
         pair.AddChild(countLabel);
 
         return countLabel;
+    }
+
+    private static ColorRect CreateVerticalDivider()
+    {
+        return new ColorRect
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(2.0f, 62.0f),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            Color = GoldMuted with { A = 0.55f },
+        };
     }
 
     private static (PanelContainer Badge, TextureRect Icon) CreateAlertBadge(
@@ -1140,7 +1534,7 @@ public partial class GameHud : CanvasLayer
 
     private void UpdateResponsiveLayout(bool force)
     {
-        if (_sidebarPanel == null || _playfieldOverlay == null)
+        if (_playfieldOverlay == null || _bottomDockPanel == null)
         {
             return;
         }
@@ -1159,33 +1553,27 @@ public partial class GameHud : CanvasLayer
 
         _lastViewportSize = viewportSize;
 
-        float desiredPixels = Mathf.Clamp(
-            viewportSize.X * DefaultSidebarWidthRatio,
-            MinSidebarWidthPixels,
-            MaxSidebarWidthPixels);
-        float ratio = Mathf.Clamp(desiredPixels / viewportSize.X, 0.12f, 0.25f);
-
-        _cachedSidebarWidthPixels = desiredPixels;
-        _cachedSidebarWidthRatio = ratio;
-
-        _sidebarPanel.AnchorLeft = 1.0f - ratio;
-        _sidebarPanel.AnchorRight = 1.0f;
-        _sidebarPanel.OffsetLeft = 0.0f;
-        _sidebarPanel.OffsetRight = 0.0f;
-
-        _playfieldOverlay.AnchorLeft = 0.0f;
-        _playfieldOverlay.AnchorRight = 1.0f - ratio;
-        _playfieldOverlay.OffsetLeft = 0.0f;
-        _playfieldOverlay.OffsetRight = 0.0f;
-
-        // Scale portrait & boss bar proportionally for 720p..1080p+ 16:9 screens.
+        // Scale orbs, portrait, item sockets, and boss bar cleanly across 720p..1440p+ viewports.
         float scale = Mathf.Clamp(viewportSize.X / ReferenceViewportWidth, 0.68f, 1.25f);
-        float portraitSize = Mathf.Round(Mathf.Clamp(60.0f * scale, 42.0f, 68.0f));
-        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+
+        float orbDiameter = Mathf.Round(Mathf.Clamp(114.0f * scale, 78.0f, 124.0f));
+        _healthOrb?.SetOrbDiameter(orbDiameter);
+        _magicOrb?.SetOrbDiameter(orbDiameter);
+        _staminaOrb?.SetOrbDiameter(orbDiameter);
+        _cachedBottomBarHeightPixels = orbDiameter + 20.0f;
+
+        if (_localPortraitFrame != null)
         {
-            if (_heroCards[i] != null)
+            float portraitSize = Mathf.Round(Mathf.Clamp(68.0f * scale, 48.0f, 74.0f));
+            _localPortraitFrame.CustomMinimumSize = new Vector2(portraitSize, portraitSize);
+        }
+
+        float slotSize = Mathf.Round(Mathf.Clamp(52.0f * scale, 38.0f, 56.0f));
+        for (int i = 0; i < _permanentItemSlots.Length; i++)
+        {
+            if (_permanentItemSlots[i] != null)
             {
-                _heroCards[i].PortraitFrame.CustomMinimumSize = new Vector2(portraitSize, portraitSize);
+                _permanentItemSlots[i].SlotPanel.CustomMinimumSize = new Vector2(slotSize, slotSize);
             }
         }
 
@@ -1195,6 +1583,379 @@ public partial class GameHud : CanvasLayer
             _bossBarPanel.OffsetLeft = -halfBossWidth;
             _bossBarPanel.OffsetRight = halfBossWidth;
         }
+    }
+
+    private void UpdateLocalBottomHud(
+        int slot,
+        SimHeroState hero,
+        SimSoulStone soulStone,
+        bool isHexed,
+        bool snapOrbs)
+    {
+        if (_bottomDockPanel == null)
+        {
+            return;
+        }
+
+        _bottomDockPanel.Visible = hero.IsActive;
+        if (!hero.IsActive)
+        {
+            if (_floatingStatusRow != null)
+            {
+                _floatingStatusRow.Visible = false;
+            }
+
+            return;
+        }
+
+        HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
+        Color slotColor = GetSolidSlotColor(slot);
+
+        // Portrait & hero identity
+        if (_lastLocalPortraitClass != hero.HeroClass && _localPortraitTexture != null)
+        {
+            _lastLocalPortraitClass = hero.HeroClass;
+            int classIdx = (int)hero.HeroClass;
+            _localPortraitTexture.Texture = classIdx >= 0 && classIdx < _portraitTextures.Length
+                ? _portraitTextures[classIdx]
+                : null;
+        }
+
+        if (_localPortraitFrameStyle != null)
+        {
+            _localPortraitFrameStyle.BorderColor = slotColor;
+        }
+
+        if (_localPortraitTexture != null)
+        {
+            _localPortraitTexture.Modulate = hero.IsAlive
+                ? Colors.White
+                : new Color(0.42f, 0.40f, 0.46f, 0.82f);
+        }
+
+        if (_localNameLabel != null)
+        {
+            _localNameLabel.Text = string.IsNullOrEmpty(_playerNames[slot])
+                ? profile.DisplayName
+                : _playerNames[slot];
+        }
+
+        if (_localClassLabel != null)
+        {
+            _localClassLabel.Text = profile.Title;
+            _localClassLabel.AddThemeColorOverride("font_color", slotColor);
+        }
+
+        if (_localScoreLabel != null)
+        {
+            _localScoreLabel.Text = $"{hero.Score:N0}";
+        }
+
+        // Keys & Potions (left of Health orb)
+        if (_localKeyCountLabel != null)
+        {
+            _localKeyCountLabel.Text = $"{hero.Keys}";
+        }
+
+        if (_localVialCountLabel != null)
+        {
+            _localVialCountLabel.Text = $"{hero.Potions}";
+        }
+
+        if (_localCarryCapLabel != null)
+        {
+            _localCarryCapLabel.Text = $"{hero.CarriedItemCount} / {hero.CarryCapacity}";
+            _localCarryCapLabel.AddThemeColorOverride(
+                "font_color",
+                hero.HasInventorySpace ? TextMuted : HpCautionColor);
+        }
+
+        // Health Crystal Orb (Red) + unmistakable visual low-health warning
+        int maxHp = Math.Max(1, hero.MaxHealth);
+        int currentHp = Math.Clamp(hero.Health, 0, Math.Max(maxHp, hero.Health));
+        bool isLowHealth = hero.IsAlive && currentHp <= LowHealthThreshold;
+        bool isCriticalHealth = hero.IsAlive && currentHp <= CriticalHealthThreshold;
+
+        if (_healthOrb != null)
+        {
+            _healthOrb.SetInactive(!hero.IsAlive);
+            _healthOrb.SetValue(currentHp, Math.Max(maxHp, currentHp), $"{currentHp}", snapOrbs);
+
+            if (!hero.IsAlive)
+            {
+                _healthOrb.SetWarningPulse(0.0f);
+                _healthOrb.SetValueLabelColor(TextMuted);
+            }
+            else if (isCriticalHealth)
+            {
+                float pulse = ComputePulse(11.0f);
+                _healthOrb.SetWarningPulse(0.35f + 0.65f * pulse);
+                _healthOrb.SetValueLabelColor(TextPrimary.Lerp(HpCriticalColor, 0.45f + 0.55f * pulse));
+            }
+            else if (isLowHealth)
+            {
+                float pulse = ComputePulse(6.5f);
+                _healthOrb.SetWarningPulse(0.15f + 0.50f * pulse);
+                _healthOrb.SetValueLabelColor(TextPrimary.Lerp(HpCautionColor, 0.35f + 0.50f * pulse));
+            }
+            else
+            {
+                _healthOrb.SetWarningPulse(0.0f);
+                _healthOrb.SetValueLabelColor(TextPrimary);
+            }
+        }
+
+        // Subtle pulsing crimson dock trim when low/critical health so the warning stands out visually
+        if (_bottomDockStyle != null)
+        {
+            if (isCriticalHealth)
+            {
+                float pulse = ComputePulse(11.0f);
+                _bottomDockStyle.BorderColor = GoldTrim.Lerp(HpCriticalColor, 0.45f + 0.55f * pulse);
+            }
+            else if (isLowHealth)
+            {
+                float pulse = ComputePulse(6.5f);
+                _bottomDockStyle.BorderColor = GoldTrim.Lerp(HpCautionColor, 0.25f + 0.45f * pulse);
+            }
+            else
+            {
+                _bottomDockStyle.BorderColor = GoldTrim;
+            }
+        }
+
+        // Low-health flashing roast haunch icon on local portrait
+        if (_localLowHealthIcon != null)
+        {
+            _localLowHealthIcon.Visible = isLowHealth;
+            if (isLowHealth)
+            {
+                float speed = isCriticalHealth ? 10.5f : 6.0f;
+                float pulse = ComputePulse(speed);
+                _localLowHealthIcon.Modulate = new Color(1.0f, 1.0f, 1.0f, Mathf.Lerp(0.25f, 1.0f, pulse));
+            }
+        }
+
+        // Brief shattered flask flash on local portrait when local player shoots food
+        if (_localFlaskAlertIcon != null)
+        {
+            bool showLocalFlask = _shatteredFlaskTimer > 0.0f && _shatteredFlaskSlot == slot;
+            _localFlaskAlertIcon.Visible = showLocalFlask;
+            if (showLocalFlask)
+            {
+                float fadeOut = Mathf.Clamp(_shatteredFlaskTimer / 0.45f, 0.0f, 1.0f);
+                float flash = ComputePulse(12.0f);
+                _localFlaskAlertIcon.Modulate = new Color(1.0f, 1.0f, 1.0f, fadeOut * Mathf.Lerp(0.35f, 1.0f, flash));
+            }
+        }
+
+        // Magic Crystal Orb (Blue) — UI-ready, defaults to full when alive until gameplay resource lands
+        if (_magicOrb != null)
+        {
+            float magicVal = _hasExplicitMagicValue ? _magicCurrent : (hero.IsAlive ? _magicMax : 0.0f);
+            _magicOrb.SetInactive(!hero.IsAlive);
+            _magicOrb.SetValue(magicVal, _magicMax, $"{MathF.Round(magicVal):0}", snapOrbs);
+        }
+
+        // Stamina Crystal Orb (Green) — UI-ready, defaults to full when alive until gameplay resource lands
+        if (_staminaOrb != null)
+        {
+            float staminaVal = _hasExplicitStaminaValue ? _staminaCurrent : (hero.IsAlive ? _staminaMax : 0.0f);
+            _staminaOrb.SetInactive(!hero.IsAlive);
+            _staminaOrb.SetValue(staminaVal, _staminaMax, $"{MathF.Round(staminaVal):0}", snapOrbs);
+        }
+
+        // Permanent Items tray (right of the orbs)
+        for (int i = 0; i < _permanentItemSlots.Length; i++)
+        {
+            PermanentItemSlotWidgets itemSlot = _permanentItemSlots[i];
+            int count = GetPermanentItemCount(hero, itemSlot.Kind);
+            bool owned = count > 0;
+
+            if (owned)
+            {
+                itemSlot.SlotStyle.BorderColor = itemSlot.AccentColor with { A = 0.92f };
+                itemSlot.SlotStyle.BgColor = new Color(0.12f, 0.105f, 0.15f, 0.96f);
+                itemSlot.Icon.Modulate = Colors.White;
+
+                if (itemSlot.Kind == PermanentItemKind.SoulAnkh)
+                {
+                    itemSlot.CountBadge.Visible = true;
+                    itemSlot.CountBadge.Text = "★";
+                }
+                else
+                {
+                    itemSlot.CountBadge.Visible = true;
+                    itemSlot.CountBadge.Text = $"x{count}";
+                }
+            }
+            else
+            {
+                itemSlot.SlotStyle.BorderColor = SocketEmptyBorder;
+                itemSlot.SlotStyle.BgColor = new Color(0.055f, 0.048f, 0.070f, 0.90f);
+                itemSlot.Icon.Modulate = new Color(0.45f, 0.43f, 0.50f, 0.24f);
+                itemSlot.CountBadge.Visible = false;
+            }
+        }
+
+        // Floating status / timed amulets / fallen banner above the bottom dock
+        bool anyFloatingVisible = false;
+
+        if (_localStatusBadge != null && _localStatusLabel != null)
+        {
+            string statusText = BuildHeroStatusText(hero, isHexed);
+            bool hasStatus = statusText.Length > 0;
+            _localStatusBadge.Visible = hasStatus;
+            if (hasStatus)
+            {
+                anyFloatingVisible = true;
+                _localStatusLabel.Text = statusText;
+                _localStatusLabel.AddThemeColorOverride(
+                    "font_color",
+                    isHexed ? new Color(0.92f, 0.42f, 0.96f, 1.0f) : GoldBright);
+            }
+        }
+
+        bool anyAmuletActive = false;
+        for (int i = 0; i < AmuletDescriptors.Length; i++)
+        {
+            float remaining = GetAmuletTimer(hero, AmuletDescriptors[i].Kind);
+            AmuletBadgeWidgets badge = _localAmuletBadges[i];
+            bool active = hero.IsAlive && remaining > 0.0f;
+            badge.Container.Visible = active;
+            if (active)
+            {
+                anyAmuletActive = true;
+                badge.TimerBar.MaxValue = MathF.Max(SimHeroState.DefaultAmuletDuration, remaining);
+                badge.TimerBar.Value = remaining;
+                badge.TimerLabel.Text = $"{MathF.Ceiling(remaining):0}s";
+            }
+        }
+
+        if (_localAmuletRow != null)
+        {
+            _localAmuletRow.Visible = anyAmuletActive;
+            if (anyAmuletActive)
+            {
+                anyFloatingVisible = true;
+            }
+        }
+
+        if (_localFallenBanner != null
+            && _localSoulStoneIcon != null
+            && _localFallenStatusLabel != null
+            && _localReviveProgressBar != null)
+        {
+            bool isFallen = !hero.IsAlive;
+            _localFallenBanner.Visible = isFallen;
+            if (isFallen)
+            {
+                anyFloatingVisible = true;
+                bool hasSoulStone = soulStone.IsActive;
+                _localSoulStoneIcon.Visible = hasSoulStone;
+                _localReviveProgressBar.Visible = hasSoulStone;
+
+                if (hasSoulStone)
+                {
+                    float progress = soulStone.ReviveProgress;
+                    _localReviveProgressBar.Value = progress;
+                    _localFallenStatusLabel.Text = soulStone.ReviveTicks > 0
+                        ? $"REVIVING {(int)MathF.Round(progress * 100.0f)}%"
+                        : "SOUL STONE";
+                }
+                else
+                {
+                    _localFallenStatusLabel.Text = "FALLEN";
+                }
+            }
+        }
+
+        if (_floatingStatusRow != null)
+        {
+            _floatingStatusRow.Visible = anyFloatingVisible;
+        }
+    }
+
+    private void UpdateTeammateCard(int slot, SimHeroState hero, SimSoulStone soulStone)
+    {
+        TeammateCardWidgets card = _teammateCards[slot];
+        HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
+
+        if (card.LastPortraitClass != hero.HeroClass)
+        {
+            card.LastPortraitClass = hero.HeroClass;
+            int classIdx = (int)hero.HeroClass;
+            card.PortraitTexture.Texture = classIdx >= 0 && classIdx < _portraitTextures.Length
+                ? _portraitTextures[classIdx]
+                : null;
+        }
+
+        card.NameLabel.Text = string.IsNullOrEmpty(_playerNames[slot])
+            ? profile.DisplayName
+            : _playerNames[slot];
+
+        int maxHp = Math.Max(1, hero.MaxHealth);
+        int currentHp = Math.Clamp(hero.Health, 0, Math.Max(maxHp, hero.Health));
+        card.HpBar.MaxValue = Math.Max(maxHp, currentHp);
+        card.HpBar.Value = currentHp;
+        card.HpValueLabel.Text = hero.IsAlive ? $"{currentHp}" : "FALLEN";
+
+        if (!hero.IsAlive)
+        {
+            card.HpBarFillStyle.BgColor = new Color(0.32f, 0.28f, 0.36f, 1.0f);
+            card.PortraitTexture.Modulate = new Color(0.42f, 0.40f, 0.46f, 0.82f);
+        }
+        else if (currentHp <= CriticalHealthThreshold)
+        {
+            float pulse = ComputePulse(9.0f);
+            card.HpBarFillStyle.BgColor = HpCriticalColor.Lerp(new Color(1.0f, 0.46f, 0.24f, 1.0f), 0.35f * pulse);
+            card.PortraitTexture.Modulate = Colors.White;
+        }
+        else if (currentHp <= LowHealthThreshold)
+        {
+            card.HpBarFillStyle.BgColor = HpCautionColor;
+            card.PortraitTexture.Modulate = Colors.White;
+        }
+        else
+        {
+            card.HpBarFillStyle.BgColor = HpHealthyColor;
+            card.PortraitTexture.Modulate = Colors.White;
+        }
+
+        bool isLowHealth = hero.IsAlive && currentHp <= LowHealthThreshold;
+        card.LowHealthAlertIcon.Visible = isLowHealth;
+        if (isLowHealth)
+        {
+            float speed = currentHp <= CriticalHealthThreshold ? 10.5f : 6.0f;
+            float pulse = ComputePulse(speed);
+            card.LowHealthAlertIcon.Modulate = new Color(1.0f, 1.0f, 1.0f, Mathf.Lerp(0.20f, 1.0f, pulse));
+        }
+
+        card.KeyCountLabel.Text = $"{hero.Keys}";
+        card.VialCountLabel.Text = $"{hero.Potions}";
+
+        bool showRevive = !hero.IsAlive && soulStone.IsActive;
+        card.SoulStoneIcon.Visible = showRevive;
+        card.ReviveProgressBar.Visible = showRevive;
+        if (showRevive)
+        {
+            card.ReviveProgressBar.Value = soulStone.ReviveProgress;
+        }
+    }
+
+    private static int GetPermanentItemCount(SimHeroState hero, PermanentItemKind kind)
+    {
+        return kind switch
+        {
+            PermanentItemKind.IronbarkDraught => hero.IronbarkStacks,
+            PermanentItemKind.ArcaneDraught => hero.ArcaneStacks,
+            PermanentItemKind.OgresDraught => hero.OgresStacks,
+            PermanentItemKind.QuicksilverDraught => hero.QuicksilverStacks,
+            PermanentItemKind.BerserkersDraught => hero.BerserkersStacks,
+            PermanentItemKind.MulesSatchel => hero.MulesSatchelStacks,
+            PermanentItemKind.SoulAnkh => hero.HasSoulAnkh ? 1 : 0,
+            _ => 0,
+        };
     }
 
     private static void ScanBossAndReaperState(
@@ -1346,170 +2107,6 @@ public partial class GameHud : CanvasLayer
         }
     }
 
-    private void UpdateHeroCard(
-        int slot,
-        SimHeroState hero,
-        SimSoulStone soulStone,
-        bool isLocal,
-        bool isHexed)
-    {
-        HeroCardWidgets card = _heroCards[slot];
-        Color slotColor = GetSolidSlotColor(slot);
-
-        if (card.LastActiveState != hero.IsActive || card.LastLocalState != isLocal)
-        {
-            card.LastActiveState = hero.IsActive;
-            card.LastLocalState = isLocal;
-
-            card.ActiveContent.Visible = hero.IsActive;
-            card.EmptyContent.Visible = !hero.IsActive;
-
-            if (!hero.IsActive)
-            {
-                card.CardStyle.BgColor = StoneCardInactiveBg;
-                card.CardStyle.BorderColor = new Color(0.26f, 0.24f, 0.30f, 0.72f);
-                card.AccentStripe.Color = slotColor with { A = 0.22f };
-            }
-            else
-            {
-                card.CardStyle.BgColor = isLocal ? StoneCardLocalBg : StoneCardBg;
-                card.CardStyle.BorderColor = isLocal ? GoldBright : slotColor with { A = 0.80f };
-                card.AccentStripe.Color = slotColor;
-                card.PortraitFrameStyle.BorderColor = slotColor;
-            }
-        }
-
-        if (!hero.IsActive)
-        {
-            return;
-        }
-
-        HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
-
-        if (card.LastPortraitClass != hero.HeroClass)
-        {
-            card.LastPortraitClass = hero.HeroClass;
-            int classIdx = (int)hero.HeroClass;
-            card.PortraitTexture.Texture = classIdx >= 0 && classIdx < _portraitTextures.Length
-                ? _portraitTextures[classIdx]
-                : null;
-        }
-
-        string displayName = string.IsNullOrEmpty(_playerNames[slot])
-            ? profile.DisplayName
-            : _playerNames[slot];
-        card.PlayerNameLabel.Text = isLocal ? $"{displayName} ★" : displayName;
-        card.HeroClassLabel.Text = profile.Title;
-        card.ScoreLabel.Text = $"{hero.Score:N0}";
-
-        // Health bar & numeric HP
-        int maxHp = Math.Max(1, hero.MaxHealth);
-        int currentHp = Math.Clamp(hero.Health, 0, Math.Max(maxHp, hero.Health));
-        card.HpBar.MaxValue = Math.Max(maxHp, currentHp);
-        card.HpBar.Value = currentHp;
-        card.HpValueLabel.Text = $"{currentHp}";
-
-        if (!hero.IsAlive)
-        {
-            card.HpBarFillStyle.BgColor = new Color(0.32f, 0.28f, 0.36f, 1.0f);
-            card.PortraitTexture.Modulate = new Color(0.42f, 0.40f, 0.46f, 0.82f);
-        }
-        else if (currentHp <= CriticalHealthThreshold)
-        {
-            float critPulse = ComputePulse(9.0f);
-            card.HpBarFillStyle.BgColor = HpCriticalColor.Lerp(new Color(1.0f, 0.46f, 0.24f, 1.0f), 0.35f * critPulse);
-            card.PortraitTexture.Modulate = Colors.White;
-        }
-        else if (currentHp <= LowHealthThreshold)
-        {
-            card.HpBarFillStyle.BgColor = HpCautionColor;
-            card.PortraitTexture.Modulate = Colors.White;
-        }
-        else
-        {
-            card.HpBarFillStyle.BgColor = HpHealthyColor;
-            card.PortraitTexture.Modulate = Colors.White;
-        }
-
-        // Non-text Low Health flashing icon inside affected hero card
-        bool isLowHealth = hero.IsAlive && currentHp <= LowHealthThreshold;
-        card.LowHealthAlertIcon.Visible = isLowHealth;
-        if (isLowHealth)
-        {
-            float speed = currentHp <= CriticalHealthThreshold ? 10.5f : 6.0f;
-            float pulse = ComputePulse(speed);
-            card.LowHealthAlertIcon.Modulate = new Color(1.0f, 1.0f, 1.0f, Mathf.Lerp(0.20f, 1.0f, pulse));
-        }
-
-        // Non-text Shattered Flask flash on shooter's card
-        bool showCardFlask = _shatteredFlaskTimer > 0.0f && _shatteredFlaskSlot == slot;
-        card.CardFlaskAlertIcon.Visible = showCardFlask;
-        if (showCardFlask)
-        {
-            float fadeOut = Mathf.Clamp(_shatteredFlaskTimer / 0.45f, 0.0f, 1.0f);
-            float flash = ComputePulse(12.0f);
-            card.CardFlaskAlertIcon.Modulate = new Color(1.0f, 1.0f, 1.0f, fadeOut * Mathf.Lerp(0.35f, 1.0f, flash));
-        }
-
-        // Carried Keys, Soul Vials, Soul Ankh
-        card.KeyCountLabel.Text = $"{hero.Keys}";
-        card.VialCountLabel.Text = $"{hero.Potions}";
-        card.SoulAnkhIcon.Visible = hero.HasSoulAnkh;
-
-        // Compact class buff / hex status line
-        string statusText = BuildHeroStatusText(hero, isHexed);
-        card.StatusBadgeRow.Visible = statusText.Length > 0;
-        if (statusText.Length > 0)
-        {
-            card.StatusBadgeLabel.Text = statusText;
-            card.StatusBadgeLabel.AddThemeColorOverride(
-                "font_color",
-                isHexed ? new Color(0.92f, 0.42f, 0.96f, 1.0f) : GoldBright);
-        }
-
-        // Active timed amulet icons with remaining duration bars & text
-        bool anyAmuletActive = false;
-        for (int i = 0; i < AmuletDescriptors.Length; i++)
-        {
-            float remaining = GetAmuletTimer(hero, AmuletDescriptors[i].Kind);
-            AmuletBadgeWidgets badge = card.AmuletBadges[i];
-            bool active = hero.IsAlive && remaining > 0.0f;
-            badge.Container.Visible = active;
-            if (active)
-            {
-                anyAmuletActive = true;
-                badge.TimerBar.MaxValue = MathF.Max(SimHeroState.DefaultAmuletDuration, remaining);
-                badge.TimerBar.Value = remaining;
-                badge.TimerLabel.Text = $"{MathF.Ceiling(remaining):0}s";
-            }
-        }
-
-        card.AmuletRow.Visible = anyAmuletActive;
-
-        // Dead / Soul Stone / Revive progress state
-        bool isFallen = !hero.IsAlive;
-        card.FallenBanner.Visible = isFallen;
-        if (isFallen)
-        {
-            bool hasSoulStone = soulStone.IsActive;
-            card.SoulStoneIcon.Visible = hasSoulStone;
-            card.ReviveProgressBar.Visible = hasSoulStone;
-
-            if (hasSoulStone)
-            {
-                float progress = soulStone.ReviveProgress;
-                card.ReviveProgressBar.Value = progress;
-                card.FallenStatusLabel.Text = soulStone.ReviveTicks > 0
-                    ? $"REVIVING {(int)MathF.Round(progress * 100.0f)}%"
-                    : "SOUL STONE";
-            }
-            else
-            {
-                card.FallenStatusLabel.Text = "FALLEN";
-            }
-        }
-    }
-
     private static string BuildHeroStatusText(SimHeroState hero, bool isHexed)
     {
         if (!hero.IsAlive)
@@ -1616,18 +2213,24 @@ public partial class GameHud : CanvasLayer
         Color? borderColor = null,
         int borderWidth = 0)
     {
-        return new StyleBoxFlat
+        StyleBoxFlat box = new()
         {
             BgColor = bgColor,
-            BorderColor = borderColor ?? Colors.Transparent,
-            BorderWidthLeft = borderWidth,
-            BorderWidthTop = borderWidth,
-            BorderWidthRight = borderWidth,
-            BorderWidthBottom = borderWidth,
             CornerRadiusTopLeft = cornerRadius,
             CornerRadiusTopRight = cornerRadius,
             CornerRadiusBottomLeft = cornerRadius,
             CornerRadiusBottomRight = cornerRadius,
         };
+
+        if (borderColor.HasValue && borderWidth > 0)
+        {
+            box.BorderColor = borderColor.Value;
+            box.BorderWidthLeft = borderWidth;
+            box.BorderWidthTop = borderWidth;
+            box.BorderWidthRight = borderWidth;
+            box.BorderWidthBottom = borderWidth;
+        }
+
+        return box;
     }
 }
