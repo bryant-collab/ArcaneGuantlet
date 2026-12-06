@@ -19,6 +19,7 @@ public enum BindableAction
     Melee = 5,
     Potion = 6,
     Drop = 7,
+    Pause = 8,
 }
 
 /// <summary>
@@ -96,6 +97,7 @@ public readonly record struct InputBinding(InputBindingKind Kind, long Code)
             return key switch
             {
                 Key.Space => "Space",
+                Key.Escape => "Esc",
                 Key.Up => "Up",
                 Key.Down => "Down",
                 Key.Left => "Left",
@@ -249,6 +251,11 @@ public sealed class KeybindStore
             "Drop Item",
             "B / X",
             new ActionBindingPair(InputBinding.FromKey(Key.G), InputBinding.FromKey(Key.R))),
+        new(
+            BindableAction.Pause,
+            "Pause / Menu",
+            "Start",
+            new ActionBindingPair(InputBinding.FromKey(Key.Escape), InputBinding.None)),
     };
 
     public static IReadOnlyList<BindableActionMetadata> Actions => ActionDefinitions;
@@ -494,10 +501,11 @@ public sealed class KeybindStore
         string meleeSummary = GetBindings(BindableAction.Melee).GetShortSummary();
         string potionSummary = FormatPrimaryOrSecondary(BindableAction.Potion);
         string dropSummary = FormatPrimaryOrSecondary(BindableAction.Drop);
+        string pauseSummary = FormatPrimaryOrSecondary(BindableAction.Pause);
 
         return $"{moveSummary} / Left Stick: Move   •   Mouse / Right Stick: Aim   •   " +
             $"{fireSummary} / RT: Ranged   •   {meleeSummary}: Melee   •   " +
-            $"{potionSummary}: Soul Vial   •   {dropSummary}: Drop Item";
+            $"{potionSummary}: Soul Vial   •   {dropSummary}: Drop Item   •   {pauseSummary}: Menu";
     }
 
     private string FormatMoveSummary()

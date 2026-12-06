@@ -17,6 +17,7 @@ public enum AppFlowState : byte
     Lobby = 1,
     Playing = 2,
     GameOver = 3,
+    Paused = 4,
 }
 
 /// <summary>
@@ -47,6 +48,7 @@ public partial class GameRoot : Node3D
     public MainMenu? MainMenu { get; private set; }
     public LobbyScreen? LobbyScreen { get; private set; }
     public GameOverScreen? GameOverScreen { get; private set; }
+    public PauseMenu? PauseMenu { get; private set; }
     public ENetTransport? Transport { get; private set; }
     public LobbyNetSession? LobbySession { get; private set; }
     public MatchNetSession? MatchSession { get; private set; }
@@ -141,6 +143,7 @@ public partial class GameRoot : Node3D
     private bool _prevKeyContinueAccept;
     private bool _prevKeyContinueDecline;
     private bool _prevKeyPause;
+    private bool _prevPauseActionDown;
 
     private readonly record struct ProjectileVisualPart(
         Mesh Mesh,
@@ -313,6 +316,11 @@ public partial class GameRoot : Node3D
         GameOverScreen.Visible = false;
         _menuLayer.AddChild(GameOverScreen);
 
+        PauseMenu = InstantiateSceneOrDefault<PauseMenu>("res://scenes/UI/PauseMenu.tscn");
+        PauseMenu.Name = "PauseMenu";
+        PauseMenu.Visible = false;
+        _menuLayer.AddChild(PauseMenu);
+
         Transport = new ENetTransport();
         LobbySession = new LobbyNetSession(Transport);
         LobbySession.LobbyStateChanged += OnLobbyNetworkStateChanged;
@@ -345,6 +353,9 @@ public partial class GameRoot : Node3D
         GameOverScreen.PlayAgainRequested += RestartCurrentMatch;
         GameOverScreen.ReturnToTitleRequested += ShowMainMenu;
         GameOverScreen.ContinueEndlessRequested += ContinueEndlessFromVictoryScreen;
+
+        PauseMenu.ResumeRequested += ResumeSinglePlayer;
+        PauseMenu.MainMenuRequested += OnPauseMainMenuRequested;
 
         ShowMainMenu();
     }
@@ -388,6 +399,20 @@ public partial class GameRoot : Node3D
             return;
         }
 
+        bool pauseActionDown = IsPauseActionDown();
+        bool pauseActionJustPressed = pauseActionDown && !_prevPauseActionDown;
+        _prevPauseActionDown = pauseActionDown;
+
+        if (FlowState == AppFlowState.Paused)
+        {
+            if (pauseActionJustPressed)
+            {
+                ResumeSinglePlayer();
+            }
+
+            return;
+        }
+
         if (FlowState != AppFlowState.Playing)
         {
             if (FlowState == AppFlowState.GameOver && IsOnlineMatch && MatchSession!.IsHost)
@@ -397,6 +422,25 @@ public partial class GameRoot : Node3D
             }
 
             return;
+        }
+
+        if (pauseActionJustPressed)
+        {
+            if (IsOnlineMatch)
+            {
+                Audio?.PlaySfx(SfxId.UiClick);
+                ShowMainMenu();
+                return;
+            }
+
+            if (!Simulation.IsAwaitingSoloContinue
+                && !Simulation.IsCampaignVictoryPromptActive
+                && !Simulation.IsRunOver
+                && !Simulation.IsRunVictoryComplete)
+            {
+                PauseSinglePlayer();
+                return;
+            }
         }
 
         int localSlot = ActiveLocalSlot;
@@ -527,9 +571,11 @@ public partial class GameRoot : Node3D
         MatchSession?.EndMatch(sendGracefulLeave: true);
         LobbySession?.LeaveLobby(disconnectTransport: true);
         FlowState = AppFlowState.MainMenu;
+        _prevPauseActionDown = IsPauseActionDown();
         if (Hud != null) Hud.Visible = false;
         if (LobbyScreen != null) LobbyScreen.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (PauseMenu != null) PauseMenu.Visible = false;
         if (MainMenu != null)
         {
             MainMenu.RefreshHighScores(HighScores);
@@ -558,6 +604,7 @@ public partial class GameRoot : Node3D
             MainMenu.Visible = false;
             if (Hud != null) Hud.Visible = false;
             if (GameOverScreen != null) GameOverScreen.Visible = false;
+            if (PauseMenu != null) PauseMenu.Visible = false;
             if (LobbyScreen != null)
             {
                 LobbyScreen.ConfigureForMode(isOnlineCoop: false, isHost: true);
@@ -573,6 +620,7 @@ public partial class GameRoot : Node3D
         if (Hud != null) Hud.Visible = false;
         if (MainMenu != null) MainMenu.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (PauseMenu != null) PauseMenu.Visible = false;
         if (LobbyScreen != null)
         {
             LobbyScreen.ConfigureForMode(isOnlineCoop: true, isHost: true);
@@ -820,6 +868,7 @@ public partial class GameRoot : Node3D
         if (MainMenu != null) MainMenu.Visible = false;
         if (LobbyScreen != null) LobbyScreen.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (PauseMenu != null) PauseMenu.Visible = false;
         if (Hud != null)
         {
             Hud.SetPlayerNames(_playerNames);
@@ -828,7 +877,62 @@ public partial class GameRoot : Node3D
         }
 
         FlowState = AppFlowState.Playing;
+        _prevPauseActionDown = IsPauseActionDown();
         Audio?.UpdateFromSimulation(Simulation, localSlot, 0.0);
+    }
+
+    public void PauseSinglePlayer()
+    {
+        if (FlowState != AppFlowState.Playing || IsOnlineMatch)
+        {
+            return;
+        }
+
+        FlowState = AppFlowState.Paused;
+        _simAccumulator = 0.0;
+        InputGatherer?.ConsumeLatchedEdges();
+        Audio?.PlaySfx(SfxId.UiClick);
+        PauseMenu?.ShowPauseMenu(Keybinds.GetBindings(BindableAction.Pause).GetShortSummary());
+    }
+
+    public void ResumeSinglePlayer()
+    {
+        if (FlowState != AppFlowState.Paused)
+        {
+            return;
+        }
+
+        if (PauseMenu != null) PauseMenu.Visible = false;
+        _simAccumulator = 0.0;
+        InputGatherer?.ConsumeLatchedEdges();
+        _prevPauseActionDown = IsPauseActionDown();
+        FlowState = AppFlowState.Playing;
+        Audio?.PlaySfx(SfxId.UiClick);
+    }
+
+    private void OnPauseMainMenuRequested()
+    {
+        Audio?.PlaySfx(SfxId.UiClick);
+        ShowMainMenu();
+    }
+
+    private bool IsPauseActionDown()
+    {
+        if (Keybinds.IsActionPressed(BindableAction.Pause))
+        {
+            return true;
+        }
+
+        Godot.Collections.Array<int> joypads = Input.GetConnectedJoypads();
+        for (int i = 0; i < joypads.Count; i++)
+        {
+            if (Input.IsJoyButtonPressed(joypads[i], JoyButton.Start))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void RestartCurrentMatch()
@@ -893,6 +997,7 @@ public partial class GameRoot : Node3D
 
         _gameOverShownForCurrentRun = true;
         FlowState = AppFlowState.GameOver;
+        if (PauseMenu != null) PauseMenu.Visible = false;
 
         int localSlot = ActiveLocalSlot;
         SimHeroState localHero = Simulation.Heroes[localSlot];
@@ -1614,6 +1719,7 @@ public partial class GameRoot : Node3D
         if (MainMenu != null) MainMenu.Visible = false;
         if (LobbyScreen != null) LobbyScreen.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (PauseMenu != null) PauseMenu.Visible = false;
         if (Hud != null)
         {
             Hud.SetPlayerNames(_playerNames);
@@ -1622,6 +1728,7 @@ public partial class GameRoot : Node3D
         }
 
         FlowState = AppFlowState.Playing;
+        _prevPauseActionDown = IsPauseActionDown();
         Audio?.UpdateFromSimulation(Simulation, localSlot, 0.0);
     }
 

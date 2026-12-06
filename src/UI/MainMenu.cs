@@ -105,7 +105,7 @@ public partial class MainMenu : Control
         if (@event is InputEventKey keyEvent && keyEvent.Pressed && !keyEvent.Echo)
         {
             GetViewport().SetInputAsHandled();
-            if (keyEvent.Keycode == Key.Escape)
+            if (keyEvent.Keycode == Key.Escape && _listeningAction != BindableAction.Pause)
             {
                 CancelRebindCapture("Rebinding cancelled.");
                 return;
@@ -748,7 +748,10 @@ public partial class MainMenu : Control
 
         BindableActionMetadata meta = KeybindStore.GetMetadata(action);
         string slotName = isSecondary ? "Secondary" : "Primary";
-        SetKeybindHint($"Listening for '{meta.DisplayName}' ({slotName})... Press a key or mouse button, or ESC to cancel.", isHighlight: true);
+        string prompt = action == BindableAction.Pause
+            ? $"Listening for '{meta.DisplayName}' ({slotName})... Press any key or mouse button (including ESC)."
+            : $"Listening for '{meta.DisplayName}' ({slotName})... Press a key or mouse button, or ESC to cancel.";
+        SetKeybindHint(prompt, isHighlight: true);
         RefreshKeybindUi();
     }
 
