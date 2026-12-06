@@ -26,15 +26,31 @@ public partial class MainMenu : Control
     public bool UseInlineSoloSetup { get; set; } = true;
 
     public HighScoreStore HighScoreStore { get; private set; } = new();
+    public KeybindStore KeybindStore { get; private set; } = new();
 
     private Control? _mainView;
     private Control? _soloView;
     private Control? _highScoresView;
+    private Control? _keybindsView;
     private Label? _statusLabel;
+    private Label? _footerLabel;
     private LineEdit? _soloNameInput;
     private VBoxContainer? _highScoreRowsContainer;
     private Button? _clearScoresButton;
     private bool _confirmClearArmed;
+
+    private Label? _keybindHintLabel;
+    private readonly Dictionary<BindableAction, KeybindRowControls> _keybindRows = new();
+    private BindableAction? _listeningAction;
+    private bool _listeningSecondary;
+    private ulong _listenStartedFrame;
+
+    private sealed class KeybindRowControls
+    {
+        public required Button PrimaryButton { get; init; }
+        public required Button SecondaryButton { get; init; }
+        public required Button ClearSecondaryButton { get; init; }
+    }
 
     private HeroClass _selectedSoloHero = HeroClass.Grokk;
     private readonly Dictionary<HeroClass, PanelContainer> _soloHeroCards = new();
@@ -57,8 +73,82 @@ public partial class MainMenu : Control
         MouseFilter = MouseFilterEnum.Stop;
 
         HighScoreStore.Load();
+        KeybindStore.Load();
+        KeybindStore.Changed += OnKeybindsChanged;
         BuildUi();
         ShowMainPanel();
+    }
+
+    public override void _ExitTree()
+    {
+        KeybindStore.Changed -= OnKeybindsChanged;
+    }
+
+    public override void _Input(InputEvent @event)
+    {
+        if (_keybindsView == null || !_keybindsView.Visible)
+        {
+            return;
+        }
+
+        if (!_listeningAction.HasValue)
+        {
+            if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
+            {
+                ShowMainPanel();
+                GetViewport().SetInputAsHandled();
+            }
+
+            return;
+        }
+
+        if (@event is InputEventKey keyEvent && keyEvent.Pressed && !keyEvent.Echo)
+        {
+            GetViewport().SetInputAsHandled();
+            if (keyEvent.Keycode == Key.Escape)
+            {
+                CancelRebindCapture("Rebinding cancelled.");
+                return;
+            }
+
+            InputBinding binding = InputBinding.FromKey(keyEvent.Keycode);
+            if (!binding.IsEmpty)
+            {
+                CompleteRebindCapture(binding);
+            }
+
+            return;
+        }
+
+        if (@event is InputEventMouseButton mouseEvent && mouseEvent.Pressed)
+        {
+            if (Engine.GetProcessFrames() == _listenStartedFrame)
+            {
+                return;
+            }
+
+            InputBinding binding = InputBinding.FromMouseButton(mouseEvent.ButtonIndex);
+            if (!binding.IsEmpty)
+            {
+                GetViewport().SetInputAsHandled();
+                CompleteRebindCapture(binding);
+            }
+        }
+    }
+
+    public void SetKeybindStore(KeybindStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        if (ReferenceEquals(KeybindStore, store))
+        {
+            RefreshKeybindUi();
+            return;
+        }
+
+        KeybindStore.Changed -= OnKeybindsChanged;
+        KeybindStore = store;
+        KeybindStore.Changed += OnKeybindsChanged;
+        RefreshKeybindUi();
     }
 
     public void RefreshHighScores(HighScoreStore? store = null)
@@ -77,24 +167,29 @@ public partial class MainMenu : Control
 
     public void ShowMainPanel()
     {
+        CancelRebindCapture();
         _confirmClearArmed = false;
         UpdateClearButtonLabel();
         if (_mainView != null) _mainView.Visible = true;
         if (_soloView != null) _soloView.Visible = false;
         if (_highScoresView != null) _highScoresView.Visible = false;
+        if (_keybindsView != null) _keybindsView.Visible = false;
     }
 
     public void ShowSoloSetupPanel()
     {
+        CancelRebindCapture();
         if (_mainView != null) _mainView.Visible = false;
         if (_soloView != null) _soloView.Visible = true;
         if (_highScoresView != null) _highScoresView.Visible = false;
+        if (_keybindsView != null) _keybindsView.Visible = false;
         UpdateSoloHeroCardHighlights();
         _soloNameInput?.GrabFocus();
     }
 
     public void ShowHighScoresPanel()
     {
+        CancelRebindCapture();
         _confirmClearArmed = false;
         UpdateClearButtonLabel();
         HighScoreStore.Load();
@@ -103,6 +198,19 @@ public partial class MainMenu : Control
         if (_mainView != null) _mainView.Visible = false;
         if (_soloView != null) _soloView.Visible = false;
         if (_highScoresView != null) _highScoresView.Visible = true;
+        if (_keybindsView != null) _keybindsView.Visible = false;
+    }
+
+    public void ShowKeybindsPanel()
+    {
+        CancelRebindCapture();
+        RefreshKeybindUi();
+        SetKeybindHint("Click any binding slot to rebind (Keyboard or Mouse). Press ESC to cancel.", isHighlight: false);
+
+        if (_mainView != null) _mainView.Visible = false;
+        if (_soloView != null) _soloView.Visible = false;
+        if (_highScoresView != null) _highScoresView.Visible = false;
+        if (_keybindsView != null) _keybindsView.Visible = true;
     }
 
     public void ShowStatusMessage(string message, bool isError = false)
@@ -207,18 +315,22 @@ public partial class MainMenu : Control
         _highScoresView.Visible = false;
         centerStage.AddChild(_highScoresView);
 
+        _keybindsView = BuildKeybindsView();
+        _keybindsView.Visible = false;
+        centerStage.AddChild(_keybindsView);
+
         // Controls footer
         PanelContainer footerPanel = CreateStonePanel(PanelRecessed, BorderBronze, 1, 8, 6);
         rootColumn.AddChild(footerPanel);
 
-        Label footerLabel = new()
+        _footerLabel = new Label
         {
-            Text = "WASD / Left Stick: Move   •   Mouse / Right Stick: Aim   •   LMB / RT: Ranged   •   RMB / E: Melee   •   Q: Soul Vial   •   G: Drop Item",
+            Text = KeybindStore.FormatControlsFooter(),
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        footerLabel.AddThemeFontSizeOverride("font_size", 13);
-        footerLabel.AddThemeColorOverride("font_color", TextMuted);
-        footerPanel.AddChild(footerLabel);
+        _footerLabel.AddThemeFontSizeOverride("font_size", 13);
+        _footerLabel.AddThemeColorOverride("font_color", TextMuted);
+        footerPanel.AddChild(_footerLabel);
     }
 
     private Control BuildMainView()
@@ -253,6 +365,10 @@ public partial class MainMenu : Control
         Button highScoresBtn = CreateStyledButton("HIGH SCORES");
         highScoresBtn.Pressed += ShowHighScoresPanel;
         vbox.AddChild(highScoresBtn);
+
+        Button keybindsBtn = CreateStyledButton("KEYBINDS");
+        keybindsBtn.Pressed += ShowKeybindsPanel;
+        vbox.AddChild(keybindsBtn);
 
         Button quitBtn = CreateStyledButton("QUIT", isDanger: true);
         quitBtn.Pressed += () => QuitRequested?.Invoke();
@@ -489,6 +605,310 @@ public partial class MainMenu : Control
         return card;
     }
 
+    private Control BuildKeybindsView()
+    {
+        PanelContainer card = CreateStonePanel(PanelStone, BorderGold, 2, 24, 18);
+        card.CustomMinimumSize = new Vector2(860, 470);
+
+        VBoxContainer vbox = new();
+        vbox.AddThemeConstantOverride("separation", 10);
+        card.AddChild(vbox);
+
+        Label heading = new()
+        {
+            Text = "CONTROLS & KEYBINDS",
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        heading.AddThemeFontSizeOverride("font_size", 24);
+        heading.AddThemeColorOverride("font_color", TextGold);
+        vbox.AddChild(heading);
+
+        _keybindHintLabel = new Label
+        {
+            Text = "Click any binding slot to rebind (Keyboard or Mouse). Press ESC to cancel.",
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _keybindHintLabel.AddThemeFontSizeOverride("font_size", 14);
+        _keybindHintLabel.AddThemeColorOverride("font_color", TextMuted);
+        vbox.AddChild(_keybindHintLabel);
+
+        // Column headers
+        HBoxContainer headerRow = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        headerRow.AddThemeConstantOverride("separation", 10);
+        headerRow.AddChild(MakeCell("ACTION", 220, TextGold, 13, HorizontalAlignment.Left, expand: true));
+        headerRow.AddChild(MakeCell("PRIMARY", 150, TextGold, 13, HorizontalAlignment.Center));
+        headerRow.AddChild(MakeCell("SECONDARY", 150, TextGold, 13, HorizontalAlignment.Center));
+        headerRow.AddChild(MakeCell(string.Empty, 36, TextGold, 13, HorizontalAlignment.Center));
+        headerRow.AddChild(MakeCell("GAMEPAD", 150, TextGold, 13, HorizontalAlignment.Right));
+        vbox.AddChild(headerRow);
+
+        HSeparator sep = new();
+        vbox.AddChild(sep);
+
+        ScrollContainer scroll = new()
+        {
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 270),
+        };
+        vbox.AddChild(scroll);
+
+        VBoxContainer rowsContainer = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        rowsContainer.AddThemeConstantOverride("separation", 6);
+        scroll.AddChild(rowsContainer);
+
+        _keybindRows.Clear();
+        IReadOnlyList<BindableActionMetadata> actions = KeybindStore.Actions;
+        for (int i = 0; i < actions.Count; i++)
+        {
+            BindableActionMetadata meta = actions[i];
+            BindableAction capturedAction = meta.Action;
+
+            HBoxContainer row = new()
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            row.AddThemeConstantOverride("separation", 10);
+
+            Label actionLbl = MakeCell(meta.DisplayName, 220, TextParchment, 15, HorizontalAlignment.Left, expand: true);
+            actionLbl.VerticalAlignment = VerticalAlignment.Center;
+            row.AddChild(actionLbl);
+
+            Button primaryBtn = CreateKeybindSlotButton();
+            primaryBtn.Pressed += () => BeginRebindCapture(capturedAction, isSecondary: false);
+            row.AddChild(primaryBtn);
+
+            Button secondaryBtn = CreateKeybindSlotButton();
+            secondaryBtn.Pressed += () => BeginRebindCapture(capturedAction, isSecondary: true);
+            row.AddChild(secondaryBtn);
+
+            Button clearBtn = CreateKeybindClearButton();
+            clearBtn.Pressed += () => OnClearSecondaryBindingPressed(capturedAction);
+            row.AddChild(clearBtn);
+
+            Label padLbl = MakeCell(meta.GamepadHint, 150, TextMuted, 13, HorizontalAlignment.Right);
+            padLbl.VerticalAlignment = VerticalAlignment.Center;
+            row.AddChild(padLbl);
+
+            PanelContainer rowPanel = CreateStonePanel(
+                i % 2 == 0 ? PanelRecessed : new Color(0.09f, 0.085f, 0.12f, 0.85f),
+                new Color(0.28f, 0.23f, 0.16f, 0.45f),
+                1, 10, 5);
+            rowPanel.AddChild(row);
+            rowsContainer.AddChild(rowPanel);
+
+            _keybindRows[meta.Action] = new KeybindRowControls
+            {
+                PrimaryButton = primaryBtn,
+                SecondaryButton = secondaryBtn,
+                ClearSecondaryButton = clearBtn,
+            };
+        }
+
+        HBoxContainer footerRow = new();
+        vbox.AddChild(footerRow);
+
+        Button resetBtn = CreateStyledButton("RESET DEFAULTS", isDanger: true);
+        resetBtn.CustomMinimumSize = new Vector2(190, 40);
+        resetBtn.Pressed += OnResetKeybindsPressed;
+        footerRow.AddChild(resetBtn);
+
+        Control footerSpacer = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        footerRow.AddChild(footerSpacer);
+
+        Button backBtn = CreateStyledButton("BACK TO TITLE", isPrimary: true);
+        backBtn.CustomMinimumSize = new Vector2(190, 40);
+        backBtn.Pressed += ShowMainPanel;
+        footerRow.AddChild(backBtn);
+
+        RefreshKeybindUi();
+        return card;
+    }
+
+    private void BeginRebindCapture(BindableAction action, bool isSecondary)
+    {
+        _listeningAction = action;
+        _listeningSecondary = isSecondary;
+        _listenStartedFrame = Engine.GetProcessFrames();
+
+        if (_keybindRows.TryGetValue(action, out KeybindRowControls? controls))
+        {
+            Button activeBtn = isSecondary ? controls.SecondaryButton : controls.PrimaryButton;
+            activeBtn.ReleaseFocus();
+        }
+
+        BindableActionMetadata meta = KeybindStore.GetMetadata(action);
+        string slotName = isSecondary ? "Secondary" : "Primary";
+        SetKeybindHint($"Listening for '{meta.DisplayName}' ({slotName})... Press a key or mouse button, or ESC to cancel.", isHighlight: true);
+        RefreshKeybindUi();
+    }
+
+    private void CompleteRebindCapture(InputBinding binding)
+    {
+        if (!_listeningAction.HasValue)
+        {
+            return;
+        }
+
+        BindableAction action = _listeningAction.Value;
+        bool isSecondary = _listeningSecondary;
+        _listeningAction = null;
+
+        BindableAction? conflict = KeybindStore.SetBinding(action, isSecondary, binding);
+        BindableActionMetadata meta = KeybindStore.GetMetadata(action);
+
+        if (conflict.HasValue)
+        {
+            BindableActionMetadata conflictMeta = KeybindStore.GetMetadata(conflict.Value);
+            SetKeybindHint(
+                $"Bound '{meta.DisplayName}' to {binding.GetDisplayName()} (unbound from '{conflictMeta.DisplayName}').",
+                isHighlight: true);
+        }
+        else
+        {
+            SetKeybindHint($"Bound '{meta.DisplayName}' to {binding.GetDisplayName()}.", isHighlight: false);
+        }
+
+        RefreshKeybindUi();
+    }
+
+    private void CancelRebindCapture(string? message = null)
+    {
+        bool wasListening = _listeningAction.HasValue;
+        _listeningAction = null;
+
+        if (wasListening)
+        {
+            RefreshKeybindUi();
+            if (!string.IsNullOrEmpty(message))
+            {
+                SetKeybindHint(message, isHighlight: false);
+            }
+        }
+    }
+
+    private void OnClearSecondaryBindingPressed(BindableAction action)
+    {
+        CancelRebindCapture();
+        KeybindStore.ClearBinding(action, isSecondary: true);
+        BindableActionMetadata meta = KeybindStore.GetMetadata(action);
+        SetKeybindHint($"Cleared secondary binding for '{meta.DisplayName}'.", isHighlight: false);
+    }
+
+    private void OnResetKeybindsPressed()
+    {
+        CancelRebindCapture();
+        KeybindStore.ResetToDefaults();
+        SetKeybindHint("All keybinds restored to defaults.", isHighlight: true);
+    }
+
+    private void OnKeybindsChanged()
+    {
+        RefreshKeybindUi();
+    }
+
+    private void RefreshKeybindUi()
+    {
+        if (_footerLabel != null)
+        {
+            _footerLabel.Text = KeybindStore.FormatControlsFooter();
+        }
+
+        foreach ((BindableAction action, KeybindRowControls controls) in _keybindRows)
+        {
+            ActionBindingPair pair = KeybindStore.GetBindings(action);
+            bool listeningPrimary = _listeningAction == action && !_listeningSecondary;
+            bool listeningSecondary = _listeningAction == action && _listeningSecondary;
+
+            ApplyKeybindSlotButtonState(
+                controls.PrimaryButton,
+                listeningPrimary ? "PRESS KEY..." : pair.Primary.GetDisplayName(),
+                isListening: listeningPrimary,
+                isEmpty: !listeningPrimary && pair.Primary.IsEmpty);
+
+            ApplyKeybindSlotButtonState(
+                controls.SecondaryButton,
+                listeningSecondary ? "PRESS KEY..." : pair.Secondary.GetDisplayName(),
+                isListening: listeningSecondary,
+                isEmpty: !listeningSecondary && pair.Secondary.IsEmpty);
+
+            controls.ClearSecondaryButton.Disabled = pair.Secondary.IsEmpty;
+        }
+    }
+
+    private void SetKeybindHint(string message, bool isHighlight)
+    {
+        if (_keybindHintLabel == null)
+        {
+            return;
+        }
+
+        _keybindHintLabel.Text = message;
+        _keybindHintLabel.AddThemeColorOverride("font_color", isHighlight ? TextGold : TextMuted);
+    }
+
+    private static Button CreateKeybindSlotButton()
+    {
+        Button btn = new()
+        {
+            CustomMinimumSize = new Vector2(150, 34),
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+            FocusMode = FocusModeEnum.None,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 14);
+        btn.AddThemeColorOverride("font_hover_color", Colors.White);
+        return btn;
+    }
+
+    private static void ApplyKeybindSlotButtonState(Button btn, string text, bool isListening, bool isEmpty)
+    {
+        btn.Text = text;
+        Color normalFill = isListening
+            ? new Color(0.32f, 0.23f, 0.09f, 1.0f)
+            : new Color(0.12f, 0.11f, 0.16f, 0.96f);
+        Color hoverFill = isListening
+            ? new Color(0.38f, 0.27f, 0.11f, 1.0f)
+            : new Color(0.19f, 0.17f, 0.24f, 1.0f);
+        Color border = isListening ? BorderGold : BorderBronze;
+        Color textColor = isListening ? TextGold : (isEmpty ? TextMuted : TextParchment);
+
+        btn.AddThemeColorOverride("font_color", textColor);
+        btn.AddThemeStyleboxOverride("normal", CreateStyleBox(normalFill, border, isListening ? 2 : 1, 10, 4));
+        btn.AddThemeStyleboxOverride("hover", CreateStyleBox(hoverFill, BorderGold, 2, 10, 4));
+        btn.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderGold, 2, 10, 4));
+        btn.AddThemeStyleboxOverride("focus", CreateStyleBox(hoverFill, BorderGold, 2, 10, 4));
+    }
+
+    private static Button CreateKeybindClearButton()
+    {
+        Button btn = new()
+        {
+            Text = "×",
+            TooltipText = "Clear secondary binding",
+            CustomMinimumSize = new Vector2(36, 34),
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+            FocusMode = FocusModeEnum.None,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 16);
+        btn.AddThemeColorOverride("font_color", TextMuted);
+        btn.AddThemeColorOverride("font_hover_color", TextCrimson);
+        btn.AddThemeColorOverride("font_disabled_color", new Color(0.35f, 0.32f, 0.30f, 0.45f));
+        btn.AddThemeStyleboxOverride("normal", CreateStyleBox(new Color(0.11f, 0.09f, 0.12f, 0.9f), new Color(0.32f, 0.24f, 0.18f, 0.6f), 1, 4, 2));
+        btn.AddThemeStyleboxOverride("hover", CreateStyleBox(new Color(0.26f, 0.10f, 0.10f, 0.95f), BorderCrimson, 1, 4, 2));
+        btn.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderCrimson, 1, 4, 2));
+        btn.AddThemeStyleboxOverride("disabled", CreateStyleBox(new Color(0.08f, 0.075f, 0.10f, 0.5f), new Color(0.22f, 0.19f, 0.16f, 0.3f), 1, 4, 2));
+        return btn;
+    }
+
     private void PopulateHighScoreRows()
     {
         if (_highScoreRowsContainer == null)
@@ -645,7 +1065,7 @@ public partial class MainMenu : Control
         return heroClass switch
         {
             HeroClass.Grokk => ("Bloodrage (+50% dmg 6s)", "Troll Hide (+25% food heal)"),
-            HeroClass.Vesper => ("Petrify (freeze foes 3s)", "Stone Form (-50% dmg still 1.5s)"),
+            HeroClass.Vesper => ("Petrify (freeze foes 3s)", "Stone Form (-50% dmg still 0.5s)"),
             HeroClass.Malachar => ("Summon Pit (8s Imp Turret)", "Imp Fetch (auto-grab nearby gold)"),
             HeroClass.Nyx => ("Shadowstep (invisible 3s)", "Venom Blades (+1 poison after 1s)"),
             _ => ("Soul Blast", "None"),

@@ -16,7 +16,7 @@ public static class PotionConstants
     public const float ShadowstepDurationDrunk = 3.0f;
 
     public const float BloodrageDamageMultiplier = 1.5f;
-    public const float StoneFormStandThreshold = 1.5f;
+    public const float StoneFormStandThreshold = 0.5f;
     public const float StoneFormDamageMultiplier = 0.5f;
     public const float TrollHideFoodHealMultiplier = 1.25f;
     public const int BaseFoodHeal = 100;
@@ -37,6 +37,12 @@ public static class PotionConstants
     public const float ImpTurretFireInterval = 0.45f;
     public const float ImpTurretMaxRange = 11.0f;
     public const float ImpTurretShotLifetime = 1.25f;
+
+    /// <summary>Screen-wide blast radius for drunk potions (matches visual shockwave ring &amp; shared screen extents).</summary>
+    public const float DrunkPotionBlastRadius = 14.0f;
+
+    /// <summary>Reduced blast radius for shot floor vials (matches visual shockwave ring).</summary>
+    public const float ShotPotionBlastRadius = 8.5f;
 }
 
 /// <summary>
@@ -377,6 +383,16 @@ public sealed class PotionSystem
         float safeMult = float.IsFinite(magicDamageMultiplier) ? MathF.Max(0.1f, magicDamageMultiplier) : 1.0f;
         int scaledDamage = Math.Max(1, (int)MathF.Round(baseDamage * safeMult));
         return isShotVial ? Math.Max(1, scaledDamage / 2) : scaledDamage;
+    }
+
+    /// <summary>
+    /// Computes deterministic screen-wide blast radius for a drunk or shot potion.
+    /// </summary>
+    public static float ComputeBlastRadius(bool isShotVial)
+    {
+        return isShotVial
+            ? PotionConstants.ShotPotionBlastRadius
+            : PotionConstants.DrunkPotionBlastRadius;
     }
 
     /// <summary>

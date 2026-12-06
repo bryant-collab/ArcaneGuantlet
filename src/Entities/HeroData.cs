@@ -94,7 +94,8 @@ public sealed class HeroProfile
         string? stoneFormSpritePath,
         string? companionSpritePath,
         string portraitSpritePath,
-        bool attackSpriteFacesLeft = false)
+        bool attackSpriteFacesLeft = false,
+        float shotDamageMultiplier = 1.0f)
     {
         HeroClass = heroClass;
         DisplayName = displayName;
@@ -116,7 +117,8 @@ public sealed class HeroProfile
         MoveSpeedUnits = 3.60f + moveSpeedStat * 0.75f;
         ArmorDamageMultiplier = 1.00f - (armorStat - 1) * 0.125f;
         ProjectileKind = projectileKind;
-        ShotDamage = 6 + shotPowerStat * 5;
+        int baseShotDamage = 6 + shotPowerStat * 5;
+        ShotDamage = Math.Max(1, (int)MathF.Round(baseShotDamage * shotDamageMultiplier));
         ShotSpeed = 10.0f + shotSpeedStat * 2.5f;
         ShotCooldown = 0.52f - (shotSpeedStat - 1) * 0.085f;
         ShotRadius = shotRadius;
@@ -129,7 +131,16 @@ public sealed class HeroProfile
         MeleeCooldown = meleeCooldown;
         MeleeSwingDuration = meleeSwingDuration;
 
-        MagicBaseDamage = 25 * magicStat;
+        // Scaled so Grokk (1) deals low damage, Vesper/Nyx (3) deal medium damage that leaves
+        // healthy enemies alive for Petrify/Shadowstep, and Malachar (5) delivers the strongest blast.
+        MagicBaseDamage = magicStat switch
+        {
+            <= 1 => 10,
+            2 => 15,
+            3 => 18,
+            4 => 35,
+            _ => 55,
+        };
 
         CollisionRadius = collisionRadius;
         VisualHeightUnits = visualHeightUnits;
@@ -173,7 +184,7 @@ public static class HeroData
         playerColor: PlayerOneColor,
         meleeSlashColor: new Color(1.00f, 0.36f, 0.18f, 0.88f),
         armorStat: 3,
-        shotPowerStat: 5,
+        shotPowerStat: 3,
         shotSpeedStat: 2,
         meleeStat: 5,
         magicStat: 1,
@@ -228,7 +239,7 @@ public static class HeroData
         playerColor: PlayerThreeColor,
         meleeSlashColor: new Color(1.00f, 0.78f, 0.22f, 0.82f),
         armorStat: 1,
-        shotPowerStat: 3,
+        shotPowerStat: 5,
         shotSpeedStat: 3,
         meleeStat: 1,
         magicStat: 5,
@@ -246,7 +257,8 @@ public static class HeroData
         attackSpritePath: "res://assets/sprites/heroes/malachar_attack.png",
         stoneFormSpritePath: null,
         companionSpritePath: "res://assets/sprites/heroes/malachar_imp.png",
-        portraitSpritePath: "res://assets/sprites/ui/portrait_malachar.png");
+        portraitSpritePath: "res://assets/sprites/ui/portrait_malachar.png",
+        shotDamageMultiplier: 1.20f);
 
     public static readonly HeroProfile Nyx = new(
         heroClass: HeroClass.Nyx,

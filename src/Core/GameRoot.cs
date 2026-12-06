@@ -43,6 +43,7 @@ public partial class GameRoot : Node3D
     public AudioManager? Audio { get; private set; }
     public GameHud? Hud { get; private set; }
     public HighScoreStore HighScores { get; } = new();
+    public KeybindStore Keybinds { get; } = new();
     public MainMenu? MainMenu { get; private set; }
     public LobbyScreen? LobbyScreen { get; private set; }
     public GameOverScreen? GameOverScreen { get; private set; }
@@ -268,7 +269,8 @@ public partial class GameRoot : Node3D
 
         _heroControllers[LocalPlayerSlot]?.SyncFromSimulation(p1State, alpha: 1.0f, delta: 0.0f);
 
-        InputGatherer = new InputGatherer();
+        Keybinds.Load();
+        InputGatherer = new InputGatherer(Keybinds);
 
         Camera = new SharedCamera
         {
@@ -299,6 +301,7 @@ public partial class GameRoot : Node3D
         MainMenu = InstantiateSceneOrDefault<MainMenu>("res://scenes/UI/MainMenu.tscn");
         MainMenu.Name = "MainMenu";
         _menuLayer.AddChild(MainMenu);
+        MainMenu.SetKeybindStore(Keybinds);
 
         LobbyScreen = InstantiateSceneOrDefault<LobbyScreen>("res://scenes/UI/LobbyScreen.tscn");
         LobbyScreen.Name = "LobbyScreen";

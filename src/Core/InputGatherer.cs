@@ -26,8 +26,18 @@ public sealed class InputGatherer
     /// </summary>
     public int GamepadDeviceId { get; set; } = -1;
 
+    /// <summary>
+    /// Active keybind configuration used for keyboard and mouse button actions.
+    /// </summary>
+    public KeybindStore Keybinds { get; set; }
+
     public AimInputMode ActiveAimMode { get; private set; } = AimInputMode.Mouse;
     public Vector2 LastValidAim => _lastValidAim;
+
+    public InputGatherer(KeybindStore? keybinds = null)
+    {
+        Keybinds = keybinds ?? new KeybindStore();
+    }
 
     private Vector2 _lastValidAim = Vector2.Right;
     private Vector2 _lastMousePos;
@@ -83,7 +93,8 @@ public sealed class InputGatherer
             _lastMousePos = mousePos;
         }
 
-        bool mouseButtonsDown = Input.IsMouseButtonPressed(MouseButton.Left)
+        bool mouseButtonsDown = Keybinds.IsAnyBoundMouseButtonPressed()
+            || Input.IsMouseButtonPressed(MouseButton.Left)
             || Input.IsMouseButtonPressed(MouseButton.Right);
 
         if (rightStickActive)
@@ -222,27 +233,27 @@ public sealed class InputGatherer
             || Input.IsJoyButtonPressed(deviceId, JoyButton.RightShoulder);
     }
 
-    private static Vector2 ReadMoveVector(int deviceId)
+    private Vector2 ReadMoveVector(int deviceId)
     {
         float keyX = 0.0f;
         float keyY = 0.0f;
 
-        if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left))
+        if (Keybinds.IsActionPressed(BindableAction.MoveLeft))
         {
             keyX -= 1.0f;
         }
 
-        if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right))
+        if (Keybinds.IsActionPressed(BindableAction.MoveRight))
         {
             keyX += 1.0f;
         }
 
-        if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up))
+        if (Keybinds.IsActionPressed(BindableAction.MoveUp))
         {
             keyY -= 1.0f;
         }
 
-        if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down))
+        if (Keybinds.IsActionPressed(BindableAction.MoveDown))
         {
             keyY += 1.0f;
         }
@@ -325,35 +336,32 @@ public sealed class InputGatherer
             Input.GetJoyAxis(deviceId, JoyAxis.RightY));
     }
 
-    private static bool IsFireDown(int deviceId)
+    private bool IsFireDown(int deviceId)
     {
-        return Input.IsMouseButtonPressed(MouseButton.Left)
+        return Keybinds.IsActionPressed(BindableAction.Fire)
             || (deviceId >= 0 && Input.GetJoyAxis(deviceId, JoyAxis.TriggerRight) > TriggerThreshold);
     }
 
-    private static bool IsMeleeDown(int deviceId)
+    private bool IsMeleeDown(int deviceId)
     {
-        return Input.IsMouseButtonPressed(MouseButton.Right)
-            || Input.IsKeyPressed(Key.E)
+        return Keybinds.IsActionPressed(BindableAction.Melee)
             || (deviceId >= 0
                 && (Input.GetJoyAxis(deviceId, JoyAxis.TriggerLeft) > TriggerThreshold
                     || Input.IsJoyButtonPressed(deviceId, JoyButton.A)
                     || Input.IsJoyButtonPressed(deviceId, JoyButton.RightShoulder)));
     }
 
-    private static bool IsPotionDown(int deviceId)
+    private bool IsPotionDown(int deviceId)
     {
-        return Input.IsKeyPressed(Key.Q)
-            || Input.IsKeyPressed(Key.Space)
+        return Keybinds.IsActionPressed(BindableAction.Potion)
             || (deviceId >= 0
                 && (Input.IsJoyButtonPressed(deviceId, JoyButton.Y)
                     || Input.IsJoyButtonPressed(deviceId, JoyButton.LeftShoulder)));
     }
 
-    private static bool IsDropDown(int deviceId)
+    private bool IsDropDown(int deviceId)
     {
-        return Input.IsKeyPressed(Key.G)
-            || Input.IsKeyPressed(Key.R)
+        return Keybinds.IsActionPressed(BindableAction.Drop)
             || (deviceId >= 0
                 && (Input.IsJoyButtonPressed(deviceId, JoyButton.B)
                     || Input.IsJoyButtonPressed(deviceId, JoyButton.X)));

@@ -23,7 +23,7 @@
 | Stat | Troll Berserker | Gargoyle | Demonologist | Shadow Elf |
 |---|---|---|---|---|
 | Armor | 3 | **5** | 1 | 2 |
-| Shot Power | **5** | 3 | 3 | 2 |
+| Shot Power | 3 | 3 | **5** | 2 |
 | Shot Speed | 2 | 3 | 3 | **5** |
 | Melee | **5** | 3 | 1 | 2 |
 | Magic (Potion) | 1 | 3 | **5** | 3 |
@@ -34,7 +34,7 @@
 | Hero | Potion Damage | Potion Side Effect | Passive |
 |---|---|---|---|
 | Troll Berserker | Low | **Bloodrage:** +50% melee & shot damage for 6s | **Troll Hide:** food restores +25% more health |
-| Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 1.5s, take 50% less damage |
+| Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 0.5s, take 50% less damage |
 | Demonologist | Very High | **Summon Pit:** an imp turret remains for 8s | **Imp Fetch:** imp auto-collects treasure within 1 tile |
 | Shadow Elf | Medium | **Shadowstep:** invisible to enemies for 3s | **Venom Blades:** surviving dagger targets take +1 damage after 1s |
 
@@ -42,7 +42,7 @@
 
 ### Troll Berserker (Warrior / Red)
 - **Look:** Hulking moss-green troll with red war paint, tusks, and bone trophies.
-- **Projectile:** Thrown tusk-spear. Slow, heavy, and it hits hard.
+- **Projectile:** Thrown tusk-spear. Slow and heavy, with solid impact.
 - **Melee:** Massive fist or club swings. The best in the game.
 - **Potion — Bloodrage:** A screen-wide roar does low damage (like the original Warrior's magic). The Troll then glows red and deals **+50% melee and shot damage for 6 seconds**.
 - **Passive — Troll Hide:** Food restores **+25% more health**, with a green regeneration shimmer.
@@ -53,13 +53,13 @@
 - **Projectile:** Stone shards.
 - **Melee:** Stone claws. Solid.
 - **Potion — Petrify:** A stone-crack shockwave does medium damage. Surviving enemies turn grey and are **frozen for 3 seconds**. Generators and Death are unaffected.
-- **Passive — Stone Form:** After standing still for **1.5 seconds**, the Gargoyle tucks in its wings and takes **50% less damage** until it moves. This makes it a natural doorway-holder.
+- **Passive — Stone Form:** After standing still for **0.5 seconds**, the Gargoyle tucks in its wings and takes **50% less damage** until it moves. This makes it a natural doorway-holder.
 - **Visual flavor:** Hits chip pebbles off the sprite instead of drawing blood.
 - **Announcer:** "Gargoyle is about to crumble!"
 
 ### Demonologist (Wizard / Yellow)
 - **Look:** Hooded cultist in sulfur-yellow robes with a small imp familiar on one shoulder.
-- **Projectile:** Imp-fire bolts (the imp spits them).
+- **Projectile:** Imp-fire bolts (the imp spits them). Hard-hitting ranged blasts (+20% base shot damage bonus).
 - **Melee:** Feeble staff jab. Very weak.
 - **Potion — Summon Pit:** A hellmouth opens and swallows the screen, the **strongest potion damage** in the game. A **stationary imp turret** stays behind for **8 seconds**, firing at the nearest enemy.
 - **Passive — Imp Fetch:** The shoulder imp auto-grabs **treasure within 1 tile**. It does not take keys, food, or potions, so those remain fair to share.

@@ -221,10 +221,10 @@ public sealed class SimHeroState
         InfernoSigilTimer = 0.0f;
     }
 
-    /// <summary>Consecutive seconds standing still (Vesper enters Stone Form at 1.5s).</summary>
+    /// <summary>Consecutive seconds standing still (Vesper enters Stone Form at 0.5s).</summary>
     public float StandStillTimer { get; internal set; }
 
-    /// <summary>True when Vesper has stood still for at least 1.5s (50% damage reduction).</summary>
+    /// <summary>True when Vesper has stood still for at least 0.5s (50% damage reduction).</summary>
     public bool IsStoneForm { get; internal set; }
 
     /// <summary>Visual regen shimmer timer triggered when Grokk eats food (Troll Hide).</summary>
@@ -269,6 +269,31 @@ public sealed class GameSimulation
     public const float FloorTriggerRadius = 0.85f;
     public const float SharedScreenHalfExtentX = 11.5f;
     public const float SharedScreenHalfExtentZ = 7.5f;
+    public const float CameraBoundsMargin = 3.0f;
+    public const float CameraFovDegrees = 38.0f;
+    public const float CameraAspectRatio = 16.0f / 9.0f;
+    public const float EnemyAttackScreenNdcMargin = 0.90f;
+    public static readonly Vector3 DefaultCameraOffset = new(0.0f, 12.5f, 10.5f);
+    public static readonly Vector3 DefaultCameraLookAtOffset = new(0.0f, 0.6f, 0.0f);
+
+    private static readonly float CameraForwardY;
+    private static readonly float CameraForwardZ;
+    private static readonly float CameraUpY;
+    private static readonly float CameraUpZ;
+    private static readonly float CameraTanHalfFovY;
+    private static readonly float CameraTanHalfFovX;
+
+    static GameSimulation()
+    {
+        Vector3 forward = (DefaultCameraLookAtOffset - DefaultCameraOffset).Normalized();
+        CameraForwardY = forward.Y;
+        CameraForwardZ = forward.Z;
+        // Right is (1, 0, 0), so Up = Cross(Right, Forward) = (0, -Forward.Z, Forward.Y).
+        CameraUpY = -forward.Z;
+        CameraUpZ = forward.Y;
+        CameraTanHalfFovY = MathF.Tan(Mathf.DegToRad(CameraFovDegrees * 0.5f));
+        CameraTanHalfFovX = CameraTanHalfFovY * CameraAspectRatio;
+    }
 
     private const float MotionEpsilonSq = 0.0001f;
 
@@ -1011,6 +1036,83 @@ public sealed class GameSimulation
             centroid.Y - SharedScreenHalfExtentZ,
             SharedScreenHalfExtentX * 2.0f,
             SharedScreenHalfExtentZ * 2.0f);
+    }
+
+    /// <summary>
+    /// Deterministically computes the shared camera focus point (living-hero centroid clamped to
+    /// <see cref="PlayableBounds"/> with <see cref="CameraBoundsMargin"/>), matching <see cref="SharedCamera"/>.
+    /// Returns false when no active hero is alive.
+    /// </summary>
+    public bool TryComputeCameraFocus(out Vector2 focus)
+    {
+        int livingCount = 0;
+        Vector2 centroidSum = Vector2.Zero;
+
+        for (int i = 0; i < _heroes.Length; i++)
+        {
+            SimHeroState hero = _heroes[i];
+            if (hero.IsActive && hero.IsAlive)
+            {
+                centroidSum += hero.Position;
+                livingCount++;
+            }
+        }
+
+        if (livingCount == 0)
+        {
+            focus = Vector2.Zero;
+            return false;
+        }
+
+        Vector2 centroid = centroidSum / livingCount;
+        float minX = PlayableBounds.Position.X + CameraBoundsMargin;
+        float maxX = PlayableBounds.End.X - CameraBoundsMargin;
+        float clampedX = minX > maxX
+            ? PlayableBounds.Position.X + PlayableBounds.Size.X * 0.5f
+            : Math.Clamp(centroid.X, minX, maxX);
+
+        float minZ = PlayableBounds.Position.Y + CameraBoundsMargin;
+        float maxZ = PlayableBounds.End.Y - CameraBoundsMargin;
+        float clampedZ = minZ > maxZ
+            ? PlayableBounds.Position.Y + PlayableBounds.Size.Y * 0.5f
+            : Math.Clamp(centroid.Y, minZ, maxZ);
+
+        focus = new Vector2(clampedX, clampedZ);
+        return true;
+    }
+
+    /// <summary>
+    /// Returns true when the ground-plane world position <paramref name="worldPos"/> lies inside the
+    /// deterministic perspective camera frustum for <paramref name="cameraFocus"/> (inset by <paramref name="ndcMargin"/>).
+    /// </summary>
+    public static bool IsPositionOnScreen(
+        Vector2 worldPos,
+        Vector2 cameraFocus,
+        float ndcMargin = EnemyAttackScreenNdcMargin)
+    {
+        float dx = worldPos.X - cameraFocus.X;
+        float dy = -DefaultCameraOffset.Y;
+        float dz = worldPos.Y - (cameraFocus.Y + DefaultCameraOffset.Z);
+
+        float depth = dy * CameraForwardY + dz * CameraForwardZ;
+        if (depth <= 0.01f)
+        {
+            return false;
+        }
+
+        float camY = dy * CameraUpY + dz * CameraUpZ;
+        float maxX = depth * CameraTanHalfFovX * ndcMargin;
+        float maxY = depth * CameraTanHalfFovY * ndcMargin;
+
+        return MathF.Abs(dx) <= maxX && MathF.Abs(camY) <= maxY;
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="worldPos"/> is visible on screen for the current living heroes.
+    /// </summary>
+    public bool IsPositionOnScreen(Vector2 worldPos, float ndcMargin = EnemyAttackScreenNdcMargin)
+    {
+        return TryComputeCameraFocus(out Vector2 focus) && IsPositionOnScreen(worldPos, focus, ndcMargin);
     }
 
     /// <summary>
@@ -3011,6 +3113,7 @@ public sealed class GameSimulation
             for (int b = _consumedPotionBlastCount; b < blasts.Count; b++)
             {
                 PotionTriggerResult blast = blasts[b];
+                float blastRadius = PotionSystem.ComputeBlastRadius(blast.IsShotVial);
 
                 for (int e = 0; e < enemies.Count; e++)
                 {
@@ -3020,8 +3123,14 @@ public sealed class GameSimulation
                         continue;
                     }
 
-                    // Potions kill all active Reapers immediately (for 1000 * Tier score)
-                    // and deal MagicDamage to all other active enemies (including invisible Shades).
+                    float enemyReach = blastRadius + enemy.CollisionRadius;
+                    if (blast.Origin.DistanceSquaredTo(enemy.Position) > enemyReach * enemyReach)
+                    {
+                        continue;
+                    }
+
+                    // Potions kill all active on-screen Reapers immediately (for 1000 * Tier score)
+                    // and deal MagicDamage to all other active on-screen enemies (including invisible Shades).
                     int dealt = Enemies.ApplyDamage(
                         enemy,
                         blast.MagicDamage,
@@ -3038,11 +3147,17 @@ public sealed class GameSimulation
                     }
                 }
 
-                // Potion magic blasts also damage generators (single-tier knockdown per blast).
+                // Potion magic blasts also damage on-screen generators (single-tier knockdown per blast).
                 for (int g = 0; g < generators.Count; g++)
                 {
                     SimGeneratorState gen = generators[g];
                     if (!gen.IsAlive)
+                    {
+                        continue;
+                    }
+
+                    float genReach = blastRadius + gen.CollisionRadius;
+                    if (blast.Origin.DistanceSquaredTo(gen.Position) > genReach * genReach)
                     {
                         continue;
                     }

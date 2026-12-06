@@ -914,7 +914,7 @@ public sealed class EnemySystem
     }
 
     /// <summary>
-    /// Applies Vesper's Petrify wave to all living non-Reaper core enemies.
+    /// Applies Vesper's screen-wide Petrify wave to all living non-Reaper enemies within blast radius.
     /// </summary>
     public void ApplyPetrifyWave(in PetrifyWave wave)
     {
@@ -923,10 +923,18 @@ public sealed class EnemySystem
             return;
         }
 
+        float blastRadius = PotionSystem.ComputeBlastRadius(wave.IsShotVial);
+
         for (int i = 0; i < _enemies.Count; i++)
         {
             SimEnemyState enemy = _enemies[i];
             if (!enemy.IsAlive)
+            {
+                continue;
+            }
+
+            float enemyReach = blastRadius + enemy.CollisionRadius;
+            if (wave.Origin.DistanceSquaredTo(enemy.Position) > enemyReach * enemyReach)
             {
                 continue;
             }
@@ -1077,6 +1085,7 @@ public sealed class EnemySystem
     {
         float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
         Rect2 bounds = simulation.PlayableBounds;
+        bool hasCameraFocus = simulation.TryComputeCameraFocus(out Vector2 cameraFocus);
 
         for (int i = 0; i < _enemies.Count; i++)
         {
@@ -1141,19 +1150,19 @@ public sealed class EnemySystem
 
             if (enemy.Kind == EnemyKind.CorrosiveSlime)
             {
-                StepCorrosiveSlime(enemy, profile, actionDt, bounds, simulation);
+                StepCorrosiveSlime(enemy, profile, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                 continue;
             }
 
             if (enemy.Kind == EnemyKind.KoboldPickpocket)
             {
-                StepKoboldPickpocket(enemy, actionDt, bounds, simulation);
+                StepKoboldPickpocket(enemy, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                 continue;
             }
 
             if (enemy.Kind == EnemyKind.BloodLeech)
             {
-                StepBloodLeech(enemy, profile, actionDt, bounds, simulation);
+                StepBloodLeech(enemy, profile, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                 continue;
             }
 
@@ -1172,7 +1181,7 @@ public sealed class EnemySystem
 
             if (enemy.Kind == EnemyKind.CultArchmage)
             {
-                StepCultArchmage(enemy, profile, actionDt, bounds, simulation);
+                StepCultArchmage(enemy, profile, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                 continue;
             }
 
@@ -1207,31 +1216,31 @@ public sealed class EnemySystem
             switch (enemy.Kind)
             {
                 case EnemyKind.Wraith:
-                    StepWraith(enemy, targetHero, actionDt, bounds, simulation);
+                    StepWraith(enemy, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.Ghoul:
-                    StepMeleeChaser(enemy, profile, targetHero, actionDt, bounds, simulation);
+                    StepMeleeChaser(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.Hellhound:
-                    StepHellhound(enemy, profile, targetHero, actionDt, bounds, simulation);
+                    StepHellhound(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.GoblinBomber:
-                    StepGoblinBomber(enemy, profile, targetHero, actionDt, bounds, simulation);
+                    StepGoblinBomber(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.CultistShade:
-                    StepMeleeChaser(enemy, profile, targetHero, actionDt, bounds, simulation);
+                    StepMeleeChaser(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.Reaper:
-                    StepReaper(enemy, profile, targetHero, actionDt, bounds, simulation);
+                    StepReaper(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.BoneDragon:
-                    StepBoneDragon(enemy, profile, targetHero, actionDt, bounds, simulation);
+                    StepBoneDragon(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
             }
         }
@@ -1470,12 +1479,19 @@ public sealed class EnemySystem
         enemy.WalkTime = (enemy.WalkTime + dt * 7.5f) % Mathf.Tau;
     }
 
+    private static bool IsOnScreen(Vector2 position, bool hasCameraFocus, Vector2 cameraFocus)
+    {
+        return hasCameraFocus && GameSimulation.IsPositionOnScreen(position, cameraFocus);
+    }
+
     private static void StepWraith(
         SimEnemyState enemy,
         SimHeroState targetHero,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         Vector2 toHero = targetHero.Position - enemy.Position;
         float distSq = toHero.LengthSquared();
@@ -1490,7 +1506,8 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 10.5f) % Mathf.Tau;
         }
 
-        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= contactDist * contactDist)
+        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= contactDist * contactDist
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
             enemy.Health = 0;
@@ -1507,7 +1524,9 @@ public sealed class EnemySystem
         SimHeroState targetHero,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         Vector2 toHero = targetHero.Position - enemy.Position;
         float distSq = toHero.LengthSquared();
@@ -1531,7 +1550,9 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 3.0f) % Mathf.Tau;
         }
 
-        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= strikeDist * strikeDist && enemy.AttackCooldown <= 0.0f)
+        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= strikeDist * strikeDist
+            && enemy.AttackCooldown <= 0.0f
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
             enemy.AttackCooldown = profile.AttackCooldown;
@@ -1545,7 +1566,9 @@ public sealed class EnemySystem
         SimHeroState targetHero,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         Vector2 toHero = targetHero.Position - enemy.Position;
         float distSq = toHero.LengthSquared();
@@ -1569,7 +1592,7 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 3.0f) % Mathf.Tau;
         }
 
-        if (enemy.AttackCooldown > 0.0f)
+        if (enemy.AttackCooldown > 0.0f || !IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             return;
         }
@@ -1612,14 +1635,17 @@ public sealed class EnemySystem
         SimHeroState targetHero,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         Vector2 toHero = targetHero.Position - enemy.Position;
         float distSq = toHero.LengthSquared();
         float dist = distSq > DirectionEpsilonSq ? MathF.Sqrt(distSq) : 0.0f;
         Vector2 dirToHero = dist > 0.001f ? toHero / dist : Vector2.Right;
+        bool isOnScreenBeforeMove = IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus);
 
-        // Flee when a hero approaches within FleeRadius; otherwise keep throw distance.
+        // Flee when a hero approaches within FleeRadius; otherwise close in until on-screen and within throw distance.
         if (dist < profile.FleeRadius)
         {
             Vector2 awayDir = -dirToHero;
@@ -1644,7 +1670,7 @@ public sealed class EnemySystem
             enemy.IsMoving = true;
             enemy.WalkTime = (enemy.WalkTime + dt * 12.0f) % Mathf.Tau;
         }
-        else if (dist > profile.RangedRange * 0.85f)
+        else if (dist > profile.RangedRange * 0.85f || !isOnScreenBeforeMove)
         {
             enemy.Position = ClampToBounds(
                 enemy.Position + dirToHero * (enemy.MoveSpeed * 0.85f * dt),
@@ -1661,9 +1687,11 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 3.0f) % Mathf.Tau;
         }
 
-        // Lob arcing bombs toward the hero when in range and off cooldown.
+        // Lob arcing bombs toward the hero only when on screen, in range, and off cooldown.
         float throwDist = enemy.Position.DistanceTo(targetHero.Position);
-        if (throwDist <= profile.RangedRange && enemy.AttackCooldown <= 0.0f)
+        if (throwDist <= profile.RangedRange
+            && enemy.AttackCooldown <= 0.0f
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             Vector2 throwDir = throwDist > 0.001f
                 ? (targetHero.Position - enemy.Position) / throwDist
@@ -1711,7 +1739,9 @@ public sealed class EnemySystem
         SimHeroState targetHero,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         Vector2 toHero = targetHero.Position - enemy.Position;
         float distSq = toHero.LengthSquared();
@@ -1735,7 +1765,9 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 3.0f) % Mathf.Tau;
         }
 
-        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= drainDist * drainDist && enemy.AttackCooldown <= 0.0f)
+        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= drainDist * drainDist
+            && enemy.AttackCooldown <= 0.0f
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             int remainingCap = Math.Max(0, enemy.DrainCap - enemy.DrainedTotal);
             int drainAttempt = Math.Min(enemy.ContactDamage, remainingCap);
@@ -1767,7 +1799,9 @@ public sealed class EnemySystem
         SimEnemyState enemy,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         if (enemy.IsFleeing)
         {
@@ -1828,7 +1862,8 @@ public sealed class EnemySystem
         enemy.WalkTime = (enemy.WalkTime + dt * 12.5f) % Mathf.Tau;
 
         float stealDist = enemy.CollisionRadius + targetHero.CollisionRadius + 0.15f;
-        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= stealDist * stealDist)
+        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= stealDist * stealDist
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             if (targetHero.Potions > 0)
             {
@@ -1911,7 +1946,9 @@ public sealed class EnemySystem
         EnemyProfile profile,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         enemy.LatchBounceCooldown = MathF.Max(0.0f, enemy.LatchBounceCooldown - dt);
 
@@ -1937,7 +1974,7 @@ public sealed class EnemySystem
                 enemy.IsMoving = false;
                 enemy.WalkTime = (enemy.WalkTime + dt * 11.0f) % Mathf.Tau;
 
-                if (enemy.AttackCooldown <= 0.0f)
+                if (enemy.AttackCooldown <= 0.0f && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
                 {
                     simulation.ApplyDamageToHero(host.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
                     enemy.AttackCooldown = profile.AttackCooldown;
@@ -1974,7 +2011,8 @@ public sealed class EnemySystem
 
         float latchDist = enemy.CollisionRadius + targetHero.CollisionRadius + 0.15f;
         if (enemy.LatchBounceCooldown <= 0.0f
-            && enemy.Position.DistanceSquaredTo(targetHero.Position) <= latchDist * latchDist)
+            && enemy.Position.DistanceSquaredTo(targetHero.Position) <= latchDist * latchDist
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             if (targetHero.IsStoneForm)
             {
@@ -2093,7 +2131,9 @@ public sealed class EnemySystem
         EnemyProfile profile,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         enemy.StateTimer -= dt;
 
@@ -2155,13 +2195,15 @@ public sealed class EnemySystem
             Vector2 dir = dist > 0.001f ? toHero / dist : enemy.FacingDirection;
             enemy.FacingDirection = dir;
 
+            bool isOnScreenBeforeMove = IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus);
+
             if (dist < 3.6f)
             {
                 enemy.Position = ClampToBounds(enemy.Position - dir * (enemy.MoveSpeed * 0.75f * dt), bounds, enemy.CollisionRadius);
                 enemy.IsMoving = true;
                 enemy.WalkTime = (enemy.WalkTime + dt * 8.5f) % Mathf.Tau;
             }
-            else if (dist > 9.5f)
+            else if (dist > 9.5f || !isOnScreenBeforeMove)
             {
                 enemy.Position = ClampToBounds(enemy.Position + dir * (enemy.MoveSpeed * 0.70f * dt), bounds, enemy.CollisionRadius);
                 enemy.IsMoving = true;
@@ -2173,7 +2215,9 @@ public sealed class EnemySystem
                 enemy.WalkTime = (enemy.WalkTime + dt * 3.0f) % Mathf.Tau;
             }
 
-            if (enemy.AttackCooldown <= 0.0f && dist <= profile.RangedRange)
+            if (enemy.AttackCooldown <= 0.0f
+                && dist <= profile.RangedRange
+                && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
             {
                 Vector2 spawnPos = ClampToBounds(
                     enemy.Position + dir * (enemy.CollisionRadius + 0.30f),
@@ -2298,7 +2342,9 @@ public sealed class EnemySystem
         EnemyProfile profile,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         enemy.WanderTimer -= dt;
         if (enemy.WanderTimer <= 0.0f || enemy.WanderDirection.LengthSquared() <= DirectionEpsilonSq)
@@ -2327,8 +2373,8 @@ public sealed class EnemySystem
         enemy.IsMoving = true;
         enemy.WalkTime = (enemy.WalkTime + dt * 5.2f) % Mathf.Tau;
 
-        // Burn any living hero who steps into the slime puddle.
-        if (enemy.AttackCooldown <= 0.0f)
+        // Burn any living hero who steps into the slime puddle while on screen.
+        if (enemy.AttackCooldown <= 0.0f && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             bool burnedAny = false;
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
@@ -2361,7 +2407,9 @@ public sealed class EnemySystem
         SimHeroState targetHero,
         float dt,
         Rect2 bounds,
-        GameSimulation simulation)
+        GameSimulation simulation,
+        bool hasCameraFocus,
+        Vector2 cameraFocus)
     {
         enemy.BreathCooldown = MathF.Max(0.0f, enemy.BreathCooldown - dt);
 
@@ -2388,9 +2436,11 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 2.5f) % Mathf.Tau;
         }
 
+        bool isOnScreen = IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus);
+
         // Heavy close-range claw/bite melee damage.
         float currentDist = enemy.Position.DistanceTo(targetHero.Position);
-        if (currentDist <= meleeDist && enemy.AttackCooldown <= 0.0f)
+        if (currentDist <= meleeDist && enemy.AttackCooldown <= 0.0f && isOnScreen)
         {
             simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
             enemy.AttackCooldown = profile.AttackCooldown;
@@ -2400,6 +2450,12 @@ public sealed class EnemySystem
         // Sweeping 5-bolt fan breath attack using bone_dragon_breath.png during AttackPoseTimer.
         if (enemy.BreathVolleyRemaining > 0)
         {
+            if (!isOnScreen)
+            {
+                enemy.BreathVolleyRemaining = 0;
+                return;
+            }
+
             enemy.AttackPoseTimer = MathF.Max(enemy.AttackPoseTimer, 0.28f);
             enemy.BreathShotTimer -= dt;
             if (enemy.BreathShotTimer <= 0.0f)
@@ -2429,7 +2485,7 @@ public sealed class EnemySystem
                 enemy.BreathShotTimer = DragonBreathShotSpacing;
             }
         }
-        else if (enemy.BreathCooldown <= 0.0f && currentDist <= profile.RangedRange)
+        else if (enemy.BreathCooldown <= 0.0f && currentDist <= profile.RangedRange && isOnScreen)
         {
             enemy.BreathBaseDirection = dir;
             enemy.BreathVolleyRemaining = DragonBreathVolleyCount;

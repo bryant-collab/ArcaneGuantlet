@@ -11,9 +11,9 @@ Four distinct heroes fight through **20 procedurally generated dungeon floors** 
 - **Classic Gauntlet Feel, Modern Controls:** Constant health drain, 3-tier enemies and generators, shootable food and potions, connected doors, teleporters, secret walls, and immediate-pull floor exits — paired with responsive **WASD/Left-Stick movement**, **Mouse/Right-Stick aiming**, and a **dedicated melee button**.
 - **2.5D Dark-Fantasy Aesthetic (No Gore):** A moody **3D low-poly stone dungeon** (with real-time torchlight, shadows, and Blender 5.2 modular props/generators) populated by **stylized, bold-outlined 2D cutout characters** with dedicated attack/action layers and Godot shaders for tiers and status effects. No blood or gore — combat feedback uses hit-flashes, sparks, stone chips, and spectral dust.
 - **4 Distinct Heroes (1 per Player, No Duplicates):**
-  - **Grokk (Troll Berserker — Red):** High melee & shot power, **Bloodrage** potion (+50% dmg 6s), **Troll Hide** (+25% food heal).
-  - **Vesper (Gargoyle — Blue):** Highest armor, **Petrify** potion (freezes enemies 3s), **Stone Form** (50% less damage after standing still 1.5s).
-  - **Malachar (Demonologist — Yellow):** Strongest magic, **Summon Pit** potion (8s Imp Turret), **Imp Fetch** (auto-grabs nearby Gold Hoards).
+  - **Grokk (Troll Berserker — Red):** Strongest melee, **Bloodrage** potion (+50% dmg 6s), **Troll Hide** (+25% food heal).
+  - **Vesper (Gargoyle — Blue):** Highest armor, **Petrify** potion (freezes enemies 3s), **Stone Form** (50% less damage after standing still 0.5s).
+  - **Malachar (Demonologist — Yellow):** Strongest magic & shot power, **Summon Pit** potion (8s Imp Turret), **Imp Fetch** (auto-grabs nearby Gold Hoards).
   - **Nyx (Shadow Elf Assassin — Green):** Fastest move & shot speed, **Shadowstep** potion (invisible 3s, aggro shifts to teammates), **Venom Blades** (+1 delayed poison dmg).
 - **Host-Authoritative Online Co-op:** 1 player per PC (solo or online), shared-screen camera, ENet UDP behind a swap-ready `INetTransport` (ready for future Steam relay integration), UPnP join codes, 60 Hz client inputs, 30 Hz packed horde snapshots, and deterministic rules (no random procs).
 - **Retro Dark-Fantasy Presentation:** Classic Gauntlet **right-hand HUD sidebar** for all 4 heroes, **synthesized dark-fantasy retro music & SFX**, non-text flashing HUD alert icons with audio chimes, and a **local high-score table** with player display names entered in the lobby.

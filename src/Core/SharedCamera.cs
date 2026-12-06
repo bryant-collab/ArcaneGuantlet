@@ -11,10 +11,10 @@ namespace ArcaneGuantlet.Core;
 public partial class SharedCamera : Camera3D
 {
     [Export]
-    public Vector3 CameraOffset { get; set; } = new(0.0f, 12.5f, 10.5f);
+    public Vector3 CameraOffset { get; set; } = GameSimulation.DefaultCameraOffset;
 
     [Export]
-    public Vector3 LookAtOffset { get; set; } = new(0.0f, 0.6f, 0.0f);
+    public Vector3 LookAtOffset { get; set; } = GameSimulation.DefaultCameraLookAtOffset;
 
     [Export]
     public float FollowSpeed { get; set; } = 6.0f;
@@ -23,7 +23,7 @@ public partial class SharedCamera : Camera3D
     public Rect2 RoomBounds { get; set; } = new(-9.0f, -6.5f, 18.0f, 13.0f);
 
     [Export]
-    public float BoundsMargin { get; set; } = 3.0f;
+    public float BoundsMargin { get; set; } = GameSimulation.CameraBoundsMargin;
 
     [Export]
     public bool ClampToRoomBounds { get; set; } = true;
@@ -43,7 +43,7 @@ public partial class SharedCamera : Camera3D
 
     public SharedCamera()
     {
-        Fov = 38.0f;
+        Fov = GameSimulation.CameraFovDegrees;
     }
 
     public override void _Ready()
