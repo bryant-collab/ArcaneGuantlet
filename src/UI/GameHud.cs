@@ -57,23 +57,101 @@ public partial class GameHud : CanvasLayer
 
     private static readonly AmuletDescriptor[] AmuletDescriptors =
     [
-        new(AmuletSlotKind.ShadowCloak, "res://assets/sprites/items/amulet_shadow_cloak.png", new Color(0.62f, 0.54f, 0.96f, 1.0f)),
-        new(AmuletSlotKind.AegisWard, "res://assets/sprites/items/amulet_aegis_ward.png", new Color(0.42f, 0.78f, 1.00f, 1.0f)),
-        new(AmuletSlotKind.StenchCharm, "res://assets/sprites/items/amulet_stench_charm.png", new Color(0.56f, 0.88f, 0.34f, 1.0f)),
-        new(AmuletSlotKind.MirrorRune, "res://assets/sprites/items/amulet_mirror_rune.png", new Color(0.82f, 0.92f, 1.00f, 1.0f)),
-        new(AmuletSlotKind.BlinkStone, "res://assets/sprites/items/amulet_blink_stone.png", new Color(0.92f, 0.56f, 0.98f, 1.0f)),
-        new(AmuletSlotKind.InfernoSigil, "res://assets/sprites/items/amulet_inferno_sigil.png", new Color(1.00f, 0.54f, 0.20f, 1.0f)),
+        new(
+            AmuletSlotKind.ShadowCloak,
+            "res://assets/sprites/items/amulet_shadow_cloak.png",
+            "Shadow Cloak",
+            "TIMED RELIC",
+            "Turns you invisible to enemies so they lose aggro and cannot target you.",
+            new Color(0.62f, 0.54f, 0.96f, 1.0f)),
+        new(
+            AmuletSlotKind.AegisWard,
+            "res://assets/sprites/items/amulet_aegis_ward.png",
+            "Aegis Ward",
+            "TIMED RELIC",
+            "Blocks all incoming enemy and hazard damage (natural health drain still applies).",
+            new Color(0.42f, 0.78f, 1.00f, 1.0f)),
+        new(
+            AmuletSlotKind.StenchCharm,
+            "res://assets/sprites/items/amulet_stench_charm.png",
+            "Stench Charm",
+            "TIMED RELIC",
+            "Repels nearby enemies, forcing them to flee or target other heroes.",
+            new Color(0.56f, 0.88f, 0.34f, 1.0f)),
+        new(
+            AmuletSlotKind.MirrorRune,
+            "res://assets/sprites/items/amulet_mirror_rune.png",
+            "Mirror Rune",
+            "TIMED RELIC",
+            "Causes your ranged projectiles to ricochet off dungeon walls.",
+            new Color(0.82f, 0.92f, 1.00f, 1.0f)),
+        new(
+            AmuletSlotKind.BlinkStone,
+            "res://assets/sprites/items/amulet_blink_stone.png",
+            "Blink Stone",
+            "TIMED RELIC",
+            "Lets you phase straight through interior dungeon walls and obstacles.",
+            new Color(0.92f, 0.56f, 0.98f, 1.0f)),
+        new(
+            AmuletSlotKind.InfernoSigil,
+            "res://assets/sprites/items/amulet_inferno_sigil.png",
+            "Inferno Sigil",
+            "TIMED RELIC",
+            "Empowers your ranged projectiles to pierce through enemies.",
+            new Color(1.00f, 0.54f, 0.20f, 1.0f)),
     ];
 
     private static readonly PermanentItemDescriptor[] PermanentItemDescriptors =
     [
-        new(PermanentItemKind.IronbarkDraught, "res://assets/sprites/items/upgrade_ironbark_draught.png", "Ironbark Draught (Armor)", new Color(0.64f, 0.74f, 0.52f, 1.0f)),
-        new(PermanentItemKind.ArcaneDraught, "res://assets/sprites/items/upgrade_arcane_draught.png", "Arcane Draught (Magic Power)", new Color(0.44f, 0.72f, 1.00f, 1.0f)),
-        new(PermanentItemKind.OgresDraught, "res://assets/sprites/items/upgrade_ogres_draught.png", "Ogre's Draught (Shot Power)", new Color(0.94f, 0.56f, 0.26f, 1.0f)),
-        new(PermanentItemKind.QuicksilverDraught, "res://assets/sprites/items/upgrade_quicksilver_draught.png", "Quicksilver Draught (Shot Speed)", new Color(0.76f, 0.88f, 0.98f, 1.0f)),
-        new(PermanentItemKind.BerserkersDraught, "res://assets/sprites/items/upgrade_berserkers_draught.png", "Berserker's Draught (Melee Power)", new Color(0.94f, 0.34f, 0.32f, 1.0f)),
-        new(PermanentItemKind.MulesSatchel, "res://assets/sprites/items/upgrade_mules_satchel.png", "Mule's Satchel (Carry Capacity)", new Color(0.88f, 0.72f, 0.38f, 1.0f)),
-        new(PermanentItemKind.SoulAnkh, "res://assets/sprites/items/soul_ankh.png", "Soul Ankh (Auto-Revive)", GoldBright),
+        new(
+            PermanentItemKind.IronbarkDraught,
+            "res://assets/sprites/items/upgrade_ironbark_draught.png",
+            "Ironbark Draught",
+            "PERMANENT UPGRADE",
+            "Reduces incoming damage by 10% per stack (multiplicative, down to a 25% floor). Lost on death.",
+            new Color(0.64f, 0.74f, 0.52f, 1.0f)),
+        new(
+            PermanentItemKind.ArcaneDraught,
+            "res://assets/sprites/items/upgrade_arcane_draught.png",
+            "Arcane Draught",
+            "PERMANENT UPGRADE",
+            "Increases Soul Vial magic damage by +20% per stack. Lost on death.",
+            new Color(0.44f, 0.72f, 1.00f, 1.0f)),
+        new(
+            PermanentItemKind.OgresDraught,
+            "res://assets/sprites/items/upgrade_ogres_draught.png",
+            "Ogre's Draught",
+            "PERMANENT UPGRADE",
+            "Increases ranged shot damage by +20% per stack. Lost on death.",
+            new Color(0.94f, 0.56f, 0.26f, 1.0f)),
+        new(
+            PermanentItemKind.QuicksilverDraught,
+            "res://assets/sprites/items/upgrade_quicksilver_draught.png",
+            "Quicksilver Draught",
+            "PERMANENT UPGRADE",
+            "Increases projectile speed (+15%) and fire rate (+12%) per stack. Lost on death.",
+            new Color(0.76f, 0.88f, 0.98f, 1.0f)),
+        new(
+            PermanentItemKind.BerserkersDraught,
+            "res://assets/sprites/items/upgrade_berserkers_draught.png",
+            "Berserker's Draught",
+            "PERMANENT UPGRADE",
+            "Increases melee attack damage by +20% per stack. Lost on death.",
+            new Color(0.94f, 0.34f, 0.32f, 1.0f)),
+        new(
+            PermanentItemKind.MulesSatchel,
+            "res://assets/sprites/items/upgrade_mules_satchel.png",
+            "Mule's Satchel",
+            "PERMANENT UPGRADE",
+            "Increases Key & Soul Vial carry capacity by +5 per stack. Lost on death.",
+            new Color(0.88f, 0.72f, 0.38f, 1.0f)),
+        new(
+            PermanentItemKind.SoulAnkh,
+            "res://assets/sprites/items/soul_ankh.png",
+            "Soul Ankh",
+            "REVIVAL RELIC",
+            "Automatically revives you for free on death, or instantly revives a fallen teammate at their Soul Stone. Max 1 carried; consumed on use.",
+            GoldBright),
     ];
 
     private enum AmuletSlotKind
@@ -100,12 +178,17 @@ public partial class GameHud : CanvasLayer
     private readonly record struct AmuletDescriptor(
         AmuletSlotKind Kind,
         string IconPath,
+        string DisplayName,
+        string Category,
+        string Description,
         Color AccentColor);
 
     private readonly record struct PermanentItemDescriptor(
         PermanentItemKind Kind,
         string IconPath,
-        string Tooltip,
+        string DisplayName,
+        string Category,
+        string Description,
         Color AccentColor);
 
     private sealed class AmuletBadgeWidgets
@@ -233,6 +316,19 @@ public partial class GameHud : CanvasLayer
     // Permanent Items tray (immediately to the right of the orbs)
     private HBoxContainer? _permanentItemsRow;
 
+    // Hover tooltip for permanent upgrades, Soul Ankh relic, and timed amulets
+    private PanelContainer? _itemTooltipPanel;
+    private StyleBoxFlat? _itemTooltipStyle;
+    private TextureRect? _itemTooltipIcon;
+    private Label? _itemTooltipTitleLabel;
+    private Label? _itemTooltipCategoryLabel;
+    private Label? _itemTooltipDescriptionLabel;
+    private Label? _itemTooltipStatusLabel;
+    private int _hoveredPermanentSlotIndex = -1;
+    private int _hoveredAmuletIndex = -1;
+    private readonly int[] _cachedPermanentItemCounts = new int[PermanentItemDescriptors.Length];
+    private readonly float[] _cachedAmuletTimers = new float[AmuletDescriptors.Length];
+
     private bool _isBuilt;
     private Vector2 _lastViewportSize = Vector2.Zero;
     private float _cachedBottomBarHeightPixels = 108.0f;
@@ -282,6 +378,7 @@ public partial class GameHud : CanvasLayer
         }
 
         UpdateResponsiveLayout(force: false);
+        UpdateHoverTooltipTracking();
     }
 
     /// <summary>
@@ -301,6 +398,9 @@ public partial class GameHud : CanvasLayer
         _staminaMax = DefaultStaminaMax;
         _hasExplicitMagicValue = false;
         _hasExplicitStaminaValue = false;
+        Array.Clear(_cachedPermanentItemCounts);
+        Array.Clear(_cachedAmuletTimers);
+        ClearHoveredTooltip();
         SetBetweenFloorsPaused(false);
     }
 
@@ -570,6 +670,7 @@ public partial class GameHud : CanvasLayer
         BuildSoloRespawnOverlay(_playfieldOverlay);
         BuildTeammateOverlay(_playfieldOverlay);
         BuildBottomDiabloHud(_rootControl);
+        BuildItemTooltip(_rootControl);
     }
 
     private void BuildTopOverlay(Control parent)
@@ -1380,10 +1481,12 @@ public partial class GameHud : CanvasLayer
         PanelContainer slotPanel = new()
         {
             Name = $"PermanentSlot_{desc.Kind}",
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-            TooltipText = desc.Tooltip,
+            MouseFilter = Control.MouseFilterEnum.Pass,
             CustomMinimumSize = new Vector2(42.0f, 42.0f),
         };
+        int slotIdx = descriptorIndex;
+        slotPanel.MouseEntered += () => OnPermanentSlotMouseEntered(slotIdx);
+        slotPanel.MouseExited += () => OnPermanentSlotMouseExited(slotIdx);
         StyleBoxFlat slotStyle = CreatePanelStyle(
             new Color(0.065f, 0.058f, 0.082f, 0.96f),
             SocketEmptyBorder,
@@ -1438,10 +1541,13 @@ public partial class GameHud : CanvasLayer
 
         PanelContainer container = new()
         {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
+            MouseFilter = Control.MouseFilterEnum.Pass,
             Visible = false,
             CustomMinimumSize = new Vector2(36.0f, 40.0f),
         };
+        int amuletIdx = descriptorIndex;
+        container.MouseEntered += () => OnAmuletBadgeMouseEntered(amuletIdx);
+        container.MouseExited += () => OnAmuletBadgeMouseExited(amuletIdx);
         container.AddThemeStyleboxOverride(
             "panel",
             CreatePanelStyle(
@@ -1497,6 +1603,333 @@ public partial class GameHud : CanvasLayer
             TimerBar = timerBar,
             TimerLabel = timerLabel,
         };
+    }
+
+    private void BuildItemTooltip(Control parent)
+    {
+        _itemTooltipPanel = new PanelContainer
+        {
+            Name = "ItemTooltipPanel",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            ZIndex = 100,
+            CustomMinimumSize = new Vector2(248.0f, 0.0f),
+        };
+        _itemTooltipStyle = CreatePanelStyle(
+            new Color(0.060f, 0.052f, 0.076f, 0.97f),
+            GoldTrim,
+            borderWidthLeft: 2,
+            borderWidthTop: 2,
+            borderWidthRight: 2,
+            borderWidthBottom: 2,
+            cornerRadius: 6,
+            contentMarginH: 12,
+            contentMarginV: 9);
+        _itemTooltipPanel.AddThemeStyleboxOverride("panel", _itemTooltipStyle);
+        parent.AddChild(_itemTooltipPanel);
+
+        VBoxContainer vbox = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        vbox.AddThemeConstantOverride("separation", 5);
+        _itemTooltipPanel.AddChild(vbox);
+
+        HBoxContainer headerRow = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Alignment = BoxContainer.AlignmentMode.Begin,
+        };
+        headerRow.AddThemeConstantOverride("separation", 8);
+        vbox.AddChild(headerRow);
+
+        _itemTooltipIcon = new TextureRect
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(26.0f, 26.0f),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        headerRow.AddChild(_itemTooltipIcon);
+
+        VBoxContainer titleCol = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        titleCol.AddThemeConstantOverride("separation", 1);
+        headerRow.AddChild(titleCol);
+
+        _itemTooltipTitleLabel = CreateStyledLabel(string.Empty, 14, GoldBright, HorizontalAlignment.Left);
+        titleCol.AddChild(_itemTooltipTitleLabel);
+
+        _itemTooltipCategoryLabel = CreateStyledLabel(string.Empty, 10, GoldMuted, HorizontalAlignment.Left);
+        titleCol.AddChild(_itemTooltipCategoryLabel);
+
+        ColorRect divider = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(0.0f, 1.0f),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Color = GoldMuted with { A = 0.45f },
+        };
+        vbox.AddChild(divider);
+
+        _itemTooltipDescriptionLabel = CreateStyledLabel(string.Empty, 12, TextPrimary, HorizontalAlignment.Left);
+        _itemTooltipDescriptionLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _itemTooltipDescriptionLabel.CustomMinimumSize = new Vector2(228.0f, 0.0f);
+        vbox.AddChild(_itemTooltipDescriptionLabel);
+
+        _itemTooltipStatusLabel = CreateStyledLabel(string.Empty, 11, GoldBright, HorizontalAlignment.Left);
+        _itemTooltipStatusLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _itemTooltipStatusLabel.CustomMinimumSize = new Vector2(228.0f, 0.0f);
+        vbox.AddChild(_itemTooltipStatusLabel);
+    }
+
+    private void OnPermanentSlotMouseEntered(int slotIndex)
+    {
+        if (slotIndex < 0 || slotIndex >= PermanentItemDescriptors.Length)
+        {
+            return;
+        }
+
+        _hoveredAmuletIndex = -1;
+        _hoveredPermanentSlotIndex = slotIndex;
+        RefreshItemTooltip();
+    }
+
+    private void OnPermanentSlotMouseExited(int slotIndex)
+    {
+        if (_hoveredPermanentSlotIndex == slotIndex)
+        {
+            _hoveredPermanentSlotIndex = -1;
+            RefreshItemTooltip();
+        }
+    }
+
+    private void OnAmuletBadgeMouseEntered(int amuletIndex)
+    {
+        if (amuletIndex < 0 || amuletIndex >= AmuletDescriptors.Length)
+        {
+            return;
+        }
+
+        _hoveredPermanentSlotIndex = -1;
+        _hoveredAmuletIndex = amuletIndex;
+        RefreshItemTooltip();
+    }
+
+    private void OnAmuletBadgeMouseExited(int amuletIndex)
+    {
+        if (_hoveredAmuletIndex == amuletIndex)
+        {
+            _hoveredAmuletIndex = -1;
+            RefreshItemTooltip();
+        }
+    }
+
+    private void ClearHoveredTooltip()
+    {
+        _hoveredPermanentSlotIndex = -1;
+        _hoveredAmuletIndex = -1;
+        if (_itemTooltipPanel != null)
+        {
+            _itemTooltipPanel.Visible = false;
+        }
+    }
+
+    private void UpdateHoverTooltipTracking()
+    {
+        if (_itemTooltipPanel == null || !_itemTooltipPanel.Visible)
+        {
+            return;
+        }
+
+        Control? anchor = GetHoveredTooltipAnchor();
+        if (anchor == null || !anchor.IsVisibleInTree())
+        {
+            ClearHoveredTooltip();
+            return;
+        }
+
+        Viewport? viewport = GetViewport();
+        if (viewport != null)
+        {
+            Vector2 mousePos = viewport.GetMousePosition();
+            if (!anchor.GetGlobalRect().Grow(2.0f).HasPoint(mousePos))
+            {
+                ClearHoveredTooltip();
+                return;
+            }
+        }
+
+        PositionItemTooltip(anchor);
+    }
+
+    private Control? GetHoveredTooltipAnchor()
+    {
+        if (_hoveredPermanentSlotIndex >= 0 && _hoveredPermanentSlotIndex < _permanentItemSlots.Length)
+        {
+            return _permanentItemSlots[_hoveredPermanentSlotIndex]?.SlotPanel;
+        }
+
+        if (_hoveredAmuletIndex >= 0 && _hoveredAmuletIndex < _localAmuletBadges.Length)
+        {
+            return _localAmuletBadges[_hoveredAmuletIndex]?.Container;
+        }
+
+        return null;
+    }
+
+    private void RefreshItemTooltip()
+    {
+        if (_itemTooltipPanel == null
+            || _itemTooltipStyle == null
+            || _itemTooltipIcon == null
+            || _itemTooltipTitleLabel == null
+            || _itemTooltipCategoryLabel == null
+            || _itemTooltipDescriptionLabel == null
+            || _itemTooltipStatusLabel == null)
+        {
+            return;
+        }
+
+        if (_hoveredPermanentSlotIndex >= 0 && _hoveredPermanentSlotIndex < PermanentItemDescriptors.Length)
+        {
+            PermanentItemDescriptor desc = PermanentItemDescriptors[_hoveredPermanentSlotIndex];
+            PanelContainer? anchor = _permanentItemSlots[_hoveredPermanentSlotIndex]?.SlotPanel;
+            if (anchor == null || !anchor.IsVisibleInTree())
+            {
+                _itemTooltipPanel.Visible = false;
+                return;
+            }
+
+            int count = _cachedPermanentItemCounts[_hoveredPermanentSlotIndex];
+            bool owned = count > 0;
+
+            _itemTooltipIcon.Texture = _permanentItemTextures[_hoveredPermanentSlotIndex];
+            _itemTooltipIcon.Modulate = owned ? Colors.White : new Color(0.75f, 0.72f, 0.80f, 0.75f);
+            _itemTooltipTitleLabel.Text = desc.DisplayName;
+            _itemTooltipTitleLabel.AddThemeColorOverride("font_color", owned ? desc.AccentColor : GoldBright);
+            _itemTooltipCategoryLabel.Text = desc.Category;
+            _itemTooltipDescriptionLabel.Text = desc.Description;
+            _itemTooltipStatusLabel.Text = BuildPermanentItemStatusText(desc.Kind, count);
+            _itemTooltipStatusLabel.AddThemeColorOverride("font_color", owned ? GoldBright : TextMuted);
+            _itemTooltipStyle.BorderColor = owned ? desc.AccentColor with { A = 0.94f } : GoldTrim;
+
+            _itemTooltipPanel.Visible = true;
+            _itemTooltipPanel.ResetSize();
+            PositionItemTooltip(anchor);
+            return;
+        }
+
+        if (_hoveredAmuletIndex >= 0 && _hoveredAmuletIndex < AmuletDescriptors.Length)
+        {
+            AmuletDescriptor desc = AmuletDescriptors[_hoveredAmuletIndex];
+            PanelContainer? anchor = _localAmuletBadges[_hoveredAmuletIndex]?.Container;
+            float remaining = _cachedAmuletTimers[_hoveredAmuletIndex];
+            if (anchor == null || !anchor.IsVisibleInTree() || remaining <= 0.0f)
+            {
+                _hoveredAmuletIndex = -1;
+                _itemTooltipPanel.Visible = false;
+                return;
+            }
+
+            _itemTooltipIcon.Texture = _amuletTextures[_hoveredAmuletIndex];
+            _itemTooltipIcon.Modulate = Colors.White;
+            _itemTooltipTitleLabel.Text = desc.DisplayName;
+            _itemTooltipTitleLabel.AddThemeColorOverride("font_color", desc.AccentColor);
+            _itemTooltipCategoryLabel.Text = desc.Category;
+            _itemTooltipDescriptionLabel.Text = desc.Description;
+            _itemTooltipStatusLabel.Text = $"Active: {remaining:0.0}s remaining";
+            _itemTooltipStatusLabel.AddThemeColorOverride("font_color", GoldBright);
+            _itemTooltipStyle.BorderColor = desc.AccentColor with { A = 0.94f };
+
+            _itemTooltipPanel.Visible = true;
+            _itemTooltipPanel.ResetSize();
+            PositionItemTooltip(anchor);
+            return;
+        }
+
+        _itemTooltipPanel.Visible = false;
+    }
+
+    private void PositionItemTooltip(Control anchor)
+    {
+        if (_itemTooltipPanel == null)
+        {
+            return;
+        }
+
+        Viewport? viewport = GetViewport();
+        Vector2 viewportSize = viewport != null ? viewport.GetVisibleRect().Size : new Vector2(1280.0f, 720.0f);
+        Rect2 anchorRect = anchor.GetGlobalRect();
+        Vector2 tooltipSize = _itemTooltipPanel.GetCombinedMinimumSize();
+        if (_itemTooltipPanel.Size.X > tooltipSize.X)
+        {
+            tooltipSize.X = _itemTooltipPanel.Size.X;
+        }
+
+        if (_itemTooltipPanel.Size.Y > tooltipSize.Y)
+        {
+            tooltipSize.Y = _itemTooltipPanel.Size.Y;
+        }
+
+        const float margin = 10.0f;
+        const float verticalGap = 10.0f;
+
+        float x = anchorRect.Position.X + (anchorRect.Size.X - tooltipSize.X) * 0.5f;
+        float y = anchorRect.Position.Y - tooltipSize.Y - verticalGap;
+
+        if (y < margin)
+        {
+            y = anchorRect.End.Y + verticalGap;
+        }
+
+        float maxX = MathF.Max(margin, viewportSize.X - tooltipSize.X - margin);
+        float maxY = MathF.Max(margin, viewportSize.Y - tooltipSize.Y - margin);
+        _itemTooltipPanel.Position = new Vector2(
+            Mathf.Clamp(x, margin, maxX),
+            Mathf.Clamp(y, margin, maxY));
+    }
+
+    private static string BuildPermanentItemStatusText(PermanentItemKind kind, int count)
+    {
+        if (kind == PermanentItemKind.SoulAnkh)
+        {
+            return count > 0 ? "Held — Ready to auto-revive" : "Not yet collected";
+        }
+
+        if (count <= 0)
+        {
+            return "Not yet collected";
+        }
+
+        return kind switch
+        {
+            PermanentItemKind.IronbarkDraught =>
+                $"Owned: x{count} (−{(int)MathF.Round((1.0f - MathF.Pow(0.90f, count)) * 100.0f)}% incoming damage)",
+            PermanentItemKind.ArcaneDraught =>
+                $"Owned: x{count} (+{count * 20}% magic damage)",
+            PermanentItemKind.OgresDraught =>
+                $"Owned: x{count} (+{count * 20}% shot damage)",
+            PermanentItemKind.QuicksilverDraught => BuildQuicksilverStatusText(count),
+            PermanentItemKind.BerserkersDraught =>
+                $"Owned: x{count} (+{count * 20}% melee damage)",
+            PermanentItemKind.MulesSatchel =>
+                $"Owned: x{count} (+{count * 5} carry capacity)",
+            _ => $"Owned: x{count}",
+        };
+    }
+
+    private static string BuildQuicksilverStatusText(int count)
+    {
+        int speedPct = (int)MathF.Round((MathF.Min(2.2f, 1.0f + 0.15f * count) - 1.0f) * 100.0f);
+        float cooldownMult = MathF.Max(0.45f, 1.0f / (1.0f + 0.12f * count));
+        int ratePct = (int)MathF.Round(((1.0f / cooldownMult) - 1.0f) * 100.0f);
+        return $"Owned: x{count} (+{speedPct}% shot speed, +{ratePct}% fire rate)";
     }
 
     private static Label AddLabeledInventoryRow(
@@ -1685,6 +2118,7 @@ public partial class GameHud : CanvasLayer
                 _floatingStatusRow.Visible = false;
             }
 
+            ClearHoveredTooltip();
             return;
         }
 
@@ -1890,12 +2324,18 @@ public partial class GameHud : CanvasLayer
         {
             PermanentItemSlotWidgets itemSlot = _permanentItemSlots[i];
             int count = GetPermanentItemCount(hero, itemSlot.Kind);
+            _cachedPermanentItemCounts[i] = count;
             bool owned = count > 0;
+            bool hovered = _hoveredPermanentSlotIndex == i;
 
             if (owned)
             {
-                itemSlot.SlotStyle.BorderColor = itemSlot.AccentColor with { A = 0.92f };
-                itemSlot.SlotStyle.BgColor = new Color(0.12f, 0.105f, 0.15f, 0.96f);
+                itemSlot.SlotStyle.BorderColor = hovered
+                    ? GoldBright
+                    : itemSlot.AccentColor with { A = 0.92f };
+                itemSlot.SlotStyle.BgColor = hovered
+                    ? new Color(0.16f, 0.14f, 0.20f, 0.98f)
+                    : new Color(0.12f, 0.105f, 0.15f, 0.96f);
                 itemSlot.Icon.Modulate = Colors.White;
 
                 if (itemSlot.Kind == PermanentItemKind.SoulAnkh)
@@ -1911,9 +2351,15 @@ public partial class GameHud : CanvasLayer
             }
             else
             {
-                itemSlot.SlotStyle.BorderColor = SocketEmptyBorder;
-                itemSlot.SlotStyle.BgColor = new Color(0.055f, 0.048f, 0.070f, 0.90f);
-                itemSlot.Icon.Modulate = new Color(0.45f, 0.43f, 0.50f, 0.24f);
+                itemSlot.SlotStyle.BorderColor = hovered
+                    ? GoldTrim
+                    : SocketEmptyBorder;
+                itemSlot.SlotStyle.BgColor = hovered
+                    ? new Color(0.095f, 0.085f, 0.120f, 0.95f)
+                    : new Color(0.055f, 0.048f, 0.070f, 0.90f);
+                itemSlot.Icon.Modulate = hovered
+                    ? new Color(0.72f, 0.69f, 0.78f, 0.52f)
+                    : new Color(0.45f, 0.43f, 0.50f, 0.24f);
                 itemSlot.CountBadge.Visible = false;
             }
         }
@@ -1942,6 +2388,7 @@ public partial class GameHud : CanvasLayer
             float remaining = GetAmuletTimer(hero, AmuletDescriptors[i].Kind);
             AmuletBadgeWidgets badge = _localAmuletBadges[i];
             bool active = hero.IsAlive && remaining > 0.0f;
+            _cachedAmuletTimers[i] = active ? remaining : 0.0f;
             badge.Container.Visible = active;
             if (active)
             {
@@ -1949,6 +2396,10 @@ public partial class GameHud : CanvasLayer
                 badge.TimerBar.MaxValue = MathF.Max(SimHeroState.DefaultAmuletDuration, remaining);
                 badge.TimerBar.Value = remaining;
                 badge.TimerLabel.Text = $"{MathF.Ceiling(remaining):0}s";
+            }
+            else if (_hoveredAmuletIndex == i)
+            {
+                _hoveredAmuletIndex = -1;
             }
         }
 
@@ -1994,6 +2445,8 @@ public partial class GameHud : CanvasLayer
         {
             _floatingStatusRow.Visible = anyFloatingVisible;
         }
+
+        RefreshItemTooltip();
     }
 
     private void UpdateTeammateCard(int slot, SimHeroState hero, SimSoulStone soulStone)
