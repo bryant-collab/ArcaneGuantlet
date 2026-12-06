@@ -703,6 +703,23 @@ public sealed class DungeonMap
     }
 
     /// <summary>
+    /// Returns true if the segment <paramref name="from"/> -&gt; <paramref name="to"/> is unobstructed
+    /// by solid walls, pillars, closed locked doors, or intact breakable/secret walls for a projectile
+    /// of the given <paramref name="radius"/>. Zero allocations.
+    /// </summary>
+    public bool HasProjectileLineOfSight(Vector2 from, Vector2 to, float radius = 0.05f)
+    {
+        return !TrySweepProjectileCollision(
+            from,
+            to,
+            radius,
+            out _,
+            out _,
+            out _,
+            out _);
+    }
+
+    /// <summary>
     /// Sub-stepped circle sweep along <paramref name="from"/> -&gt; <paramref name="to"/> against solid tiles.
     /// Returns an axis-aligned reflection normal ((+/-1, 0) or (0, +/-1)) plus hit tile coordinates and kind.
     /// Zero allocations.

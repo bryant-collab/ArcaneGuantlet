@@ -317,19 +317,7 @@ public sealed class ProjectileSystem
             proj.Position += proj.Velocity * dt;
             proj.RemainingLifetime -= dt;
 
-            if (proj.IsLobbed)
-            {
-                proj.VerticalVelocity -= proj.Gravity * dt;
-                proj.Height += proj.VerticalVelocity * dt;
-                if (proj.Height <= 0.0f)
-                {
-                    proj.Height = 0.0f;
-                    proj.Position = ClampToBounds(proj.Position, bounds, proj.Radius);
-                    Deactivate(proj, ProjectileImpactReason.GroundImpact);
-                    continue;
-                }
-            }
-            else if (dungeonMap != null
+            if (dungeonMap != null
                 && dungeonMap.TrySweepProjectileCollision(
                     proj.PrevPosition,
                     proj.Position,
@@ -350,7 +338,7 @@ public sealed class ProjectileSystem
                         hitPos));
                 }
 
-                if (proj.RemainingBounces > 0)
+                if (!proj.IsLobbed && proj.RemainingBounces > 0)
                 {
                     float dot = proj.Velocity.Dot(hitNormal);
                     if (dot < 0.0f)
@@ -365,6 +353,19 @@ public sealed class ProjectileSystem
                 {
                     proj.Position = hitPos;
                     Deactivate(proj, ProjectileImpactReason.Wall);
+                    continue;
+                }
+            }
+
+            if (proj.IsLobbed)
+            {
+                proj.VerticalVelocity -= proj.Gravity * dt;
+                proj.Height += proj.VerticalVelocity * dt;
+                if (proj.Height <= 0.0f)
+                {
+                    proj.Height = 0.0f;
+                    proj.Position = ClampToBounds(proj.Position, bounds, proj.Radius);
+                    Deactivate(proj, ProjectileImpactReason.GroundImpact);
                     continue;
                 }
             }

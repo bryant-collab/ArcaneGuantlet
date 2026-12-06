@@ -1484,6 +1484,29 @@ public sealed class EnemySystem
         return hasCameraFocus && GameSimulation.IsPositionOnScreen(position, cameraFocus);
     }
 
+    private static bool HasLineOfSightToHero(
+        GameSimulation simulation,
+        Vector2 from,
+        Vector2 to,
+        float projectileRadius)
+    {
+        DungeonMap? map = simulation.CurrentMap;
+        return map == null || map.HasProjectileLineOfSight(from, to, projectileRadius);
+    }
+
+    private static bool TryComputeClearProjectileSpawn(
+        GameSimulation simulation,
+        Vector2 enemyPos,
+        Vector2 desiredSpawnPos,
+        Rect2 bounds,
+        float projectileRadius,
+        out Vector2 spawnPos)
+    {
+        spawnPos = ClampToBounds(desiredSpawnPos, bounds, projectileRadius + 0.02f);
+        DungeonMap? map = simulation.CurrentMap;
+        return map == null || map.HasProjectileLineOfSight(enemyPos, spawnPos, projectileRadius);
+    }
+
     private static void StepWraith(
         SimEnemyState enemy,
         SimHeroState targetHero,
@@ -1605,13 +1628,17 @@ public sealed class EnemySystem
             enemy.AttackCooldown = profile.AttackCooldown;
             enemy.AttackPoseTimer = 0.24f;
         }
-        else if (currentDist >= HellhoundPreferredMinRange && currentDist <= profile.RangedRange)
-        {
-            Vector2 spawnPos = ClampToBounds(
+        else if (currentDist >= HellhoundPreferredMinRange
+            && currentDist <= profile.RangedRange
+            && HasLineOfSightToHero(simulation, enemy.Position, targetHero.Position, HellhoundFireballRadius)
+            && TryComputeClearProjectileSpawn(
+                simulation,
+                enemy.Position,
                 enemy.Position + dir * (enemy.CollisionRadius + 0.30f),
                 bounds,
-                HellhoundFireballRadius + 0.02f);
-
+                HellhoundFireballRadius,
+                out Vector2 spawnPos))
+        {
             int fireballDamage = EnemyData.ComputeRangedDamage(enemy.Kind, enemy.Tier);
             simulation.Projectiles.Spawn(new ProjectileSpawnRequest(
                 Kind: ProjectileKind.EnemyFireball,
@@ -1687,21 +1714,28 @@ public sealed class EnemySystem
             enemy.WalkTime = (enemy.WalkTime + dt * 3.0f) % Mathf.Tau;
         }
 
-        // Lob arcing bombs toward the hero only when on screen, in range, and off cooldown.
+        // Lob arcing bombs toward the hero only when on screen, in range, off cooldown, and with clear line of sight.
         float throwDist = enemy.Position.DistanceTo(targetHero.Position);
         if (throwDist <= profile.RangedRange
             && enemy.AttackCooldown <= 0.0f
-            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
+            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus)
+            && HasLineOfSightToHero(simulation, enemy.Position, targetHero.Position, GoblinBombRadius))
         {
             Vector2 throwDir = throwDist > 0.001f
                 ? (targetHero.Position - enemy.Position) / throwDist
                 : enemy.FacingDirection;
             enemy.FacingDirection = throwDir;
 
-            Vector2 spawnPos = ClampToBounds(
-                enemy.Position + throwDir * (enemy.CollisionRadius + 0.25f),
-                bounds,
-                GoblinBombRadius + 0.02f);
+            if (!TryComputeClearProjectileSpawn(
+                    simulation,
+                    enemy.Position,
+                    enemy.Position + throwDir * (enemy.CollisionRadius + 0.25f),
+                    bounds,
+                    GoblinBombRadius,
+                    out Vector2 spawnPos))
+            {
+                return;
+            }
 
             Vector2 toTargetFromSpawn = targetHero.Position - spawnPos;
             float flightDist = toTargetFromSpawn.Length();
@@ -2217,13 +2251,16 @@ public sealed class EnemySystem
 
             if (enemy.AttackCooldown <= 0.0f
                 && dist <= profile.RangedRange
-                && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
-            {
-                Vector2 spawnPos = ClampToBounds(
+                && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus)
+                && HasLineOfSightToHero(simulation, enemy.Position, targetHero.Position, ArchmageHexBoltRadius)
+                && TryComputeClearProjectileSpawn(
+                    simulation,
+                    enemy.Position,
                     enemy.Position + dir * (enemy.CollisionRadius + 0.30f),
                     bounds,
-                    ArchmageHexBoltRadius + 0.02f);
-
+                    ArchmageHexBoltRadius,
+                    out Vector2 spawnPos))
+            {
                 int boltDamage = EnemyData.ComputeRangedDamage(enemy.Kind, enemy.Tier);
                 simulation.Projectiles.Spawn(new ProjectileSpawnRequest(
                     Kind: ProjectileKind.EnemyHexBolt,
@@ -2464,28 +2501,35 @@ public sealed class EnemySystem
                 float angleOffset = (shotIndex - (DragonBreathVolleyCount - 1) * 0.5f) * DragonBreathSpreadRad;
                 Vector2 boltDir = RotateVector(enemy.BreathBaseDirection, angleOffset);
 
-                Vector2 spawnPos = ClampToBounds(
-                    enemy.Position + boltDir * (enemy.CollisionRadius + 0.35f),
-                    bounds,
-                    DragonBreathRadius + 0.02f);
-
-                int breathDamage = EnemyData.ComputeRangedDamage(enemy.Kind, enemy.Tier);
-                simulation.Projectiles.Spawn(new ProjectileSpawnRequest(
-                    Kind: ProjectileKind.DragonBreath,
-                    OwnerKind: ProjectileOwnerKind.Enemy,
-                    OwnerSlot: -1,
-                    Origin: spawnPos,
-                    Direction: boltDir,
-                    Speed: DragonBreathSpeed,
-                    Radius: DragonBreathRadius,
-                    Damage: breathDamage,
-                    Lifetime: DragonBreathLifetime));
+                if (TryComputeClearProjectileSpawn(
+                        simulation,
+                        enemy.Position,
+                        enemy.Position + boltDir * (enemy.CollisionRadius + 0.35f),
+                        bounds,
+                        DragonBreathRadius,
+                        out Vector2 spawnPos))
+                {
+                    int breathDamage = EnemyData.ComputeRangedDamage(enemy.Kind, enemy.Tier);
+                    simulation.Projectiles.Spawn(new ProjectileSpawnRequest(
+                        Kind: ProjectileKind.DragonBreath,
+                        OwnerKind: ProjectileOwnerKind.Enemy,
+                        OwnerSlot: -1,
+                        Origin: spawnPos,
+                        Direction: boltDir,
+                        Speed: DragonBreathSpeed,
+                        Radius: DragonBreathRadius,
+                        Damage: breathDamage,
+                        Lifetime: DragonBreathLifetime));
+                }
 
                 enemy.BreathVolleyRemaining--;
                 enemy.BreathShotTimer = DragonBreathShotSpacing;
             }
         }
-        else if (enemy.BreathCooldown <= 0.0f && currentDist <= profile.RangedRange && isOnScreen)
+        else if (enemy.BreathCooldown <= 0.0f
+            && currentDist <= profile.RangedRange
+            && isOnScreen
+            && HasLineOfSightToHero(simulation, enemy.Position, targetHero.Position, DragonBreathRadius))
         {
             enemy.BreathBaseDirection = dir;
             enemy.BreathVolleyRemaining = DragonBreathVolleyCount;

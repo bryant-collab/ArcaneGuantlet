@@ -3722,7 +3722,8 @@ public sealed class GameSimulation
                 }
 
                 float hitDist = splashRadius + hero.CollisionRadius;
-                if (pe.Position.DistanceSquaredTo(hero.Position) <= hitDist * hitDist)
+                if (pe.Position.DistanceSquaredTo(hero.Position) <= hitDist * hitDist
+                    && (CurrentMap == null || CurrentMap.HasProjectileLineOfSight(pe.Position, hero.Position, 0.05f)))
                 {
                     ApplyDamageToHero(h, bombDamage, ignoreArmor: false, sourceSlot: -1);
                 }
