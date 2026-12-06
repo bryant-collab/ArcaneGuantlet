@@ -1,0 +1,1046 @@
+using System;
+using System.Collections.Generic;
+using ArcaneGuantlet.Core;
+using ArcaneGuantlet.Entities;
+using Godot;
+
+namespace ArcaneGuantlet.UI;
+
+/// <summary>
+/// Pre-game Lobby Screen supporting Solo setup, Online Host Lobby (with Join Code + Copy,
+/// Friendly Fire toggle, and 4-slot party roster), and Online Client Join mode (Join Code / IP entry).
+/// Enforces first-come hero locking across occupied slots so no two players can pick the same hero.
+/// </summary>
+public partial class LobbyScreen : Control
+{
+    public event Action<MatchConfig>? StartMatchRequested;
+    public event Action? BackRequested;
+
+    /// <summary>Phase 7 ENet hook: emitted when a client clicks Connect with a Join Code or IP:Port.</summary>
+    public event Action<string>? JoinByCodeRequested;
+
+    /// <summary>Phase 7 ENet hook: emitted when the local player updates display name, hero, or ready state.</summary>
+    public event Action<string, HeroClass, bool>? LocalPlayerChanged;
+
+    /// <summary>Phase 7 ENet hook: emitted when the host toggles Friendly Fire.</summary>
+    public event Action<bool>? FriendlyFireChanged;
+
+    private readonly MatchConfig _config = MatchConfig.CreateHostLobby(
+        MatchConfig.DefaultPlayerName,
+        HeroClass.Grokk);
+
+    private Label? _titleLabel;
+    private HBoxContainer? _modeSwitchRow;
+    private Button? _hostModeBtn;
+    private Button? _joinModeBtn;
+
+    private LineEdit? _displayNameInput;
+    private CheckButton? _friendlyFireToggle;
+    private CheckButton? _readyToggle;
+
+    private Control? _hostNetworkPanel;
+    private Label? _joinCodeValueLabel;
+    private Button? _copyCodeButton;
+    private Label? _hostHintLabel;
+
+    private Control? _clientJoinPanel;
+    private LineEdit? _joinCodeInput;
+    private Button? _connectButton;
+    private Label? _connectionStatusLabel;
+
+    private Button? _startQuestButton;
+
+    private readonly SlotRowWidgets[] _slotWidgets = new SlotRowWidgets[GameSimulation.MaxPlayers];
+    private readonly Dictionary<HeroClass, HeroCardWidgets> _heroCards = new();
+
+    private static readonly Color BgObsidian = new(0.055f, 0.050f, 0.075f, 1.0f);
+    private static readonly Color PanelStone = new(0.105f, 0.098f, 0.135f, 0.96f);
+    private static readonly Color PanelRecessed = new(0.075f, 0.070f, 0.098f, 0.96f);
+    private static readonly Color BorderBronze = new(0.52f, 0.40f, 0.21f, 0.92f);
+    private static readonly Color BorderGold = new(0.88f, 0.72f, 0.36f, 1.0f);
+    private static readonly Color BorderMuted = new(0.28f, 0.26f, 0.32f, 0.75f);
+    private static readonly Color TextParchment = new(0.94f, 0.90f, 0.82f, 1.0f);
+    private static readonly Color TextMuted = new(0.66f, 0.62f, 0.56f, 1.0f);
+    private static readonly Color TextGold = new(0.92f, 0.77f, 0.42f, 1.0f);
+    private static readonly Color TextCrimson = new(0.92f, 0.36f, 0.32f, 1.0f);
+    private static readonly Color TextReady = new(0.42f, 0.88f, 0.48f, 1.0f);
+
+    private sealed class SlotRowWidgets
+    {
+        public required PanelContainer Panel { get; init; }
+        public required ColorRect SlotColorBar { get; init; }
+        public required TextureRect Portrait { get; init; }
+        public required Label SlotTagLabel { get; init; }
+        public required Label PlayerNameLabel { get; init; }
+        public required Label HeroNameLabel { get; init; }
+        public required Label ReadyBadgeLabel { get; init; }
+    }
+
+    private sealed class HeroCardWidgets
+    {
+        public required PanelContainer Card { get; init; }
+        public required Button SelectButton { get; init; }
+        public required Label LockBadge { get; init; }
+    }
+
+    public override void _Ready()
+    {
+        SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        MouseFilter = MouseFilterEnum.Stop;
+
+        BuildUi();
+        RefreshAllUi();
+    }
+
+    /// <summary>
+    /// Configures the lobby for Solo or Online Co-op (Host or Client Join).
+    /// </summary>
+    public void ConfigureForMode(bool isOnlineCoop, bool isHost = true, string? joinCode = null)
+    {
+        _config.IsOnlineCoop = isOnlineCoop;
+        _config.IsHost = isHost;
+        _config.LocalSlot = 0;
+
+        if (isOnlineCoop && isHost)
+        {
+            _config.JoinCode = string.IsNullOrWhiteSpace(joinCode)
+                ? MatchConfig.GeneratePlaceholderJoinCode()
+                : joinCode.Trim().ToUpperInvariant();
+        }
+        else if (!isOnlineCoop)
+        {
+            _config.JoinCode = string.Empty;
+            _config.FriendlyFireEnabled = false;
+        }
+
+        // Reset remote slots when switching modes locally
+        for (int i = 1; i < GameSimulation.MaxPlayers; i++)
+        {
+            _config.Slots[i].Occupied = false;
+            _config.Slots[i].DisplayName = string.Empty;
+            _config.Slots[i].Ready = false;
+        }
+
+        _config.Slots[0].Occupied = true;
+        _config.Slots[0].DisplayName = MatchConfig.SanitizeDisplayName(_displayNameInput?.Text ?? _config.Slots[0].DisplayName);
+        _config.Slots[0].Ready = isHost || !isOnlineCoop;
+
+        if (_copyCodeButton != null)
+        {
+            _copyCodeButton.Text = "COPY";
+        }
+
+        RefreshAllUi();
+    }
+
+    public void SetJoinCode(string joinCode, string? networkHint = null)
+    {
+        _config.JoinCode = string.IsNullOrWhiteSpace(joinCode)
+            ? MatchConfig.GeneratePlaceholderJoinCode()
+            : joinCode.Trim().ToUpperInvariant();
+
+        if (_joinCodeValueLabel != null)
+        {
+            _joinCodeValueLabel.Text = _config.JoinCode;
+        }
+
+        if (_hostHintLabel != null && !string.IsNullOrWhiteSpace(networkHint))
+        {
+            _hostHintLabel.Text = networkHint;
+        }
+    }
+
+    public void SetConnectionStatus(string statusText, bool isError = false)
+    {
+        if (_connectionStatusLabel == null)
+        {
+            return;
+        }
+
+        _connectionStatusLabel.Text = statusText ?? string.Empty;
+        _connectionStatusLabel.AddThemeColorOverride("font_color", isError ? TextCrimson : TextGold);
+    }
+
+    /// <summary>
+    /// Updates a lobby slot (used by host/client network sync in Phase 7) and refreshes hero locks.
+    /// </summary>
+    public void ApplySlotState(int slotIndex, bool occupied, string displayName, HeroClass heroClass, bool ready)
+    {
+        if (slotIndex < 0 || slotIndex >= GameSimulation.MaxPlayers)
+        {
+            return;
+        }
+
+        PlayerSlotConfig slot = _config.Slots[slotIndex];
+        slot.Occupied = occupied;
+        slot.DisplayName = occupied ? MatchConfig.SanitizeDisplayName(displayName) : string.Empty;
+        slot.HeroClass = heroClass;
+        slot.Ready = occupied && ready;
+
+        // If local slot now conflicts with a remote slot that claimed our hero, reassign local to first free hero
+        if (slotIndex != _config.LocalSlot && occupied && _config.LocalPlayer.HeroClass == heroClass)
+        {
+            AssignFirstAvailableHero(_config.LocalSlot);
+        }
+
+        RefreshAllUi();
+    }
+
+    /// <summary>
+    /// Attempts to select <paramref name="heroClass"/> for <paramref name="slotIndex"/>, respecting first-come hero lock.
+    /// </summary>
+    public bool TrySelectHero(int slotIndex, HeroClass heroClass)
+    {
+        if (slotIndex < 0 || slotIndex >= GameSimulation.MaxPlayers)
+        {
+            return false;
+        }
+
+        if (_config.IsHeroTakenByOtherSlot(heroClass, slotIndex))
+        {
+            return false;
+        }
+
+        _config.Slots[slotIndex].HeroClass = heroClass;
+        RefreshAllUi();
+
+        if (slotIndex == _config.LocalSlot)
+        {
+            EmitLocalPlayerChanged();
+        }
+
+        return true;
+    }
+
+    public MatchConfig BuildMatchConfig()
+    {
+        MatchConfig snapshot = _config.Clone();
+        snapshot.LocalPlayer.DisplayName = MatchConfig.SanitizeDisplayName(_displayNameInput?.Text ?? snapshot.LocalPlayer.DisplayName);
+        snapshot.LocalPlayer.Occupied = true;
+        snapshot.Seed = MatchConfig.GenerateRandomSeed();
+        return snapshot;
+    }
+
+    private void BuildUi()
+    {
+        ColorRect backdrop = new()
+        {
+            Color = BgObsidian,
+            MouseFilter = MouseFilterEnum.Stop,
+        };
+        backdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(backdrop);
+
+        MarginContainer outerMargin = new();
+        outerMargin.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        outerMargin.AddThemeConstantOverride("margin_left", 24);
+        outerMargin.AddThemeConstantOverride("margin_right", 24);
+        outerMargin.AddThemeConstantOverride("margin_top", 16);
+        outerMargin.AddThemeConstantOverride("margin_bottom", 16);
+        AddChild(outerMargin);
+
+        VBoxContainer rootCol = new();
+        rootCol.AddThemeConstantOverride("separation", 12);
+        outerMargin.AddChild(rootCol);
+
+        // Top Bar: Title + Host/Join Mode Switch + Back
+        HBoxContainer topBar = new();
+        topBar.AddThemeConstantOverride("separation", 12);
+        rootCol.AddChild(topBar);
+
+        _titleLabel = new Label
+        {
+            Text = "ONLINE CO-OP LOBBY",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _titleLabel.AddThemeFontSizeOverride("font_size", 30);
+        _titleLabel.AddThemeColorOverride("font_color", TextGold);
+        topBar.AddChild(_titleLabel);
+
+        _modeSwitchRow = new HBoxContainer();
+        _modeSwitchRow.AddThemeConstantOverride("separation", 8);
+        topBar.AddChild(_modeSwitchRow);
+
+        _hostModeBtn = CreateStyledButton("HOST LOBBY", isPrimary: true);
+        _hostModeBtn.CustomMinimumSize = new Vector2(145, 38);
+        _hostModeBtn.Pressed += () => ConfigureForMode(isOnlineCoop: true, isHost: true, joinCode: _config.JoinCode);
+        _modeSwitchRow.AddChild(_hostModeBtn);
+
+        _joinModeBtn = CreateStyledButton("JOIN GAME");
+        _joinModeBtn.CustomMinimumSize = new Vector2(145, 38);
+        _joinModeBtn.Pressed += () => ConfigureForMode(isOnlineCoop: true, isHost: false);
+        _modeSwitchRow.AddChild(_joinModeBtn);
+
+        Button backBtn = CreateStyledButton("BACK");
+        backBtn.CustomMinimumSize = new Vector2(110, 38);
+        backBtn.Pressed += () => BackRequested?.Invoke();
+        topBar.AddChild(backBtn);
+
+        // Main Body: Left column (Party + Settings/Network) | Right column (4 Hero Cards)
+        HBoxContainer bodyRow = new()
+        {
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        bodyRow.AddThemeConstantOverride("separation", 14);
+        rootCol.AddChild(bodyRow);
+
+        // Left Column (360px)
+        VBoxContainer leftCol = new()
+        {
+            CustomMinimumSize = new Vector2(360, 0),
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        leftCol.AddThemeConstantOverride("separation", 10);
+        bodyRow.AddChild(leftCol);
+
+        leftCol.AddChild(BuildPlayerIdentityPanel());
+        leftCol.AddChild(BuildPartyRosterPanel());
+        leftCol.AddChild(BuildNetworkOptionsPanel());
+
+        // Right Column: 2x2 Hero Grid
+        PanelContainer heroSection = CreateStonePanel(PanelStone, BorderBronze, 2, 14, 12);
+        heroSection.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        heroSection.SizeFlagsVertical = SizeFlags.ExpandFill;
+        bodyRow.AddChild(heroSection);
+
+        VBoxContainer heroSectionCol = new();
+        heroSectionCol.AddThemeConstantOverride("separation", 10);
+        heroSection.AddChild(heroSectionCol);
+
+        HBoxContainer heroHeader = new();
+        heroSectionCol.AddChild(heroHeader);
+
+        Label heroHeaderLbl = new()
+        {
+            Text = "SELECT YOUR HERO  (FIRST-COME LOCKED — NO DUPLICATES)",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        heroHeaderLbl.AddThemeFontSizeOverride("font_size", 15);
+        heroHeaderLbl.AddThemeColorOverride("font_color", TextGold);
+        heroHeader.AddChild(heroHeaderLbl);
+
+        GridContainer heroGrid = new()
+        {
+            Columns = 2,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        heroGrid.AddThemeConstantOverride("h_separation", 12);
+        heroGrid.AddThemeConstantOverride("v_separation", 12);
+        heroSectionCol.AddChild(heroGrid);
+
+        foreach (HeroProfile profile in HeroData.Profiles)
+        {
+            heroGrid.AddChild(BuildHeroCard(profile));
+        }
+
+        // Bottom Bar: Ready + Start Quest
+        HBoxContainer bottomBar = new()
+        {
+            Alignment = BoxContainer.AlignmentMode.End,
+        };
+        bottomBar.AddThemeConstantOverride("separation", 14);
+        rootCol.AddChild(bottomBar);
+
+        _readyToggle = new CheckButton
+        {
+            Text = "READY",
+            ButtonPressed = true,
+        };
+        _readyToggle.AddThemeFontSizeOverride("font_size", 16);
+        _readyToggle.AddThemeColorOverride("font_color", TextParchment);
+        _readyToggle.Toggled += OnReadyToggled;
+        bottomBar.AddChild(_readyToggle);
+
+        _startQuestButton = CreateStyledButton("START QUEST", isPrimary: true);
+        _startQuestButton.CustomMinimumSize = new Vector2(240, 46);
+        _startQuestButton.Pressed += OnStartQuestPressed;
+        bottomBar.AddChild(_startQuestButton);
+    }
+
+    private Control BuildPlayerIdentityPanel()
+    {
+        PanelContainer panel = CreateStonePanel(PanelStone, BorderBronze, 2, 12, 10);
+        VBoxContainer vbox = new();
+        vbox.AddThemeConstantOverride("separation", 6);
+        panel.AddChild(vbox);
+
+        Label lbl = new()
+        {
+            Text = "YOUR DISPLAY NAME",
+        };
+        lbl.AddThemeFontSizeOverride("font_size", 13);
+        lbl.AddThemeColorOverride("font_color", TextGold);
+        vbox.AddChild(lbl);
+
+        _displayNameInput = new LineEdit
+        {
+            Text = _config.LocalPlayer.DisplayName,
+            PlaceholderText = MatchConfig.DefaultPlayerName,
+            MaxLength = MatchConfig.MaxDisplayNameLength,
+            CustomMinimumSize = new Vector2(0, 36),
+        };
+        ApplyLineEditStyle(_displayNameInput);
+        _displayNameInput.TextChanged += OnDisplayNameChanged;
+        vbox.AddChild(_displayNameInput);
+
+        return panel;
+    }
+
+    private Control BuildPartyRosterPanel()
+    {
+        PanelContainer panel = CreateStonePanel(PanelStone, BorderBronze, 2, 12, 10);
+        panel.SizeFlagsVertical = SizeFlags.ExpandFill;
+
+        VBoxContainer vbox = new();
+        vbox.AddThemeConstantOverride("separation", 6);
+        panel.AddChild(vbox);
+
+        Label lbl = new()
+        {
+            Text = "PARTY SLOTS (1–4 PLAYERS)",
+        };
+        lbl.AddThemeFontSizeOverride("font_size", 13);
+        lbl.AddThemeColorOverride("font_color", TextGold);
+        vbox.AddChild(lbl);
+
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            _slotWidgets[i] = BuildSlotRow(i);
+            vbox.AddChild(_slotWidgets[i].Panel);
+        }
+
+        return panel;
+    }
+
+    private SlotRowWidgets BuildSlotRow(int slotIndex)
+    {
+        PanelContainer rowPanel = CreateStonePanel(PanelRecessed, BorderMuted, 1, 8, 6);
+        HBoxContainer hbox = new();
+        hbox.AddThemeConstantOverride("separation", 8);
+        rowPanel.AddChild(hbox);
+
+        ColorRect colorBar = new()
+        {
+            CustomMinimumSize = new Vector2(6, 36),
+            Color = HeroData.GetSlotRingColor(slotIndex) with { A = 1.0f },
+        };
+        hbox.AddChild(colorBar);
+
+        TextureRect portrait = new()
+        {
+            CustomMinimumSize = new Vector2(36, 36),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+        };
+        hbox.AddChild(portrait);
+
+        VBoxContainer textCol = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        hbox.AddChild(textCol);
+
+        HBoxContainer topLine = new();
+        topLine.AddThemeConstantOverride("separation", 6);
+        textCol.AddChild(topLine);
+
+        Label slotTag = new()
+        {
+            Text = $"P{slotIndex + 1}",
+        };
+        slotTag.AddThemeFontSizeOverride("font_size", 12);
+        slotTag.AddThemeColorOverride("font_color", TextGold);
+        topLine.AddChild(slotTag);
+
+        Label playerName = new()
+        {
+            Text = "Open Slot",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            ClipText = true,
+        };
+        playerName.AddThemeFontSizeOverride("font_size", 14);
+        playerName.AddThemeColorOverride("font_color", TextParchment);
+        topLine.AddChild(playerName);
+
+        Label heroName = new()
+        {
+            Text = "—",
+        };
+        heroName.AddThemeFontSizeOverride("font_size", 12);
+        heroName.AddThemeColorOverride("font_color", TextMuted);
+        textCol.AddChild(heroName);
+
+        Label readyBadge = new()
+        {
+            Text = "",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        readyBadge.AddThemeFontSizeOverride("font_size", 12);
+        hbox.AddChild(readyBadge);
+
+        return new SlotRowWidgets
+        {
+            Panel = rowPanel,
+            SlotColorBar = colorBar,
+            Portrait = portrait,
+            SlotTagLabel = slotTag,
+            PlayerNameLabel = playerName,
+            HeroNameLabel = heroName,
+            ReadyBadgeLabel = readyBadge,
+        };
+    }
+
+    private Control BuildNetworkOptionsPanel()
+    {
+        PanelContainer panel = CreateStonePanel(PanelStone, BorderBronze, 2, 12, 10);
+        VBoxContainer vbox = new();
+        vbox.AddThemeConstantOverride("separation", 8);
+        panel.AddChild(vbox);
+
+        // Host section (Join Code + Copy + Friendly Fire)
+        VBoxContainer hostBox = new();
+        hostBox.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(hostBox);
+        _hostNetworkPanel = hostBox;
+
+        Label codeHeader = new()
+        {
+            Text = "LOBBY JOIN CODE",
+        };
+        codeHeader.AddThemeFontSizeOverride("font_size", 13);
+        codeHeader.AddThemeColorOverride("font_color", TextGold);
+        hostBox.AddChild(codeHeader);
+
+        HBoxContainer codeRow = new();
+        codeRow.AddThemeConstantOverride("separation", 8);
+        hostBox.AddChild(codeRow);
+
+        PanelContainer codeBox = CreateStonePanel(PanelRecessed, BorderGold, 1, 10, 6);
+        codeBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        codeRow.AddChild(codeBox);
+
+        _joinCodeValueLabel = new Label
+        {
+            Text = _config.JoinCode,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _joinCodeValueLabel.AddThemeFontSizeOverride("font_size", 18);
+        _joinCodeValueLabel.AddThemeColorOverride("font_color", TextGold);
+        codeBox.AddChild(_joinCodeValueLabel);
+
+        _copyCodeButton = CreateStyledButton("COPY");
+        _copyCodeButton.CustomMinimumSize = new Vector2(88, 36);
+        _copyCodeButton.Pressed += OnCopyJoinCodePressed;
+        codeRow.AddChild(_copyCodeButton);
+
+        _hostHintLabel = new Label
+        {
+            Text = $"UDP Port {MatchConfig.DefaultPort} • UPnP / Direct IP ready",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _hostHintLabel.AddThemeFontSizeOverride("font_size", 11);
+        _hostHintLabel.AddThemeColorOverride("font_color", TextMuted);
+        hostBox.AddChild(_hostHintLabel);
+
+        // Client Join section
+        VBoxContainer joinBox = new();
+        joinBox.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(joinBox);
+        _clientJoinPanel = joinBox;
+
+        Label joinHeader = new()
+        {
+            Text = "ENTER JOIN CODE OR HOST IP",
+        };
+        joinHeader.AddThemeFontSizeOverride("font_size", 13);
+        joinHeader.AddThemeColorOverride("font_color", TextGold);
+        joinBox.AddChild(joinHeader);
+
+        HBoxContainer joinRow = new();
+        joinRow.AddThemeConstantOverride("separation", 8);
+        joinBox.AddChild(joinRow);
+
+        _joinCodeInput = new LineEdit
+        {
+            PlaceholderText = "GRKK-7Q2M-XV or 127.0.0.1",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 36),
+        };
+        ApplyLineEditStyle(_joinCodeInput);
+        joinRow.AddChild(_joinCodeInput);
+
+        _connectButton = CreateStyledButton("CONNECT", isPrimary: true);
+        _connectButton.CustomMinimumSize = new Vector2(104, 36);
+        _connectButton.Pressed += OnConnectPressed;
+        joinRow.AddChild(_connectButton);
+
+        _connectionStatusLabel = new Label
+        {
+            Text = "Enter a host join code or direct IP to join.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _connectionStatusLabel.AddThemeFontSizeOverride("font_size", 12);
+        _connectionStatusLabel.AddThemeColorOverride("font_color", TextMuted);
+        joinBox.AddChild(_connectionStatusLabel);
+
+        // Friendly Fire toggle (host-controlled)
+        HSeparator sep = new();
+        vbox.AddChild(sep);
+
+        _friendlyFireToggle = new CheckButton
+        {
+            Text = "Friendly Fire (Direct shots & melee)",
+            ButtonPressed = _config.FriendlyFireEnabled,
+            TooltipText = "Off by default. When On, direct player shots and melee damage teammates (potions and passives still affect enemies only).",
+        };
+        _friendlyFireToggle.AddThemeFontSizeOverride("font_size", 13);
+        _friendlyFireToggle.AddThemeColorOverride("font_color", TextParchment);
+        _friendlyFireToggle.Toggled += OnFriendlyFireToggled;
+        vbox.AddChild(_friendlyFireToggle);
+
+        return panel;
+    }
+
+    private Control BuildHeroCard(HeroProfile profile)
+    {
+        (string potionName, string potionDesc, string passiveName, string passiveDesc) = GetHeroAbilities(profile.HeroClass);
+
+        PanelContainer card = CreateStonePanel(PanelRecessed, BorderBronze, 2, 12, 10);
+        card.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        card.SizeFlagsVertical = SizeFlags.ExpandFill;
+        card.TooltipText =
+            $"{profile.DisplayName} — {profile.Title}\n" +
+            $"Potion ({potionName}): {potionDesc}\n" +
+            $"Passive ({passiveName}): {passiveDesc}";
+
+        VBoxContainer vbox = new();
+        vbox.AddThemeConstantOverride("separation", 6);
+        card.AddChild(vbox);
+
+        // Header: Portrait + Name/Title + Lock badge
+        HBoxContainer top = new();
+        top.AddThemeConstantOverride("separation", 10);
+        vbox.AddChild(top);
+
+        TextureRect portrait = new()
+        {
+            CustomMinimumSize = new Vector2(64, 64),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            Texture = LoadTextureSafe(profile.PortraitSpritePath),
+        };
+        top.AddChild(portrait);
+
+        VBoxContainer nameCol = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        top.AddChild(nameCol);
+
+        Label nameLbl = new()
+        {
+            Text = profile.DisplayName.ToUpperInvariant(),
+        };
+        nameLbl.AddThemeFontSizeOverride("font_size", 19);
+        nameLbl.AddThemeColorOverride("font_color", profile.PlayerColor with { A = 1.0f });
+        nameCol.AddChild(nameLbl);
+
+        Label titleLbl = new()
+        {
+            Text = profile.Title,
+        };
+        titleLbl.AddThemeFontSizeOverride("font_size", 13);
+        titleLbl.AddThemeColorOverride("font_color", TextMuted);
+        nameCol.AddChild(titleLbl);
+
+        Label lockBadge = new()
+        {
+            Text = string.Empty,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        lockBadge.AddThemeFontSizeOverride("font_size", 12);
+        lockBadge.AddThemeColorOverride("font_color", TextGold);
+        top.AddChild(lockBadge);
+
+        // 2-column stat bars from HeroData
+        GridContainer statsGrid = new()
+        {
+            Columns = 2,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        statsGrid.AddThemeConstantOverride("h_separation", 12);
+        statsGrid.AddThemeConstantOverride("v_separation", 2);
+        vbox.AddChild(statsGrid);
+
+        statsGrid.AddChild(MakeStatLabel("Armor", profile.ArmorStat));
+        statsGrid.AddChild(MakeStatLabel("Melee", profile.MeleeStat));
+        statsGrid.AddChild(MakeStatLabel("Power", profile.ShotPowerStat));
+        statsGrid.AddChild(MakeStatLabel("Magic", profile.MagicStat));
+        statsGrid.AddChild(MakeStatLabel("Shot Spd", profile.ShotSpeedStat));
+        statsGrid.AddChild(MakeStatLabel("Move Spd", profile.MoveSpeedStat));
+
+        // Potion & Passive lines
+        Label abilityLbl = new()
+        {
+            Text = $"Potion — {potionName}: {potionDesc}\nPassive — {passiveName}: {passiveDesc}",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        abilityLbl.AddThemeFontSizeOverride("font_size", 12);
+        abilityLbl.AddThemeColorOverride("font_color", TextMuted);
+        vbox.AddChild(abilityLbl);
+
+        Button selectBtn = CreateStyledButton($"PICK {profile.DisplayName.ToUpperInvariant()}");
+        selectBtn.CustomMinimumSize = new Vector2(0, 36);
+        HeroClass capturedClass = profile.HeroClass;
+        selectBtn.Pressed += () => TrySelectHero(_config.LocalSlot, capturedClass);
+        vbox.AddChild(selectBtn);
+
+        _heroCards[profile.HeroClass] = new HeroCardWidgets
+        {
+            Card = card,
+            SelectButton = selectBtn,
+            LockBadge = lockBadge,
+        };
+
+        return card;
+    }
+
+    private void RefreshAllUi()
+    {
+        if (_titleLabel != null)
+        {
+            _titleLabel.Text = !_config.IsOnlineCoop
+                ? "SOLO QUEST SETUP"
+                : _config.IsHost
+                    ? "ONLINE CO-OP LOBBY (HOST)"
+                    : "ONLINE CO-OP LOBBY (JOIN)";
+        }
+
+        if (_modeSwitchRow != null)
+        {
+            _modeSwitchRow.Visible = _config.IsOnlineCoop;
+        }
+
+        if (_hostNetworkPanel != null)
+        {
+            _hostNetworkPanel.Visible = _config.IsOnlineCoop && _config.IsHost;
+        }
+
+        if (_clientJoinPanel != null)
+        {
+            _clientJoinPanel.Visible = _config.IsOnlineCoop && !_config.IsHost;
+        }
+
+        if (_joinCodeValueLabel != null)
+        {
+            _joinCodeValueLabel.Text = _config.JoinCode;
+        }
+
+        if (_friendlyFireToggle != null)
+        {
+            _friendlyFireToggle.SetPressedNoSignal(_config.FriendlyFireEnabled);
+            _friendlyFireToggle.Disabled = !_config.IsHost || !_config.IsOnlineCoop;
+            _friendlyFireToggle.Visible = _config.IsOnlineCoop;
+        }
+
+        if (_readyToggle != null)
+        {
+            _readyToggle.Visible = _config.IsOnlineCoop;
+            _readyToggle.SetPressedNoSignal(_config.LocalPlayer.Ready);
+        }
+
+        if (_startQuestButton != null)
+        {
+            _startQuestButton.Visible = _config.IsHost || !_config.IsOnlineCoop;
+            _startQuestButton.Text = _config.IsOnlineCoop ? "START QUEST" : "ENTER DUNGEON";
+        }
+
+        RefreshPartyRoster();
+        RefreshHeroCards();
+    }
+
+    private void RefreshPartyRoster()
+    {
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            SlotRowWidgets? w = _slotWidgets[i];
+            if (w == null)
+            {
+                continue;
+            }
+
+            PlayerSlotConfig slot = _config.Slots[i];
+            bool isLocal = i == _config.LocalSlot;
+
+            if (slot.Occupied)
+            {
+                HeroProfile profile = HeroData.GetProfile(slot.HeroClass);
+                w.SlotColorBar.Color = profile.PlayerColor with { A = 1.0f };
+                w.Portrait.Texture = LoadTextureSafe(profile.PortraitSpritePath);
+                w.PlayerNameLabel.Text = isLocal ? $"{slot.DisplayName} (You)" : slot.DisplayName;
+                w.PlayerNameLabel.AddThemeColorOverride("font_color", TextParchment);
+                w.HeroNameLabel.Text = $"{profile.DisplayName} — {profile.Title}";
+                w.ReadyBadgeLabel.Text = slot.Ready ? "READY" : "PICKING";
+                w.ReadyBadgeLabel.AddThemeColorOverride("font_color", slot.Ready ? TextReady : TextMuted);
+                w.Panel.AddThemeStyleboxOverride("panel", CreateStyleBox(
+                    PanelRecessed,
+                    isLocal ? BorderGold : BorderBronze,
+                    isLocal ? 2 : 1,
+                    8, 6));
+            }
+            else
+            {
+                w.SlotColorBar.Color = new Color(0.25f, 0.24f, 0.30f, 0.65f);
+                w.Portrait.Texture = null;
+                w.PlayerNameLabel.Text = _config.IsOnlineCoop ? "Open Co-op Slot" : "Inactive (Solo)";
+                w.PlayerNameLabel.AddThemeColorOverride("font_color", TextMuted);
+                w.HeroNameLabel.Text = "Waiting for hero...";
+                w.ReadyBadgeLabel.Text = "";
+                w.Panel.AddThemeStyleboxOverride("panel", CreateStyleBox(
+                    new Color(0.06f, 0.058f, 0.08f, 0.7f),
+                    BorderMuted,
+                    1,
+                    8, 6));
+            }
+        }
+    }
+
+    private void RefreshHeroCards()
+    {
+        foreach (HeroProfile profile in HeroData.Profiles)
+        {
+            if (!_heroCards.TryGetValue(profile.HeroClass, out HeroCardWidgets? w))
+            {
+                continue;
+            }
+
+            int ownerSlot = FindHeroOwnerSlot(profile.HeroClass);
+            bool isLocalSelection = ownerSlot == _config.LocalSlot;
+            bool isLockedByOther = ownerSlot >= 0 && ownerSlot != _config.LocalSlot;
+
+            if (isLocalSelection)
+            {
+                w.Card.AddThemeStyleboxOverride("panel", CreateStyleBox(
+                    new Color(0.15f, 0.135f, 0.19f, 0.98f),
+                    profile.PlayerColor with { A = 1.0f },
+                    3, 12, 10));
+                w.LockBadge.Text = "YOUR HERO";
+                w.LockBadge.AddThemeColorOverride("font_color", TextGold);
+                w.SelectButton.Disabled = false;
+                w.SelectButton.Text = $"SELECTED ({profile.DisplayName.ToUpperInvariant()})";
+            }
+            else if (isLockedByOther)
+            {
+                PlayerSlotConfig owner = _config.Slots[ownerSlot];
+                w.Card.AddThemeStyleboxOverride("panel", CreateStyleBox(
+                    new Color(0.065f, 0.060f, 0.082f, 0.85f),
+                    BorderMuted,
+                    1, 12, 10));
+                w.LockBadge.Text = $"LOCKED (P{ownerSlot + 1})";
+                w.LockBadge.AddThemeColorOverride("font_color", TextCrimson);
+                w.SelectButton.Disabled = true;
+                w.SelectButton.Text = $"TAKEN BY {owner.DisplayName.ToUpperInvariant()}";
+            }
+            else
+            {
+                w.Card.AddThemeStyleboxOverride("panel", CreateStyleBox(
+                    PanelRecessed,
+                    BorderBronze,
+                    1, 12, 10));
+                w.LockBadge.Text = "AVAILABLE";
+                w.LockBadge.AddThemeColorOverride("font_color", TextMuted);
+                w.SelectButton.Disabled = false;
+                w.SelectButton.Text = $"PICK {profile.DisplayName.ToUpperInvariant()}";
+            }
+        }
+    }
+
+    private int FindHeroOwnerSlot(HeroClass heroClass)
+    {
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            if (_config.Slots[i].Occupied && _config.Slots[i].HeroClass == heroClass)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private void AssignFirstAvailableHero(int slotIndex)
+    {
+        foreach (HeroProfile profile in HeroData.Profiles)
+        {
+            if (!_config.IsHeroTakenByOtherSlot(profile.HeroClass, slotIndex))
+            {
+                _config.Slots[slotIndex].HeroClass = profile.HeroClass;
+                return;
+            }
+        }
+    }
+
+    private void OnDisplayNameChanged(string newText)
+    {
+        _config.LocalPlayer.DisplayName = MatchConfig.SanitizeDisplayName(newText);
+        RefreshPartyRoster();
+        EmitLocalPlayerChanged();
+    }
+
+    private void OnFriendlyFireToggled(bool enabled)
+    {
+        _config.FriendlyFireEnabled = enabled;
+        FriendlyFireChanged?.Invoke(enabled);
+    }
+
+    private void OnReadyToggled(bool ready)
+    {
+        _config.LocalPlayer.Ready = ready;
+        RefreshPartyRoster();
+        EmitLocalPlayerChanged();
+    }
+
+    private void OnCopyJoinCodePressed()
+    {
+        if (!string.IsNullOrWhiteSpace(_config.JoinCode))
+        {
+            DisplayServer.ClipboardSet(_config.JoinCode);
+            if (_copyCodeButton != null)
+            {
+                _copyCodeButton.Text = "COPIED!";
+            }
+        }
+    }
+
+    private void OnConnectPressed()
+    {
+        string codeOrIp = (_joinCodeInput?.Text ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(codeOrIp))
+        {
+            SetConnectionStatus("Please enter a Join Code or Host IP address.", isError: true);
+            return;
+        }
+
+        _config.JoinCode = codeOrIp;
+        SetConnectionStatus($"Connecting to '{codeOrIp}'...", isError: false);
+        JoinByCodeRequested?.Invoke(codeOrIp);
+    }
+
+    private void OnStartQuestPressed()
+    {
+        MatchConfig match = BuildMatchConfig();
+        StartMatchRequested?.Invoke(match);
+    }
+
+    private void EmitLocalPlayerChanged()
+    {
+        PlayerSlotConfig local = _config.LocalPlayer;
+        LocalPlayerChanged?.Invoke(local.DisplayName, local.HeroClass, local.Ready);
+    }
+
+    private static Label MakeStatLabel(string name, int value)
+    {
+        int clamped = Math.Clamp(value, 0, 5);
+        string pips = new string('■', clamped) + new string('□', 5 - clamped);
+        Label lbl = new()
+        {
+            Text = $"{name,-8} {pips}",
+        };
+        lbl.AddThemeFontSizeOverride("font_size", 12);
+        lbl.AddThemeColorOverride("font_color", value >= 5 ? TextGold : TextParchment);
+        return lbl;
+    }
+
+    private static (string PotionName, string PotionDesc, string PassiveName, string PassiveDesc) GetHeroAbilities(HeroClass heroClass)
+    {
+        return heroClass switch
+        {
+            HeroClass.Grokk => ("Bloodrage", "+50% melee & shot dmg for 6s", "Troll Hide", "Food heals +25% more HP"),
+            HeroClass.Vesper => ("Petrify", "Freezes surviving enemies for 3s", "Stone Form", "-50% dmg after standing still 1.5s"),
+            HeroClass.Malachar => ("Summon Pit", "Strongest blast + 8s Imp Turret", "Imp Fetch", "Imp auto-grabs nearby gold"),
+            HeroClass.Nyx => ("Shadowstep", "Invisible 3s (aggro shifts to allies)", "Venom Blades", "+1 delayed poison dmg after 1s"),
+            _ => ("Soul Blast", "Screen-wide damage", "None", ""),
+        };
+    }
+
+    private static Texture2D? LoadTextureSafe(string resourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(resourcePath) || !ResourceLoader.Exists(resourcePath))
+        {
+            return null;
+        }
+
+        return ResourceLoader.Load<Texture2D>(resourcePath);
+    }
+
+    private static PanelContainer CreateStonePanel(Color fill, Color border, int borderWidth, int padX, int padY)
+    {
+        PanelContainer panel = new();
+        panel.AddThemeStyleboxOverride("panel", CreateStyleBox(fill, border, borderWidth, padX, padY));
+        return panel;
+    }
+
+    private static StyleBoxFlat CreateStyleBox(Color fill, Color border, int borderWidth, int padX, int padY)
+    {
+        return new StyleBoxFlat
+        {
+            BgColor = fill,
+            BorderColor = border,
+            BorderWidthLeft = borderWidth,
+            BorderWidthTop = borderWidth,
+            BorderWidthRight = borderWidth,
+            BorderWidthBottom = borderWidth,
+            CornerRadiusTopLeft = 6,
+            CornerRadiusTopRight = 6,
+            CornerRadiusBottomLeft = 6,
+            CornerRadiusBottomRight = 6,
+            ContentMarginLeft = padX,
+            ContentMarginRight = padX,
+            ContentMarginTop = padY,
+            ContentMarginBottom = padY,
+        };
+    }
+
+    private static Button CreateStyledButton(string text, bool isPrimary = false)
+    {
+        Color normalFill = isPrimary
+            ? new Color(0.24f, 0.18f, 0.09f, 0.98f)
+            : new Color(0.14f, 0.13f, 0.18f, 0.96f);
+
+        Color hoverFill = isPrimary
+            ? new Color(0.34f, 0.25f, 0.12f, 1.0f)
+            : new Color(0.20f, 0.18f, 0.25f, 1.0f);
+
+        Color border = isPrimary ? BorderGold : BorderBronze;
+
+        Button btn = new()
+        {
+            Text = text,
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 15);
+        btn.AddThemeColorOverride("font_color", isPrimary ? TextGold : TextParchment);
+        btn.AddThemeColorOverride("font_hover_color", Colors.White);
+        btn.AddThemeColorOverride("font_disabled_color", TextMuted);
+        btn.AddThemeStyleboxOverride("normal", CreateStyleBox(normalFill, border, 2, 14, 6));
+        btn.AddThemeStyleboxOverride("hover", CreateStyleBox(hoverFill, BorderGold, 2, 14, 6));
+        btn.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderGold, 2, 14, 6));
+        btn.AddThemeStyleboxOverride("disabled", CreateStyleBox(new Color(0.08f, 0.075f, 0.10f, 0.7f), BorderMuted, 1, 14, 6));
+        return btn;
+    }
+
+    private static void ApplyLineEditStyle(LineEdit input)
+    {
+        input.AddThemeFontSizeOverride("font_size", 14);
+        input.AddThemeColorOverride("font_color", TextParchment);
+        input.AddThemeColorOverride("font_placeholder_color", TextMuted);
+        input.AddThemeStyleboxOverride("normal", CreateStyleBox(PanelRecessed, BorderBronze, 2, 10, 6));
+        input.AddThemeStyleboxOverride("focus", CreateStyleBox(PanelRecessed, BorderGold, 2, 10, 6));
+    }
+}
