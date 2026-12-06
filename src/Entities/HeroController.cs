@@ -463,9 +463,9 @@ public partial class HeroController : Node3D
 
         // Local +X points along (dir.X, dir.Y) in world XZ when Rotation.Y = Atan2(-dir.Y, dir.X).
         float baseYaw = Mathf.Atan2(-dir.Y, dir.X);
-        float sweepOffset = Mathf.Lerp(-0.30f, 0.30f, progress);
+        float sweepOffset = Mathf.Lerp(-HeroData.MeleeArcSweepHalfRadians, HeroData.MeleeArcSweepHalfRadians, progress);
 
-        float scale = _profile.MeleeRange * Mathf.Lerp(0.84f, 1.06f, progress);
+        float scale = _profile.MeleeRange * Mathf.Lerp(HeroData.MeleeArcStartScale, HeroData.MeleeArcEndScale, progress);
         float fade = (1.0f - progress) * (1.0f - progress * 0.30f);
 
         _meleeArcMesh.Visible = true;

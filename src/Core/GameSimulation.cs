@@ -156,6 +156,11 @@ public sealed class SimHeroState
     public float MeleeSwingTimer { get; internal set; }
     public float MeleeSwingDuration { get; internal set; }
     public Vector2 MeleeSwingDirection { get; internal set; } = Vector2.Right;
+    internal int ActiveMeleeDamage { get; set; }
+    internal HashSet<uint> MeleeHitEnemyIds { get; } = new();
+    internal HashSet<uint> MeleeHitGeneratorIds { get; } = new();
+    internal HashSet<Vector2I> MeleeHitTiles { get; } = new();
+    internal int MeleeHitHeroMask { get; set; }
     public float HitFlashTimer { get; internal set; }
 
     /// <summary>Remaining duration of Grokk's Bloodrage (+50% melee &amp; shot damage).</summary>
@@ -233,6 +238,15 @@ public sealed class SimHeroState
         MagicRegenDelay = 0.0f;
         Stamina = MaxStamina;
         StaminaRegenDelay = 0.0f;
+    }
+
+    internal void ClearMeleeSwingHits()
+    {
+        ActiveMeleeDamage = 0;
+        MeleeHitEnemyIds.Clear();
+        MeleeHitGeneratorIds.Clear();
+        MeleeHitTiles.Clear();
+        MeleeHitHeroMask = 0;
     }
 
     /// <summary>Consecutive seconds standing still (Vesper enters Stone Form at 0.5s).</summary>
@@ -492,6 +506,7 @@ public sealed class GameSimulation
                 hero.MeleeCooldown = 0.0f;
                 hero.AttackPoseTimer = 0.0f;
                 hero.MeleeSwingTimer = 0.0f;
+                hero.ClearMeleeSwingHits();
                 hero.HitFlashTimer = 0.0f;
                 hero.BloodrageTimer = 0.0f;
                 hero.ShadowstepTimer = 0.0f;
@@ -628,6 +643,7 @@ public sealed class GameSimulation
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
+        hero.ClearMeleeSwingHits();
         hero.MeleeSwingDuration = profile.MeleeSwingDuration;
         hero.MeleeSwingDirection = Vector2.Right;
         hero.HitFlashTimer = 0.0f;
@@ -672,6 +688,7 @@ public sealed class GameSimulation
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
+        hero.ClearMeleeSwingHits();
         hero.MeleeSwingDuration = profile.MeleeSwingDuration;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
@@ -711,6 +728,7 @@ public sealed class GameSimulation
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
+        hero.ClearMeleeSwingHits();
         hero.HitFlashTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
@@ -1209,6 +1227,7 @@ public sealed class GameSimulation
             hero.MeleeSwingTimer = hs.MeleeSwingTimer;
             hero.MeleeSwingDuration = hs.MeleeSwingDuration;
             hero.MeleeSwingDirection = hs.MeleeSwingDirection;
+            hero.ClearMeleeSwingHits();
             hero.BloodrageTimer = hs.BloodrageTimer;
             hero.ShadowstepTimer = hs.ShadowstepTimer;
             hero.RegenShimmerTimer = hs.RegenShimmerTimer;
@@ -1815,6 +1834,7 @@ public sealed class GameSimulation
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
+        hero.ClearMeleeSwingHits();
         hero.HitFlashTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
@@ -2133,6 +2153,7 @@ public sealed class GameSimulation
         fallenHero.MeleeCooldown = 0.0f;
         fallenHero.AttackPoseTimer = 0.0f;
         fallenHero.MeleeSwingTimer = 0.0f;
+        fallenHero.ClearMeleeSwingHits();
         fallenHero.HitFlashTimer = 0.0f;
         fallenHero.BloodrageTimer = 0.0f;
         fallenHero.ShadowstepTimer = 0.0f;
@@ -2206,6 +2227,10 @@ public sealed class GameSimulation
             hero.MeleeCooldown = MathF.Max(0.0f, hero.MeleeCooldown - FixedDelta);
             hero.AttackPoseTimer = MathF.Max(0.0f, hero.AttackPoseTimer - FixedDelta);
             hero.MeleeSwingTimer = MathF.Max(0.0f, hero.MeleeSwingTimer - FixedDelta);
+            if (hero.MeleeSwingTimer <= 0.0f)
+            {
+                hero.ClearMeleeSwingHits();
+            }
             hero.HitFlashTimer = MathF.Max(0.0f, hero.HitFlashTimer - FixedDelta);
             hero.BloodrageTimer = MathF.Max(0.0f, hero.BloodrageTimer - FixedDelta);
             hero.ShadowstepTimer = MathF.Max(0.0f, hero.ShadowstepTimer - FixedDelta);
@@ -2408,6 +2433,10 @@ public sealed class GameSimulation
             {
                 ExecuteHeroMelee(hero, profile);
             }
+            else if (hero.MeleeSwingTimer > 0.0f && hero.ActiveMeleeDamage > 0)
+            {
+                ApplyHeroMeleeHits(hero, profile);
+            }
 
             hero.LastButtons = input.Buttons;
         }
@@ -2548,6 +2577,8 @@ public sealed class GameSimulation
         Vector2 swingDir = NormalizeSafe(hero.AimDirection);
         int meleeDamage = GetHeroMeleeDamage(hero, profile);
 
+        hero.ClearMeleeSwingHits();
+        hero.ActiveMeleeDamage = meleeDamage;
         hero.Stamina = MathF.Max(0.0f, hero.Stamina - profile.MeleeStaminaCost);
         hero.StaminaRegenDelay = HeroData.ResourceRegenDelaySeconds;
         hero.MeleeCooldown = profile.MeleeCooldown;
@@ -2565,18 +2596,35 @@ public sealed class GameSimulation
             Value: meleeDamage,
             HeroClass: hero.HeroClass));
 
+        ApplyHeroMeleeHits(hero, profile);
+    }
+
+    private void ApplyHeroMeleeHits(SimHeroState hero, HeroProfile profile)
+    {
+        Vector2 swingDir = NormalizeSafe(hero.MeleeSwingDirection);
+        int meleeDamage = hero.ActiveMeleeDamage;
+        if (meleeDamage <= 0)
+        {
+            return;
+        }
+
+        // Match the visual melee slash arc's full outer reach and swept angular coverage.
+        float attackRange = profile.MeleeAttackRange;
+        float arcCos = profile.MeleeEffectiveArcCos;
+
         // Hero melee vs enemies (Bloodrage +50% applies; Wraith & Reaper are melee-immune).
         IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
         for (int e = 0; e < enemies.Count; e++)
         {
             SimEnemyState enemy = enemies[e];
-            if (!enemy.IsAlive)
+            if (!enemy.IsAlive || hero.MeleeHitEnemyIds.Contains(enemy.Id))
             {
                 continue;
             }
 
-            if (IsInsideMeleeArc(hero.Position, swingDir, profile.MeleeRange, profile.MeleeArcCos, enemy.Position, enemy.CollisionRadius))
+            if (IsInsideMeleeArc(hero.Position, swingDir, attackRange, arcCos, enemy.Position, enemy.CollisionRadius))
             {
+                hero.MeleeHitEnemyIds.Add(enemy.Id);
                 int dealt = Enemies.ApplyDamage(
                     enemy,
                     meleeDamage,
@@ -2599,13 +2647,14 @@ public sealed class GameSimulation
         for (int g = 0; g < generators.Count; g++)
         {
             SimGeneratorState gen = generators[g];
-            if (!gen.IsAlive)
+            if (!gen.IsAlive || hero.MeleeHitGeneratorIds.Contains(gen.Id))
             {
                 continue;
             }
 
-            if (IsInsideMeleeArc(hero.Position, swingDir, profile.MeleeRange, profile.MeleeArcCos, gen.Position, gen.CollisionRadius))
+            if (IsInsideMeleeArc(hero.Position, swingDir, attackRange, arcCos, gen.Position, gen.CollisionRadius))
             {
+                hero.MeleeHitGeneratorIds.Add(gen.Id);
                 ApplyGeneratorHitInternal(gen, meleeDamage, hero.SlotIndex);
             }
         }
@@ -2613,7 +2662,7 @@ public sealed class GameSimulation
         // Hero melee vs breakable Cracked Walls and hidden Secret Walls.
         if (CurrentMap != null)
         {
-            float reach = profile.MeleeRange + DungeonMap.TileSize * 0.5f;
+            float reach = attackRange + DungeonMap.TileSize * 0.5f;
             Vector2I minCell = CurrentMap.WorldToGrid(new Vector2(hero.Position.X - reach, hero.Position.Y - reach));
             Vector2I maxCell = CurrentMap.WorldToGrid(new Vector2(hero.Position.X + reach, hero.Position.Y + reach));
             for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
@@ -2625,6 +2674,12 @@ public sealed class GameSimulation
                         continue;
                     }
 
+                    Vector2I cell = new(gx, gz);
+                    if (hero.MeleeHitTiles.Contains(cell))
+                    {
+                        continue;
+                    }
+
                     DungeonTile tile = CurrentMap.GetTile(gx, gz);
                     if (tile.IsOpen || (tile.Kind != DungeonTileKind.CrackedWall && tile.Kind != DungeonTileKind.SecretWall))
                     {
@@ -2632,9 +2687,10 @@ public sealed class GameSimulation
                     }
 
                     Vector2 tileWorldPos = CurrentMap.GridToWorld(gx, gz);
-                    if (IsInsideMeleeArc(hero.Position, swingDir, profile.MeleeRange, profile.MeleeArcCos, tileWorldPos, DungeonMap.TileSize * 0.5f))
+                    if (IsInsideMeleeArc(hero.Position, swingDir, attackRange, arcCos, tileWorldPos, DungeonMap.TileSize * 0.5f))
                     {
-                        ApplyDungeonTileDamage(new Vector2I(gx, gz), meleeDamage, hero.SlotIndex);
+                        hero.MeleeHitTiles.Add(cell);
+                        ApplyDungeonTileDamage(cell, meleeDamage, hero.SlotIndex);
                     }
                 }
             }
@@ -2652,14 +2708,21 @@ public sealed class GameSimulation
                 continue;
             }
 
+            int slotBit = 1 << targetSlot;
+            if ((hero.MeleeHitHeroMask & slotBit) != 0)
+            {
+                continue;
+            }
+
             SimHeroState target = _heroes[targetSlot];
             if (!target.IsActive || !target.IsAlive)
             {
                 continue;
             }
 
-            if (IsInsideMeleeArc(hero.Position, swingDir, profile.MeleeRange, profile.MeleeArcCos, target.Position, target.CollisionRadius))
+            if (IsInsideMeleeArc(hero.Position, swingDir, attackRange, arcCos, target.Position, target.CollisionRadius))
             {
+                hero.MeleeHitHeroMask |= slotBit;
                 // Friendly Fire rule: Bloodrage bonus affects enemies only, never teammates.
                 ApplyDamageToHero(targetSlot, profile.MeleeDamage, ignoreArmor: false, sourceSlot: hero.SlotIndex);
             }

@@ -49,8 +49,11 @@ public sealed class HeroProfile
     public float ShotLifetime { get; }
     public int MeleeDamage { get; }
     public float MeleeRange { get; }
+    public float MeleeAttackRange { get; }
     public float MeleeArcHalfAngleRadians { get; }
     public float MeleeArcCos { get; }
+    public float MeleeEffectiveArcHalfAngleRadians { get; }
+    public float MeleeEffectiveArcCos { get; }
     public float MeleeCooldown { get; }
     public float MeleeSwingDuration { get; }
     public int MagicBaseDamage { get; }
@@ -138,8 +141,11 @@ public sealed class HeroProfile
 
         MeleeDamage = 5 + meleeStat * 7;
         MeleeRange = 1.55f + meleeStat * 0.22f;
+        MeleeAttackRange = MeleeRange * HeroData.MeleeArcEndScale;
         MeleeArcHalfAngleRadians = Mathf.DegToRad(meleeArcHalfAngleDegrees);
         MeleeArcCos = MathF.Cos(MeleeArcHalfAngleRadians);
+        MeleeEffectiveArcHalfAngleRadians = MathF.Min(MathF.PI, MeleeArcHalfAngleRadians + HeroData.MeleeArcSweepHalfRadians);
+        MeleeEffectiveArcCos = MathF.Cos(MeleeEffectiveArcHalfAngleRadians);
         MeleeCooldown = meleeCooldown;
         MeleeSwingDuration = meleeSwingDuration;
 
@@ -185,6 +191,11 @@ public static class HeroData
     public const float DefaultMaxMagic = 100.0f;
     public const float DefaultMaxStamina = 100.0f;
     public const float ResourceRegenDelaySeconds = 0.50f;
+
+    // Shared visual & gameplay melee slash arc constants so attack reach matches the displayed arc.
+    public const float MeleeArcStartScale = 0.84f;
+    public const float MeleeArcEndScale = 1.06f;
+    public const float MeleeArcSweepHalfRadians = 0.30f;
 
     public static readonly Color PlayerOneColor = new(0.92f, 0.18f, 0.16f, 0.76f);   // Red (Grokk)
     public static readonly Color PlayerTwoColor = new(0.20f, 0.56f, 0.96f, 0.76f);   // Blue (Vesper)
