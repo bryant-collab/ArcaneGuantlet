@@ -1,0 +1,1104 @@
+#!/usr/bin/env python3
+"""
+Arcane Gauntlet — Reproducible Dark-Fantasy Retro Audio Synthesizer.
+
+Generates all looping music tracks (assets/audio/music/*.wav) and arcade/dark-fantasy
+SFX (assets/audio/sfx/*.wav) using only the Python standard library so it runs
+deterministically on any platform with zero external dependencies.
+
+Format: 16-bit signed PCM, mono, 22050 Hz, peak-normalized with headroom (no clipping),
+and circular-wrapped zero-crossing loop seams for music tracks.
+"""
+
+from __future__ import annotations
+
+import array
+import math
+import os
+import random
+import struct
+import sys
+import wave
+from pathlib import Path
+from typing import Callable, List, Sequence, Tuple
+
+SAMPLE_RATE = 22050
+TWO_PI = 2.0 * math.pi
+MAX_INT16 = 32767
+# Keep a clean safety margin below full scale so zero samples clip.
+PEAK_CEILING = 0.92
+
+
+# ---------------------------------------------------------------------------
+# Musical helpers
+# ---------------------------------------------------------------------------
+
+NOTE_SEMITONES = {
+    "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3,
+    "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8,
+    "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+}
+
+
+def note_freq(name: str) -> float:
+    """Convert scientific pitch notation (e.g. 'D3', 'F#4', 'Bb2') to Hz."""
+    if len(name) >= 2 and name[1] in ("#", "b"):
+        pitch, octave = name[:2], int(name[2:])
+    else:
+        pitch, octave = name[0], int(name[1:])
+    midi = (octave + 1) * 12 + NOTE_SEMITONES[pitch]
+    return 440.0 * (2.0 ** ((midi - 69) / 12.0))
+
+
+def clamp(v: float, lo: float = -1.0, hi: float = 1.0) -> float:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+
+def soft_clip(x: float, drive: float = 1.0) -> float:
+    return math.tanh(x * drive)
+
+
+# ---------------------------------------------------------------------------
+# Buffer utilities & WAV I/O
+# ---------------------------------------------------------------------------
+
+def make_buffer(duration_sec: float) -> List[float]:
+    return [0.0] * int(round(duration_sec * SAMPLE_RATE))
+
+
+def normalize_buffer(buf: List[float], target_peak: float = 0.85) -> List[float]:
+    peak = max((abs(s) for s in buf), default=0.0)
+    if peak < 1e-9:
+        return buf
+    scale = min(target_peak, PEAK_CEILING) / peak
+    return [s * scale for s in buf]
+
+
+def fade_edges(buf: List[float], fade_in_ms: float = 2.0, fade_out_ms: float = 4.0) -> None:
+    n = len(buf)
+    fi = min(n, int(SAMPLE_RATE * fade_in_ms / 1000.0))
+    fo = min(n, int(SAMPLE_RATE * fade_out_ms / 1000.0))
+    for i in range(fi):
+        buf[i] *= i / max(1, fi)
+    for i in range(fo):
+        buf[n - 1 - i] *= i / max(1, fo)
+
+
+def smooth_loop_seam(buf: List[float], xfade_ms: float = 4.0) -> None:
+    """Ensure a click-free loop boundary by blending the very last few ms into sample 0."""
+    n = len(buf)
+    xf = min(n // 8, max(8, int(SAMPLE_RATE * xfade_ms / 1000.0)))
+    # Blend end towards start so buf[n-1] smoothly approaches buf[0]
+    start_val = buf[0]
+    end_val = buf[n - 1]
+    diff = start_val - end_val
+    for i in range(xf):
+        t = (i + 1) / xf
+        # Smoothstep curve
+        w = t * t * (3.0 - 2.0 * t)
+        buf[n - xf + i] += diff * w * 0.5
+        buf[i] -= diff * (1.0 - w) * 0.5
+
+
+def write_wav(path: Path, samples: Sequence[float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm = array.array("h")
+    limit = int(MAX_INT16 * PEAK_CEILING)
+    for s in samples:
+        val = int(round(clamp(s, -1.0, 1.0) * MAX_INT16))
+        if val > limit:
+            val = limit
+        elif val < -limit:
+            val = -limit
+        pcm.append(val)
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(pcm.tobytes())
+
+
+# ---------------------------------------------------------------------------
+# Basic retro oscillators & envelopes
+# ---------------------------------------------------------------------------
+
+def adsr(t: float, dur: float, a: float, d: float, s: float, r: float) -> float:
+    if t < 0.0:
+        return 0.0
+    if t < a:
+        return t / max(1e-6, a)
+    if t < a + d:
+        return 1.0 - (1.0 - s) * ((t - a) / max(1e-6, d))
+    if t < dur:
+        return s
+    if t < dur + r:
+        return s * (1.0 - (t - dur) / max(1e-6, r))
+    return 0.0
+
+
+def add_fm_organ_note(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    mod_index: float = 1.6,
+    mod_ratio: float = 2.0,
+    attack: float = 0.015,
+    release: float = 0.14,
+    wrap: bool = True,
+) -> None:
+    """Dark-fantasy cathedral FM organ voice (drawbar harmonics + FM shimmer)."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round((dur_sec + release) * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    w_car = TWO_PI * freq
+    w_mod = TWO_PI * freq * mod_ratio
+    w_sub = TWO_PI * freq * 0.5
+    w_3rd = TWO_PI * freq * 3.0
+    for i in range(total):
+        t = i * inv_sr
+        env = adsr(t, dur_sec, attack, 0.08, 0.78, release)
+        if env <= 0.0:
+            continue
+        mod = math.sin(w_mod * t) * mod_index * (0.6 + 0.4 * math.exp(-t * 4.0))
+        sig = (
+            0.55 * math.sin(w_car * t + mod)
+            + 0.25 * math.sin(w_sub * t)
+            + 0.14 * math.sin(w_3rd * t)
+        )
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_bass_note(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    drive: float = 1.8,
+    release: float = 0.08,
+    wrap: bool = True,
+) -> None:
+    """Punchy dark-fantasy retro FM/saw bass drone."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round((dur_sec + release) * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    w = TWO_PI * freq
+    for i in range(total):
+        t = i * inv_sr
+        env = adsr(t, dur_sec, 0.008, 0.06, 0.72, release)
+        if env <= 0.0:
+            continue
+        # Warm FM bass with slight bite on attack
+        bite = 1.4 * math.exp(-t * 14.0) + 0.35
+        sig = math.sin(w * t + bite * math.sin(w * 2.0 * t)) + 0.35 * math.sin(w * 0.5 * t)
+        sig = soft_clip(sig, drive)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_arp_pluck(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    duty: float = 0.25,
+    bright: float = 1.0,
+    wrap: bool = True,
+) -> None:
+    """Crisp arcade pulse/harpsichord arpeggio pluck."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round((dur_sec + 0.06) * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    for i in range(total):
+        t = i * inv_sr
+        env = adsr(t, dur_sec, 0.004, 0.07, 0.35, 0.05)
+        if env <= 0.0:
+            continue
+        phase = (freq * t) % 1.0
+        pulse = 1.0 if phase < duty else -1.0
+        # Soften pulse with sine fundamental so it blends cleanly
+        sig = 0.45 * pulse * bright + 0.55 * math.sin(TWO_PI * freq * t)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_bell_chime(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    wrap: bool = True,
+) -> None:
+    """Metallic FM chime for treasure rooms and arcade sparkles."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(dur_sec * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    w = TWO_PI * freq
+    w_m = TWO_PI * freq * 3.5
+    for i in range(total):
+        t = i * inv_sr
+        env = math.exp(-t * 7.0) * min(1.0, t / 0.004)
+        mod = math.sin(w_m * t) * 2.2 * math.exp(-t * 10.0)
+        sig = math.sin(w * t + mod)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_kick(buf: List[float], start_sec: float, amp: float, wrap: bool = True) -> None:
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(0.16 * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    for i in range(total):
+        t = i * inv_sr
+        f = 46.0 + 135.0 * math.exp(-t * 32.0)
+        phase += TWO_PI * f * inv_sr
+        env = math.exp(-t * 22.0)
+        sig = soft_clip(math.sin(phase) * 1.4, 1.3)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_snare(buf: List[float], start_sec: float, amp: float, rng: random.Random, wrap: bool = True) -> None:
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(0.14 * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    lp = 0.0
+    for i in range(total):
+        t = i * inv_sr
+        noise = rng.uniform(-1.0, 1.0)
+        # Band-limit slightly for crisp retro snare
+        lp += 0.45 * (noise - lp)
+        hp = noise - lp * 0.6
+        tone = math.sin(TWO_PI * (195.0 - 65.0 * t * 6.0) * t) * math.exp(-t * 30.0)
+        env = math.exp(-t * 26.0)
+        sig = (0.65 * hp + 0.35 * tone) * env
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * amp
+
+
+def add_hat(buf: List[float], start_sec: float, amp: float, rng: random.Random, wrap: bool = True) -> None:
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(0.05 * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    prev = 0.0
+    for i in range(total):
+        t = i * inv_sr
+        noise = rng.uniform(-1.0, 1.0)
+        hp = noise - prev
+        prev = noise
+        env = math.exp(-t * 75.0)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += hp * 0.5 * env * amp
+
+
+def add_simple_delay(buf: List[float], delay_sec: float, feedback: float = 0.22, mix: float = 0.25) -> None:
+    """Circular stereo-like slapback/cathedral echo that preserves exact loop continuity."""
+    n = len(buf)
+    d = int(round(delay_sec * SAMPLE_RATE)) % n
+    wet = [0.0] * n
+    for i in range(n):
+        wet[i] = buf[(i - d) % n] * mix + buf[(i - 2 * d) % n] * (mix * feedback)
+    for i in range(n):
+        buf[i] += wet[i]
+
+
+# ---------------------------------------------------------------------------
+# Music Tracks (seamless looping dark-fantasy retro FM/chiptune)
+# ---------------------------------------------------------------------------
+
+def synth_dungeon_theme() -> List[float]:
+    """
+    8 bars at 120 BPM = 16.0 seconds exact (352,800 samples).
+    D harmonic minor / Phrygian dark-fantasy cathedral organ + driving bass + baroque arp.
+    """
+    bpm = 120.0
+    beat = 60.0 / bpm  # 0.5s
+    bar = beat * 4.0   # 2.0s
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(101)
+
+    # Chord progression (8 bars): Dm - Bb - Gm - A7 | Dm - C - Bb - A7
+    chords = [
+        ("D2", ["D3", "F3", "A3", "D4"]),
+        ("Bb1", ["Bb2", "D3", "F3", "Bb3"]),
+        ("G1", ["G2", "Bb2", "D3", "G3"]),
+        ("A1", ["A2", "C#3", "E3", "A3"]),
+        ("D2", ["D3", "F3", "A3", "D4"]),
+        ("C2", ["C3", "E3", "G3", "C4"]),
+        ("Bb1", ["Bb2", "D3", "F3", "A3"]),
+        ("A1", ["A2", "C#3", "E3", "G3"]),
+    ]
+
+    # Lead melody (step in 8th notes, note name, duration in 8th notes)
+    melody = [
+        (0, "D4", 3), (3, "F4", 1), (4, "A4", 2), (6, "G4", 2),
+        (8, "F4", 3), (11, "D4", 1), (12, "F4", 2), (14, "E4", 2),
+        (16, "G4", 3), (19, "Bb4", 1), (20, "A4", 2), (22, "G4", 2),
+        (24, "E4", 4), (28, "C#4", 2), (30, "E4", 2),
+        (32, "D4", 2), (34, "A4", 2), (36, "Bb4", 2), (38, "A4", 2),
+        (40, "G4", 2), (42, "F4", 2), (44, "E4", 2), (46, "G4", 2),
+        (48, "F4", 3), (51, "E4", 1), (52, "D4", 2), (54, "F4", 2),
+        (56, "E4", 4), (60, "C#4", 4),
+    ]
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    for b_idx, (bass_root, arp_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        # Pulsing bassline (8th-note gothic gallop)
+        root_hz = note_freq(bass_root)
+        for step in range(8):
+            if step in (0, 2, 3, 4, 6, 7):
+                mult = 1.0 if step in (0, 3, 4, 7) else 1.5
+                add_bass_note(buf, t_bar + step * eighth, eighth * 0.82, root_hz * mult, 0.24)
+
+        # Organ pad chord on beat 1 and beat 3
+        for pad_t in (0.0, 2.0 * beat):
+            for cn in arp_notes[:3]:
+                add_fm_organ_note(buf, t_bar + pad_t, beat * 1.85, note_freq(cn), 0.065, mod_index=1.2)
+
+        # Baroque harpsichord/arcade 16th-note arpeggio
+        for step in range(16):
+            note_name = arp_notes[step % len(arp_notes)]
+            accent = 0.10 if step % 4 == 0 else 0.065
+            add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.8, note_freq(note_name), accent, duty=0.25)
+
+        # Retro dungeon percussion
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 4):
+                add_kick(buf, t_s, 0.22)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.13, rng)
+            add_hat(buf, t_s, 0.055 if step % 2 == 0 else 0.035, rng)
+
+    # Cathedral organ lead
+    for step, n_name, dur_steps in melody:
+        add_fm_organ_note(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.92,
+            note_freq(n_name),
+            0.19,
+            mod_index=2.1,
+            mod_ratio=2.0,
+            attack=0.012,
+            release=0.12,
+        )
+
+    add_simple_delay(buf, beat * 0.75, feedback=0.24, mix=0.18)
+    smooth_loop_seam(buf, 6.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def synth_boss_theme() -> List[float]:
+    """
+    8 bars at 150 BPM = 12.8 seconds exact (282,240 samples).
+    Intense E Phrygian / tritone Bone Dragon boss battle theme.
+    """
+    bpm = 150.0
+    beat = 60.0 / bpm  # 0.4s
+    bar = beat * 4.0   # 1.6s
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(202)
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    # Aggressive E Phrygian / diminished progression
+    bars = [
+        ("E1", ["E3", "G3", "B3", "E4"]),
+        ("F1", ["F3", "A3", "C4", "F4"]),
+        ("E1", ["E3", "G3", "Bb3", "E4"]),
+        ("D1", ["D3", "F3", "A3", "D4"]),
+        ("E1", ["E3", "G3", "B3", "E4"]),
+        ("G1", ["G3", "Bb3", "Db4", "G4"]),
+        ("F1", ["F3", "A3", "C4", "E4"]),
+        ("B1", ["B2", "D#3", "F#3", "B3"]),
+    ]
+
+    riff = [
+        (0, "E4", 2), (2, "F4", 1), (3, "E4", 1), (4, "G4", 2), (6, "F4", 2),
+        (8, "A4", 2), (10, "G4", 2), (12, "F4", 2), (14, "E4", 2),
+        (16, "E4", 2), (18, "Bb4", 2), (20, "A4", 2), (22, "G4", 2),
+        (24, "F4", 3), (27, "E4", 1), (28, "D4", 4),
+        (32, "E4", 1), (33, "G4", 1), (34, "B4", 2), (36, "C5", 2), (38, "B4", 2),
+        (40, "Bb4", 2), (42, "A4", 2), (44, "G4", 2), (46, "F4", 2),
+        (48, "E4", 2), (50, "F4", 2), (52, "G4", 2), (54, "A4", 2),
+        (56, "B4", 4), (60, "D#4", 2), (62, "F#4", 2),
+    ]
+
+    for b_idx, (bass_root, arp_notes) in enumerate(bars):
+        t_bar = b_idx * bar
+        root_hz = note_freq(bass_root)
+        # Relentless 16th-note driving metal/arcade ostinato bass
+        for step in range(16):
+            if step % 2 == 0 or step in (7, 15):
+                mult = 2.0 if step in (7, 15) else 1.0
+                add_bass_note(buf, t_bar + step * sixteenth, sixteenth * 0.85, root_hz * mult, 0.25, drive=2.2)
+
+        # Rapid danger arpeggio
+        for step in range(16):
+            nn = arp_notes[(step * 3) % len(arp_notes)]
+            add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.72, note_freq(nn), 0.085, duty=0.18, bright=1.15)
+
+        # Heavy double-kick boss percussion
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 1, 4, 6):
+                add_kick(buf, t_s, 0.26)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.18, rng)
+            add_hat(buf, t_s, 0.06, rng)
+
+    # FM brass/organ lead stabs
+    for step, n_name, dur_steps in riff:
+        add_fm_organ_note(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.88,
+            note_freq(n_name),
+            0.22,
+            mod_index=3.2,
+            mod_ratio=1.0,
+            attack=0.008,
+            release=0.09,
+        )
+
+    add_simple_delay(buf, beat * 0.5, feedback=0.20, mix=0.14)
+    smooth_loop_seam(buf, 5.0)
+    return normalize_buffer(buf, 0.84)
+
+
+def synth_treasure_room() -> List[float]:
+    """
+    8 bars at 150 BPM = 12.8 seconds exact (282,240 samples).
+    Energetic, glittering retro arcade treasure scramble in G major / Lydian.
+    """
+    bpm = 150.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(303)
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    chords = [
+        ("G2", ["G3", "B3", "D4", "G4"]),
+        ("D2", ["D3", "F#3", "A3", "D4"]),
+        ("E2", ["E3", "G3", "B3", "E4"]),
+        ("C2", ["C3", "E3", "G3", "C4"]),
+        ("G2", ["G3", "B3", "D4", "G4"]),
+        ("A2", ["A3", "C#4", "E4", "A4"]),
+        ("C2", ["C3", "E3", "G3", "B3"]),
+        ("D2", ["D3", "F#3", "A3", "C4"]),
+    ]
+
+    melody = [
+        (0, "G4", 1), (1, "B4", 1), (2, "D5", 2), (4, "G5", 2), (6, "D5", 2),
+        (8, "F#5", 2), (10, "E5", 1), (11, "D5", 1), (12, "A4", 2), (14, "D5", 2),
+        (16, "E5", 2), (18, "B4", 2), (20, "G4", 2), (22, "B4", 2),
+        (24, "C5", 2), (26, "E5", 2), (28, "G5", 2), (30, "E5", 2),
+        (32, "D5", 1), (33, "G5", 1), (34, "B5", 2), (36, "A5", 1), (37, "G5", 1), (38, "D5", 2),
+        (40, "E5", 2), (42, "C#5", 2), (44, "A4", 2), (46, "E5", 2),
+        (48, "G5", 2), (50, "E5", 2), (52, "C5", 2), (54, "E5", 2),
+        (56, "D5", 2), (58, "F#5", 2), (60, "A5", 4),
+    ]
+
+    for b_idx, (bass_root, arp_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        root_hz = note_freq(bass_root)
+        # Bouncy arcade octave bass
+        for step in range(8):
+            mult = 1.0 if step % 2 == 0 else 2.0
+            add_bass_note(buf, t_bar + step * eighth, eighth * 0.65, root_hz * mult, 0.19, drive=1.2)
+
+        # Sparkling 16th-note gold-coin arpeggio
+        for step in range(16):
+            nn = arp_notes[step % len(arp_notes)]
+            add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.7, note_freq(nn), 0.085, duty=0.5, bright=0.9)
+            if step % 4 == 0:
+                add_bell_chime(buf, t_bar + step * sixteenth, 0.25, note_freq(nn) * 2.0, 0.07)
+
+        # Upbeat arcade groove
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 4):
+                add_kick(buf, t_s, 0.19)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.12, rng)
+            add_hat(buf, t_s, 0.05, rng)
+
+    for step, n_name, dur_steps in melody:
+        add_bell_chime(buf, step * eighth, dur_steps * eighth * 1.1, note_freq(n_name), 0.16)
+        add_arp_pluck(buf, step * eighth, dur_steps * eighth * 0.85, note_freq(n_name), 0.11, duty=0.25)
+
+    add_simple_delay(buf, beat * 0.5, feedback=0.22, mix=0.16)
+    smooth_loop_seam(buf, 5.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def synth_title_theme() -> List[float]:
+    """
+    8 bars at 120 BPM (half-time majestic gothic feel) = 16.0 seconds exact (352,800 samples).
+    Solemn dark-fantasy cathedral organ + deep bass drone + haunted bell arpeggios.
+    """
+    bpm = 120.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 8.0)
+
+    eighth = beat * 0.5
+    quarter = beat
+
+    chords = [
+        ("D1", ["D3", "A3", "D4", "F4"]),
+        ("C1", ["C3", "G3", "C4", "E4"]),
+        ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
+        ("A1", ["A2", "E3", "A3", "C#4"]),
+        ("G1", ["G2", "D3", "G3", "Bb3"]),
+        ("F1", ["F2", "C3", "F3", "A3"]),
+        ("E1", ["E2", "B2", "E3", "G3"]),
+        ("A1", ["A2", "E3", "A3", "C#4"]),
+    ]
+
+    melody = [
+        (0, "A4", 4), (4, "F4", 2), (6, "D4", 2),
+        (8, "G4", 4), (12, "E4", 4),
+        (16, "F4", 4), (20, "D4", 2), (22, "F4", 2),
+        (24, "E4", 6), (30, "C#4", 2),
+        (32, "Bb4", 4), (36, "A4", 2), (38, "G4", 2),
+        (40, "A4", 4), (44, "F4", 4),
+        (48, "G4", 4), (52, "E4", 2), (54, "G4", 2),
+        (56, "A4", 6), (62, "E4", 2),
+    ]
+
+    for b_idx, (drone_root, chord_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        # Deep cathedral pedal bass drone
+        add_bass_note(buf, t_bar, bar * 0.96, note_freq(drone_root) * 2.0, 0.24, drive=1.4, release=0.25)
+
+        # Full majestic cathedral organ chord
+        for cn in chord_notes:
+            add_fm_organ_note(buf, t_bar, bar * 0.92, note_freq(cn), 0.085, mod_index=1.4, attack=0.04, release=0.25)
+
+        # Slow haunted bell arpeggio (quarter/eighth)
+        for step in range(8):
+            nn = chord_notes[step % len(chord_notes)]
+            add_bell_chime(buf, t_bar + step * eighth, 0.45, note_freq(nn), 0.065)
+
+    for step, n_name, dur_steps in melody:
+        add_fm_organ_note(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.94,
+            note_freq(n_name),
+            0.20,
+            mod_index=2.0,
+            mod_ratio=2.0,
+            attack=0.03,
+            release=0.22,
+        )
+
+    add_simple_delay(buf, quarter * 1.5, feedback=0.28, mix=0.22)
+    smooth_loop_seam(buf, 8.0)
+    return normalize_buffer(buf, 0.78)
+
+
+# ---------------------------------------------------------------------------
+# Sound Effects (22 crisp dark-fantasy retro SFX)
+# ---------------------------------------------------------------------------
+
+def sfx_spear_throw() -> List[float]:
+    buf = make_buffer(0.22)
+    rng = random.Random(1001)
+    inv_sr = 1.0 / SAMPLE_RATE
+    lp = 0.0
+    phase = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        # Air whoosh + wooden/tusk pitch sweep
+        noise = rng.uniform(-1.0, 1.0)
+        cutoff = 0.08 + 0.35 * math.exp(-t * 14.0)
+        lp += cutoff * (noise - lp)
+        f = 520.0 * math.exp(-t * 9.0) + 140.0
+        phase += TWO_PI * f * inv_sr
+        env = math.sin(min(1.0, t / 0.025) * math.pi * 0.5) * math.exp(-t * 14.0)
+        buf[i] = (0.62 * lp + 0.38 * math.sin(phase)) * env
+    fade_edges(buf)
+    return normalize_buffer(buf, 0.82)
+
+
+def sfx_club_smash() -> List[float]:
+    buf = make_buffer(0.28)
+    rng = random.Random(1002)
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    lp = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        f = 190.0 * math.exp(-t * 18.0) + 42.0
+        phase += TWO_PI * f * inv_sr
+        thud = soft_clip(math.sin(phase) * 1.8, 1.8) * math.exp(-t * 12.0)
+        noise = rng.uniform(-1.0, 1.0)
+        lp += 0.28 * (noise - lp)
+        crunch = lp * math.exp(-t * 20.0)
+        buf[i] = 0.68 * thud + 0.45 * crunch
+    fade_edges(buf, 1.0, 8.0)
+    return normalize_buffer(buf, 0.88)
+
+
+def sfx_stone_shard() -> List[float]:
+    buf = make_buffer(0.18)
+    rng = random.Random(1003)
+    inv_sr = 1.0 / SAMPLE_RATE
+    prev = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        noise = rng.uniform(-1.0, 1.0)
+        hp = noise - prev * 0.7
+        prev = noise
+        # Crystalline stone clink (inharmonic FM partials)
+        clink = (
+            math.sin(TWO_PI * 1480.0 * t + 1.5 * math.sin(TWO_PI * 2210.0 * t)) * 0.5
+            + math.sin(TWO_PI * 860.0 * t) * 0.5
+        ) * math.exp(-t * 28.0)
+        snap = hp * math.exp(-t * 38.0)
+        buf[i] = 0.55 * clink + 0.50 * snap
+    fade_edges(buf, 1.0, 5.0)
+    return normalize_buffer(buf, 0.82)
+
+
+def sfx_imp_fire() -> List[float]:
+    buf = make_buffer(0.24)
+    rng = random.Random(1004)
+    inv_sr = 1.0 / SAMPLE_RATE
+    lp = 0.0
+    phase = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        noise = rng.uniform(-1.0, 1.0)
+        lp += 0.32 * (noise - lp)
+        f = 780.0 * math.exp(-t * 11.0) + 210.0
+        phase += TWO_PI * f * inv_sr
+        mod = math.sin(TWO_PI * 120.0 * t) * 2.5
+        flame = math.sin(phase + mod) * math.exp(-t * 13.0)
+        crackle = (noise - lp) * math.exp(-t * 16.0)
+        buf[i] = 0.52 * flame + 0.48 * crackle
+    fade_edges(buf, 1.5, 6.0)
+    return normalize_buffer(buf, 0.82)
+
+
+def sfx_dagger_throw() -> List[float]:
+    buf = make_buffer(0.14)
+    rng = random.Random(1005)
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    prev = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        f = 2200.0 * math.exp(-t * 22.0) + 650.0
+        phase += TWO_PI * f * inv_sr
+        zing = math.sin(phase + 0.8 * math.sin(phase * 2.7)) * math.exp(-t * 24.0)
+        noise = rng.uniform(-1.0, 1.0)
+        hp = (noise - prev) * 0.35 * math.exp(-t * 32.0)
+        prev = noise
+        buf[i] = 0.65 * zing + 0.35 * hp
+    fade_edges(buf, 1.0, 4.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def sfx_melee_swing() -> List[float]:
+    buf = make_buffer(0.18)
+    rng = random.Random(1006)
+    inv_sr = 1.0 / SAMPLE_RATE
+    lp = 0.0
+    phase = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        env = math.sin(min(1.0, t / 0.035) * math.pi * 0.5) * math.exp(-t * 18.0)
+        noise = rng.uniform(-1.0, 1.0)
+        lp += (0.12 + 0.30 * env) * (noise - lp)
+        f = 420.0 - 220.0 * (t / 0.18)
+        phase += TWO_PI * max(80.0, f) * inv_sr
+        buf[i] = (0.72 * lp + 0.28 * math.sin(phase)) * env
+    fade_edges(buf, 1.0, 5.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def sfx_door_unlock() -> List[float]:
+    buf = make_buffer(0.45)
+    rng = random.Random(1007)
+    inv_sr = 1.0 / SAMPLE_RATE
+    # Heavy stone/iron clunk at t=0
+    for i in range(int(0.12 * SAMPLE_RATE)):
+        t = i * inv_sr
+        clunk = math.sin(TWO_PI * (140.0 * math.exp(-t * 20.0) + 55.0) * t) * math.exp(-t * 22.0)
+        grit = rng.uniform(-1.0, 1.0) * 0.25 * math.exp(-t * 30.0)
+        buf[i] += 0.7 * clunk + grit
+    # Arcane unlock two-note chime
+    add_bell_chime(buf, 0.08, 0.30, note_freq("A4"), 0.45, wrap=False)
+    add_bell_chime(buf, 0.18, 0.26, note_freq("E5"), 0.55, wrap=False)
+    fade_edges(buf, 1.0, 10.0)
+    return normalize_buffer(buf, 0.84)
+
+
+def sfx_gold_pickup() -> List[float]:
+    buf = make_buffer(0.28)
+    # Classic arcade B5 -> E6 coin sparkle
+    add_bell_chime(buf, 0.00, 0.14, note_freq("B5"), 0.55, wrap=False)
+    add_bell_chime(buf, 0.07, 0.21, note_freq("E6"), 0.65, wrap=False)
+    fade_edges(buf, 1.0, 8.0)
+    return normalize_buffer(buf, 0.82)
+
+
+def sfx_food_eat() -> List[float]:
+    buf = make_buffer(0.32)
+    rng = random.Random(1009)
+    inv_sr = 1.0 / SAMPLE_RATE
+    # Quick crisp bite crunch
+    for i in range(int(0.08 * SAMPLE_RATE)):
+        t = i * inv_sr
+        buf[i] += rng.uniform(-1.0, 1.0) * 0.28 * math.exp(-t * 42.0)
+    # Warm restorative ascending triad (D4 -> F#4 -> A4 -> D5)
+    for idx, nn in enumerate(["D4", "F#4", "A4", "D5"]):
+        add_arp_pluck(buf, 0.03 + idx * 0.05, 0.11, note_freq(nn), 0.35, duty=0.5, bright=0.7, wrap=False)
+    fade_edges(buf, 1.0, 8.0)
+    return normalize_buffer(buf, 0.82)
+
+
+def sfx_food_shot_sting() -> List[float]:
+    """Comedic shattered-flask glass clink + downward retro womp-womp sting."""
+    buf = make_buffer(0.46)
+    rng = random.Random(1010)
+    inv_sr = 1.0 / SAMPLE_RATE
+    # Shattered flask glass tinkles
+    for offset, freq in ((0.0, 2650.0), (0.025, 3180.0), (0.055, 2240.0)):
+        add_bell_chime(buf, offset, 0.10, freq, 0.28, wrap=False)
+    # Comedic downward pitch slide ("womp")
+    phase = 0.0
+    s0 = int(0.05 * SAMPLE_RATE)
+    for i in range(s0, len(buf)):
+        t = (i - s0) * inv_sr
+        f = 420.0 * (0.42 ** (t / 0.36))
+        phase += TWO_PI * f * inv_sr
+        env = adsr(t, 0.32, 0.01, 0.06, 0.7, 0.08)
+        womp = soft_clip(math.sin(phase) + 0.45 * math.sin(phase * 2.0), 1.5)
+        buf[i] += womp * env * 0.55 + rng.uniform(-1.0, 1.0) * 0.08 * math.exp(-t * 25.0)
+    fade_edges(buf, 1.0, 10.0)
+    return normalize_buffer(buf, 0.84)
+
+
+def sfx_low_hp_chime() -> List[float]:
+    """Urgent but clean retro two-pulse health warning chime."""
+    buf = make_buffer(0.36)
+    for start, freq in ((0.0, note_freq("A5")), (0.14, note_freq("E5"))):
+        add_arp_pluck(buf, start, 0.09, freq, 0.50, duty=0.35, bright=0.85, wrap=False)
+        add_bell_chime(buf, start, 0.14, freq, 0.30, wrap=False)
+    fade_edges(buf, 1.0, 8.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def sfx_reaper_sting() -> List[float]:
+    """Dramatic dark-fantasy organ tritone chord + eerie descending spectral wail."""
+    buf = make_buffer(0.95)
+    inv_sr = 1.0 / SAMPLE_RATE
+    # Ominous D + Ab tritone cathedral organ stab
+    for nn, amp in (("D2", 0.32), ("Ab2", 0.28), ("D3", 0.24), ("Ab3", 0.22), ("F4", 0.16)):
+        add_fm_organ_note(buf, 0.0, 0.65, note_freq(nn), amp, mod_index=2.8, attack=0.015, release=0.28, wrap=False)
+    # Eerie spectral wail with vibrato
+    phase = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        vib = 18.0 * math.sin(TWO_PI * 6.5 * t)
+        f = 740.0 * math.exp(-t * 1.1) + 210.0 + vib
+        phase += TWO_PI * f * inv_sr
+        env = adsr(t, 0.70, 0.08, 0.15, 0.55, 0.24)
+        buf[i] += math.sin(phase) * env * 0.24
+    fade_edges(buf, 2.0, 15.0)
+    return normalize_buffer(buf, 0.86)
+
+
+def sfx_potion_blast() -> List[float]:
+    """Booming arcane shockwave + shimmering magical burst."""
+    buf = make_buffer(0.55)
+    rng = random.Random(1013)
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    lp = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        f = 240.0 * math.exp(-t * 10.0) + 38.0
+        phase += TWO_PI * f * inv_sr
+        boom = soft_clip(math.sin(phase) * 1.8, 1.7) * math.exp(-t * 6.5)
+        noise = rng.uniform(-1.0, 1.0)
+        lp += (0.06 + 0.35 * math.exp(-t * 8.0)) * (noise - lp)
+        whoosh = lp * math.exp(-t * 5.5)
+        buf[i] = 0.60 * boom + 0.45 * whoosh
+    # Arcane sparkle chord on top
+    for idx, nn in enumerate(["D5", "A5", "D6", "F6"]):
+        add_bell_chime(buf, 0.02 + idx * 0.035, 0.34, note_freq(nn), 0.20, wrap=False)
+    fade_edges(buf, 1.0, 14.0)
+    return normalize_buffer(buf, 0.88)
+
+
+def sfx_generator_crack() -> List[float]:
+    """Brittle bone/stone fracture crunch + hollow knock."""
+    buf = make_buffer(0.22)
+    rng = random.Random(1014)
+    inv_sr = 1.0 / SAMPLE_RATE
+    prev = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        noise = rng.uniform(-1.0, 1.0)
+        hp = noise - prev * 0.6
+        prev = noise
+        knock = math.sin(TWO_PI * (310.0 * math.exp(-t * 18.0) + 95.0) * t) * math.exp(-t * 20.0)
+        crack1 = hp * math.exp(-t * 35.0)
+        crack2 = hp * math.exp(-max(0.0, t - 0.045) * 40.0) if t > 0.045 else 0.0
+        buf[i] = 0.50 * knock + 0.45 * crack1 + 0.35 * crack2
+    fade_edges(buf, 1.0, 6.0)
+    return normalize_buffer(buf, 0.84)
+
+
+def sfx_generator_break() -> List[float]:
+    """Shattering collapse + low rumble + triumphant dark chime."""
+    buf = make_buffer(0.58)
+    rng = random.Random(1015)
+    inv_sr = 1.0 / SAMPLE_RATE
+    lp = 0.0
+    phase = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        f = 160.0 * math.exp(-t * 8.0) + 34.0
+        phase += TWO_PI * f * inv_sr
+        rumble = soft_clip(math.sin(phase) * 1.6, 1.6) * math.exp(-t * 5.0)
+        noise = rng.uniform(-1.0, 1.0)
+        lp += 0.24 * (noise - lp)
+        debris = (noise * 0.5 + lp * 0.5) * math.exp(-t * 7.5)
+        buf[i] = 0.55 * rumble + 0.45 * debris
+    for idx, nn in enumerate(["D4", "A4", "D5"]):
+        add_bell_chime(buf, 0.04 + idx * 0.05, 0.35, note_freq(nn), 0.22, wrap=False)
+    fade_edges(buf, 1.0, 14.0)
+    return normalize_buffer(buf, 0.88)
+
+
+def sfx_revive() -> List[float]:
+    """Uplifting arcane ascending arpeggio shimmer."""
+    buf = make_buffer(0.68)
+    notes = ["D4", "F#4", "A4", "D5", "F#5", "A5"]
+    for idx, nn in enumerate(notes):
+        t0 = idx * 0.065
+        add_bell_chime(buf, t0, 0.38, note_freq(nn), 0.32, wrap=False)
+        add_fm_organ_note(buf, t0, 0.16, note_freq(nn), 0.18, mod_index=1.5, attack=0.01, release=0.14, wrap=False)
+    fade_edges(buf, 2.0, 15.0)
+    return normalize_buffer(buf, 0.84)
+
+
+def sfx_hero_hurt() -> List[float]:
+    """Punchy retro damage thump + descending grit."""
+    buf = make_buffer(0.24)
+    rng = random.Random(1017)
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        f = 280.0 * math.exp(-t * 14.0) + 75.0
+        phase += TWO_PI * f * inv_sr
+        sq = 1.0 if math.sin(phase) >= 0.0 else -1.0
+        sig = (0.55 * math.sin(phase) + 0.30 * sq + 0.25 * rng.uniform(-1.0, 1.0)) * math.exp(-t * 13.0)
+        buf[i] = soft_clip(sig, 1.5)
+    fade_edges(buf, 1.0, 8.0)
+    return normalize_buffer(buf, 0.85)
+
+
+def sfx_hero_death() -> List[float]:
+    """Solemn descending dark-fantasy defeat cadence."""
+    buf = make_buffer(0.95)
+    notes = [("D4", 0.0, 0.20), ("C4", 0.18, 0.20), ("Bb3", 0.36, 0.20), ("A3", 0.54, 0.38)]
+    for nn, start, dur in notes:
+        add_fm_organ_note(buf, start, dur, note_freq(nn), 0.35, mod_index=2.2, attack=0.01, release=0.18, wrap=False)
+        add_bass_note(buf, start, dur, note_freq(nn) * 0.5, 0.25, drive=1.5, release=0.15, wrap=False)
+    fade_edges(buf, 2.0, 16.0)
+    return normalize_buffer(buf, 0.85)
+
+
+def sfx_enemy_die() -> List[float]:
+    """Crisp arcade spectral puff + quick descending synth pop."""
+    buf = make_buffer(0.20)
+    rng = random.Random(1019)
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    lp = 0.0
+    for i in range(len(buf)):
+        t = i * inv_sr
+        f = 580.0 * math.exp(-t * 18.0) + 90.0
+        phase += TWO_PI * f * inv_sr
+        pop = math.sin(phase) * math.exp(-t * 18.0)
+        noise = rng.uniform(-1.0, 1.0)
+        lp += 0.22 * (noise - lp)
+        puff = lp * math.exp(-t * 15.0)
+        buf[i] = 0.55 * pop + 0.45 * puff
+    fade_edges(buf, 1.0, 6.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def sfx_floor_exit() -> List[float]:
+    """Mystical dungeon warp / staircase transition arpeggio."""
+    buf = make_buffer(0.62)
+    notes = ["D4", "A4", "F5", "A5", "D6"]
+    for idx, nn in enumerate(notes):
+        add_bell_chime(buf, idx * 0.06, 0.35, note_freq(nn), 0.32, wrap=False)
+        add_arp_pluck(buf, idx * 0.06, 0.14, note_freq(nn) * 0.5, 0.22, duty=0.3, wrap=False)
+    fade_edges(buf, 2.0, 14.0)
+    return normalize_buffer(buf, 0.84)
+
+
+def sfx_ui_click() -> List[float]:
+    """Crisp minimal retro menu tick."""
+    buf = make_buffer(0.055)
+    inv_sr = 1.0 / SAMPLE_RATE
+    for i in range(len(buf)):
+        t = i * inv_sr
+        env = math.exp(-t * 85.0)
+        buf[i] = (0.65 * math.sin(TWO_PI * 1180.0 * t) + 0.35 * math.sin(TWO_PI * 2360.0 * t)) * env
+    fade_edges(buf, 0.5, 2.0)
+    return normalize_buffer(buf, 0.72)
+
+
+def sfx_ui_confirm() -> List[float]:
+    """Affirmative two-note dark-fantasy arcade confirm chime."""
+    buf = make_buffer(0.24)
+    add_bell_chime(buf, 0.00, 0.12, note_freq("D5"), 0.45, wrap=False)
+    add_bell_chime(buf, 0.065, 0.17, note_freq("A5"), 0.55, wrap=False)
+    fade_edges(buf, 1.0, 6.0)
+    return normalize_buffer(buf, 0.78)
+
+
+# ---------------------------------------------------------------------------
+# Manifest & verification
+# ---------------------------------------------------------------------------
+
+MUSIC_TRACKS: List[Tuple[str, Callable[[], List[float]]]] = [
+    ("dungeon_theme.wav", synth_dungeon_theme),
+    ("boss_theme.wav", synth_boss_theme),
+    ("treasure_room.wav", synth_treasure_room),
+    ("title_theme.wav", synth_title_theme),
+]
+
+SFX_ASSETS: List[Tuple[str, Callable[[], List[float]]]] = [
+    ("spear_throw.wav", sfx_spear_throw),
+    ("club_smash.wav", sfx_club_smash),
+    ("stone_shard.wav", sfx_stone_shard),
+    ("imp_fire.wav", sfx_imp_fire),
+    ("dagger_throw.wav", sfx_dagger_throw),
+    ("melee_swing.wav", sfx_melee_swing),
+    ("door_unlock.wav", sfx_door_unlock),
+    ("gold_pickup.wav", sfx_gold_pickup),
+    ("food_eat.wav", sfx_food_eat),
+    ("food_shot_sting.wav", sfx_food_shot_sting),
+    ("low_hp_chime.wav", sfx_low_hp_chime),
+    ("reaper_sting.wav", sfx_reaper_sting),
+    ("potion_blast.wav", sfx_potion_blast),
+    ("generator_crack.wav", sfx_generator_crack),
+    ("generator_break.wav", sfx_generator_break),
+    ("revive.wav", sfx_revive),
+    ("hero_hurt.wav", sfx_hero_hurt),
+    ("hero_death.wav", sfx_hero_death),
+    ("enemy_die.wav", sfx_enemy_die),
+    ("floor_exit.wav", sfx_floor_exit),
+    ("ui_click.wav", sfx_ui_click),
+    ("ui_confirm.wav", sfx_ui_confirm),
+]
+
+
+def verify_wav(path: Path, is_music: bool) -> Tuple[bool, str]:
+    if not path.exists() or path.stat().st_size == 0:
+        return False, f"MISSING OR EMPTY: {path}"
+    with wave.open(str(path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        frames = wf.getnframes()
+        raw = wf.readframes(frames)
+    if ch != 1 or sw != 2 or sr != SAMPLE_RATE or frames <= 0:
+        return False, f"INVALID HEADER ({ch}ch, {sw*8}-bit, {sr}Hz, {frames} frames): {path}"
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    peak = max(abs(s) for s in samples)
+    clipped = sum(1 for s in samples if abs(s) >= MAX_INT16)
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples))
+    peak_db = 20.0 * math.log10(max(1, peak) / MAX_INT16)
+    rms_db = 20.0 * math.log10(max(1e-6, rms) / MAX_INT16)
+    dur = frames / sr
+    seam_info = ""
+    if is_music:
+        seam_diff = abs(samples[0] - samples[-1]) / MAX_INT16
+        seam_info = f", seam={seam_diff:.4f}"
+    ok = clipped == 0 and peak > 0
+    return ok, f"{path.name:<22s} {dur:5.2f}s | peak={peak_db:6.2f} dBFS | rms={rms_db:6.2f} dBFS | clip={clipped}{seam_info}"
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parents[2]
+    music_dir = repo_root / "assets" / "audio" / "music"
+    sfx_dir = repo_root / "assets" / "audio" / "sfx"
+
+    print(f"Synthesizing Arcane Gauntlet audio assets into {repo_root / 'assets' / 'audio'}...")
+    all_ok = True
+
+    print("\n--- Music Tracks ---")
+    for filename, fn in MUSIC_TRACKS:
+        out_path = music_dir / filename
+        samples = fn()
+        write_wav(out_path, samples)
+        ok, report = verify_wav(out_path, is_music=True)
+        print(f"  [{'OK' if ok else 'FAIL'}] {report}")
+        all_ok = all_ok and ok
+
+    print("\n--- Sound Effects ---")
+    for filename, fn in SFX_ASSETS:
+        out_path = sfx_dir / filename
+        samples = fn()
+        write_wav(out_path, samples)
+        ok, report = verify_wav(out_path, is_music=False)
+        print(f"  [{'OK' if ok else 'FAIL'}] {report}")
+        all_ok = all_ok and ok
+
+    total_files = len(MUSIC_TRACKS) + len(SFX_ASSETS)
+    print(f"\nDone: {total_files} WAV files generated. Status: {'ALL OK' if all_ok else 'FAILED'}")
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
