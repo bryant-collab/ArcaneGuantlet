@@ -182,6 +182,15 @@ public partial class GameHud : CanvasLayer
     private PanelContainer? _pauseBannerPanel;
     private Label? _pauseBannerLabel;
 
+    // Center-screen Solo Respawn / Continue prompt
+    private CenterContainer? _soloRespawnContainer;
+    private PanelContainer? _soloRespawnPanel;
+    private StyleBoxFlat? _soloRespawnPanelStyle;
+    private Label? _soloRespawnTitleLabel;
+    private Label? _soloRespawnPromptLabel;
+    private Label? _soloRespawnSubLabel;
+    private KeybindStore? _keybinds;
+
     // Top-right co-op teammate stack (hidden in solo play)
     private VBoxContainer? _teammateStack;
 
@@ -316,6 +325,14 @@ public partial class GameHud : CanvasLayer
     }
 
     /// <summary>
+    /// Attaches the active <see cref="KeybindStore"/> so HUD prompts display the user's current keybinds.
+    /// </summary>
+    public void SetKeybindStore(KeybindStore keybinds)
+    {
+        _keybinds = keybinds;
+    }
+
+    /// <summary>
     /// Shows or hides the between-floors pause indicator banner in online co-op.
     /// </summary>
     public void SetBetweenFloorsPaused(bool paused)
@@ -445,6 +462,7 @@ public partial class GameHud : CanvasLayer
         UpdateFloorPlaque(simulation, hasLivingBoss);
         UpdateBossBar(hasLivingBoss, bossHealth, bossMaxHealth);
         UpdateGlobalAlertCues(hasLivingReaper);
+        UpdateSoloRespawnPrompt(simulation);
 
         int safeLocalSlot = Math.Clamp(localPlayerSlot, 0, GameSimulation.MaxPlayers - 1);
         IReadOnlyList<SimHeroState> heroes = simulation.Heroes;
@@ -453,7 +471,13 @@ public partial class GameHud : CanvasLayer
         SimHeroState localHero = heroes[safeLocalSlot];
         SimSoulStone localSoulStone = soulStones[safeLocalSlot];
         bool localIsHexed = simulation.HexedHeroSlot == safeLocalSlot;
-        UpdateLocalBottomHud(safeLocalSlot, localHero, localSoulStone, localIsHexed, snapOrbs: dt <= 0.0f);
+        UpdateLocalBottomHud(
+            safeLocalSlot,
+            localHero,
+            localSoulStone,
+            localIsHexed,
+            simulation.IsAwaitingSoloContinue,
+            snapOrbs: dt <= 0.0f);
 
         bool anyTeammateVisible = false;
         for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
@@ -543,6 +567,7 @@ public partial class GameHud : CanvasLayer
         _rootControl.AddChild(_playfieldOverlay);
 
         BuildTopOverlay(_playfieldOverlay);
+        BuildSoloRespawnOverlay(_playfieldOverlay);
         BuildTeammateOverlay(_playfieldOverlay);
         BuildBottomDiabloHud(_rootControl);
     }
@@ -718,6 +743,60 @@ public partial class GameHud : CanvasLayer
         _bossHpBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneInsetBg, 3, GoldMuted, 1));
         _bossHpBar.AddThemeStyleboxOverride("fill", CreateFlatBox(BossBarFillColor, 3));
         bossVBox.AddChild(_bossHpBar);
+    }
+
+    private void BuildSoloRespawnOverlay(Control parent)
+    {
+        _soloRespawnContainer = new CenterContainer
+        {
+            Name = "SoloRespawnOverlay",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+            AnchorLeft = 0.0f,
+            AnchorTop = 0.0f,
+            AnchorRight = 1.0f,
+            AnchorBottom = 1.0f,
+            OffsetLeft = 0.0f,
+            OffsetTop = 0.0f,
+            OffsetRight = 0.0f,
+            OffsetBottom = -120.0f,
+        };
+        parent.AddChild(_soloRespawnContainer);
+
+        _soloRespawnPanel = new PanelContainer
+        {
+            Name = "SoloRespawnPanel",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(400.0f, 0.0f),
+        };
+        _soloRespawnPanelStyle = CreatePanelStyle(
+            new Color(0.065f, 0.055f, 0.082f, 0.94f),
+            GoldBright,
+            borderWidthLeft: 2,
+            borderWidthTop: 2,
+            borderWidthRight: 2,
+            borderWidthBottom: 2,
+            cornerRadius: 7,
+            contentMarginH: 26,
+            contentMarginV: 18);
+        _soloRespawnPanel.AddThemeStyleboxOverride("panel", _soloRespawnPanelStyle);
+        _soloRespawnContainer.AddChild(_soloRespawnPanel);
+
+        VBoxContainer vbox = new()
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        vbox.AddThemeConstantOverride("separation", 8);
+        _soloRespawnPanel.AddChild(vbox);
+
+        _soloRespawnTitleLabel = CreateStyledLabel("YOU HAVE FALLEN", 15, HpCriticalColor, HorizontalAlignment.Center);
+        vbox.AddChild(_soloRespawnTitleLabel);
+
+        _soloRespawnPromptLabel = CreateStyledLabel("Press Space to respawn", 22, GoldBright, HorizontalAlignment.Center);
+        vbox.AddChild(_soloRespawnPromptLabel);
+
+        _soloRespawnSubLabel = CreateStyledLabel(string.Empty, 13, TextMuted, HorizontalAlignment.Center);
+        vbox.AddChild(_soloRespawnSubLabel);
     }
 
     private void BuildTeammateOverlay(Control parent)
@@ -1590,6 +1669,7 @@ public partial class GameHud : CanvasLayer
         SimHeroState hero,
         SimSoulStone soulStone,
         bool isHexed,
+        bool isAwaitingSoloContinue,
         bool snapOrbs)
     {
         if (_bottomDockPanel == null)
@@ -1886,7 +1966,7 @@ public partial class GameHud : CanvasLayer
             && _localFallenStatusLabel != null
             && _localReviveProgressBar != null)
         {
-            bool isFallen = !hero.IsAlive;
+            bool isFallen = !hero.IsAlive && !isAwaitingSoloContinue;
             _localFallenBanner.Visible = isFallen;
             if (isFallen)
             {
@@ -2094,6 +2174,48 @@ public partial class GameHud : CanvasLayer
         {
             _floorSubLabel.Visible = false;
         }
+    }
+
+    private void UpdateSoloRespawnPrompt(GameSimulation simulation)
+    {
+        if (_soloRespawnContainer == null
+            || _soloRespawnPanelStyle == null
+            || _soloRespawnPromptLabel == null
+            || _soloRespawnSubLabel == null)
+        {
+            return;
+        }
+
+        bool showPrompt = simulation.IsAwaitingSoloContinue;
+        _soloRespawnContainer.Visible = showPrompt;
+        if (!showPrompt)
+        {
+            return;
+        }
+
+        string respawnBinding = _keybinds != null
+            ? _keybinds.GetBindings(BindableAction.Respawn).GetShortSummary()
+            : "Space";
+        bool hasRespawnBinding = !string.IsNullOrWhiteSpace(respawnBinding)
+            && !string.Equals(respawnBinding, "Unbound", StringComparison.OrdinalIgnoreCase);
+
+        _soloRespawnPromptLabel.Text = hasRespawnBinding
+            ? $"Press {respawnBinding} to respawn"
+            : "Bind Respawn in Keybinds to respawn";
+
+        string declineBinding = _keybinds != null
+            ? _keybinds.GetBindings(BindableAction.Pause).GetShortSummary()
+            : "Esc";
+        if (string.IsNullOrWhiteSpace(declineBinding)
+            || string.Equals(declineBinding, "Unbound", StringComparison.OrdinalIgnoreCase))
+        {
+            declineBinding = "Esc";
+        }
+
+        _soloRespawnSubLabel.Text = $"Cost: {simulation.NextSoloContinueCost:N0} pts   •   Press {declineBinding} to end run";
+
+        float pulse = ComputePulse(3.5f);
+        _soloRespawnPanelStyle.BorderColor = GoldTrim.Lerp(GoldBright, pulse);
     }
 
     private void UpdateBossBar(bool hasLivingBoss, int bossHealth, int bossMaxHealth)

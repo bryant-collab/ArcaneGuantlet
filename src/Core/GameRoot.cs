@@ -142,6 +142,7 @@ public partial class GameRoot : Node3D
     private bool _prevKeyBracketRight;
     private bool _prevKeyContinueAccept;
     private bool _prevKeyContinueDecline;
+    private bool _prevKeyRespawn;
     private bool _prevKeyPause;
     private bool _prevPauseActionDown;
 
@@ -297,6 +298,7 @@ public partial class GameRoot : Node3D
         Hud.Name = "GameHud";
         Hud.Visible = false;
         AddChild(Hud);
+        Hud.SetKeybindStore(Keybinds);
 
         _menuLayer = new CanvasLayer { Name = "MenuLayer", Layer = 20 };
         AddChild(_menuLayer);
@@ -935,6 +937,25 @@ public partial class GameRoot : Node3D
         return false;
     }
 
+    private bool IsRespawnActionDown()
+    {
+        if (Keybinds.IsActionPressed(BindableAction.Respawn))
+        {
+            return true;
+        }
+
+        Godot.Collections.Array<int> joypads = Input.GetConnectedJoypads();
+        for (int i = 0; i < joypads.Count; i++)
+        {
+            if (Input.IsJoyButtonPressed(joypads[i], JoyButton.A))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private void RestartCurrentMatch()
     {
         if (IsOnlineMatch)
@@ -1118,12 +1139,13 @@ public partial class GameRoot : Node3D
         bool keyF12 = Input.IsKeyPressed(Key.F12);
         bool keyBracketLeft = Input.IsKeyPressed(Key.Bracketleft);
         bool keyBracketRight = Input.IsKeyPressed(Key.Bracketright);
+        bool keyRespawn = IsRespawnActionDown();
         bool keyContinueAccept = Input.IsKeyPressed(Key.Enter) || Input.IsKeyPressed(Key.KpEnter) || Input.IsKeyPressed(Key.Space);
-        bool keyContinueDecline = Input.IsKeyPressed(Key.Escape);
+        bool keyContinueDecline = Keybinds.IsActionPressed(BindableAction.Pause) || Input.IsKeyPressed(Key.Escape);
 
         if (Simulation.IsAwaitingSoloContinue)
         {
-            if (keyContinueAccept && !_prevKeyContinueAccept)
+            if (keyRespawn && !_prevKeyRespawn)
             {
                 if (Simulation.TryAcceptSoloContinue())
                 {
@@ -1261,6 +1283,7 @@ public partial class GameRoot : Node3D
         _prevKeyBracketRight = keyBracketRight;
         _prevKeyContinueAccept = keyContinueAccept;
         _prevKeyContinueDecline = keyContinueDecline;
+        _prevKeyRespawn = keyRespawn;
     }
 
     private void SpawnDebugPickupCluster()
@@ -1917,9 +1940,13 @@ public partial class GameRoot : Node3D
                     break;
 
                 case SimEventKind.SoloContinuePrompted:
+                {
                     SpawnImpactPuff(ev.Position, new Color(0.96f, 0.78f, 0.26f, 0.92f), 0.30f, 1.15f);
-                    GD.Print($"[ArcaneGuantlet] SOLO CONTINUE? Cost: {ev.Value} score. Press ENTER/SPACE to continue or ESC to end run.");
+                    string respawnKey = Keybinds.GetBindings(BindableAction.Respawn).GetShortSummary();
+                    string declineKey = Keybinds.GetBindings(BindableAction.Pause).GetShortSummary();
+                    GD.Print($"[ArcaneGuantlet] SOLO CONTINUE? Cost: {ev.Value} score. Press {respawnKey} to respawn or {declineKey} to end run.");
                     break;
+                }
 
                 case SimEventKind.RunOver:
                     SpawnImpactPuff(ev.Position, new Color(0.74f, 0.44f, 0.96f, 0.92f), 0.36f, 1.55f);

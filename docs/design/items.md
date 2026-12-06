@@ -67,7 +67,7 @@ Kept until the player dies.
 
 Chosen: **Arcade Continue + Soul Ankh**.
 
-- **Arcade Continue:** on death, the player can pay score to get back up on the spot, like putting in another coin. The cost rises with each use (1,000 → 2,000 → 4,000...). If they can't pay, it's game over.
+- **Arcade Continue:** on death, if the player has enough score to cover the cost, a centered HUD prompt displays `"Press <key> to respawn"` using the player's current **Respawn** keybind (default `Space`, rebindable in Keybinds) along with the score cost and decline key (`Esc` / Pause). Paying the score revives on the spot, like putting in another coin. The cost rises with each use (1,000 → 2,000 → 4,000...). If they can't pay (or decline), it's game over.
 - **Soul Ankh:** a rare pickup (max 1 carried) that **auto-revives for free** when the player dies. In co-op it also lets a teammate **revive instantly** instead of standing on the stone for 3 seconds.
 
 Alternatives considered (rejected; Hardcore may return as an optional mode):

@@ -20,6 +20,7 @@ public enum BindableAction
     Potion = 6,
     Drop = 7,
     Pause = 8,
+    Respawn = 9,
 }
 
 /// <summary>
@@ -256,6 +257,11 @@ public sealed class KeybindStore
             "Pause / Menu",
             "Start",
             new ActionBindingPair(InputBinding.FromKey(Key.Escape), InputBinding.None)),
+        new(
+            BindableAction.Respawn,
+            "Respawn",
+            "A",
+            new ActionBindingPair(InputBinding.FromKey(Key.Space), InputBinding.None)),
     };
 
     public static IReadOnlyList<BindableActionMetadata> Actions => ActionDefinitions;
@@ -355,6 +361,11 @@ public sealed class KeybindStore
                     Save();
                     Changed?.Invoke();
                     return null;
+                }
+
+                if (meta.Action != action && !AreActionsMutuallyExclusive(action, meta.Action))
+                {
+                    continue;
                 }
 
                 // Clear conflict from the other action.
@@ -537,6 +548,24 @@ public sealed class KeybindStore
         }
 
         return "Unbound";
+    }
+
+    private static bool AreActionsMutuallyExclusive(BindableAction a, BindableAction b)
+    {
+        if (a == b)
+        {
+            return true;
+        }
+
+        // Respawn is only evaluated while fallen on the Solo Continue prompt, so it can safely
+        // share a key (such as Space) with live-combat actions while still avoiding Pause/Decline.
+        if (a == BindableAction.Respawn || b == BindableAction.Respawn)
+        {
+            BindableAction other = a == BindableAction.Respawn ? b : a;
+            return other == BindableAction.Pause;
+        }
+
+        return true;
     }
 
     private void ApplyDefaultsInternal()
