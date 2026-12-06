@@ -83,6 +83,10 @@ public struct HeroSnapshot
     public Vector2 AimDirection;
     public int Health;
     public int MaxHealth;
+    public float Magic;
+    public float MaxMagic;
+    public float Stamina;
+    public float MaxStamina;
     public int Score;
     public int Gold;
     public byte Keys;
@@ -369,6 +373,10 @@ public sealed class WorldSnapshot
                 AimDirection = h.AimDirection,
                 Health = h.Health,
                 MaxHealth = h.MaxHealth,
+                Magic = h.Magic,
+                MaxMagic = h.MaxMagic,
+                Stamina = h.Stamina,
+                MaxStamina = h.MaxStamina,
                 Score = h.Score,
                 Gold = h.Gold,
                 Keys = (byte)Math.Clamp(h.Keys, 0, byte.MaxValue),
@@ -616,6 +624,10 @@ public sealed class WorldSnapshot
             w.WriteVector2(h.AimDirection);
             w.WriteInt32(h.Health);
             w.WriteInt32(h.MaxHealth);
+            w.WriteSingle(h.Magic);
+            w.WriteSingle(h.MaxMagic);
+            w.WriteSingle(h.Stamina);
+            w.WriteSingle(h.MaxStamina);
             w.WriteInt32(h.Score);
             w.WriteInt32(h.Gold);
             w.WriteByte(h.Keys);
@@ -820,6 +832,10 @@ public sealed class WorldSnapshot
                     || !r.TryReadVector2(out Vector2 aim)
                     || !r.TryReadInt32(out int hp)
                     || !r.TryReadInt32(out int maxHp)
+                    || !r.TryReadSingle(out float magic)
+                    || !r.TryReadSingle(out float maxMagic)
+                    || !r.TryReadSingle(out float stamina)
+                    || !r.TryReadSingle(out float maxStamina)
                     || !r.TryReadInt32(out int score)
                     || !r.TryReadInt32(out int gold)
                     || !r.TryReadByte(out byte keys)
@@ -869,6 +885,10 @@ public sealed class WorldSnapshot
                 h.AimDirection = SanitizeVec(aim);
                 h.Health = Math.Max(0, hp);
                 h.MaxHealth = Math.Max(1, maxHp);
+                h.MaxMagic = MathF.Max(1.0f, SanitizeNonNeg(maxMagic));
+                h.Magic = Math.Clamp(SanitizeNonNeg(magic), 0.0f, h.MaxMagic);
+                h.MaxStamina = MathF.Max(1.0f, SanitizeNonNeg(maxStamina));
+                h.Stamina = Math.Clamp(SanitizeNonNeg(stamina), 0.0f, h.MaxStamina);
                 h.Score = Math.Max(0, score);
                 h.Gold = Math.Max(0, gold);
                 h.Keys = keys;

@@ -1749,20 +1749,60 @@ public partial class GameHud : CanvasLayer
             }
         }
 
-        // Magic Crystal Orb (Blue) — UI-ready, defaults to full when alive until gameplay resource lands
+        // Magic Crystal Orb (Blue) — spent per ranged shot, regenerates over time or refills on potion pickup
         if (_magicOrb != null)
         {
-            float magicVal = _hasExplicitMagicValue ? _magicCurrent : (hero.IsAlive ? _magicMax : 0.0f);
+            float magicMax = _hasExplicitMagicValue ? _magicMax : MathF.Max(1.0f, hero.MaxMagic);
+            float magicVal = _hasExplicitMagicValue ? _magicCurrent : (hero.IsAlive ? Math.Clamp(hero.Magic, 0.0f, magicMax) : 0.0f);
+            bool magicDepleted = hero.IsAlive && magicVal < profile.ShotMagicCost;
+
             _magicOrb.SetInactive(!hero.IsAlive);
-            _magicOrb.SetValue(magicVal, _magicMax, $"{MathF.Round(magicVal):0}", snapOrbs);
+            _magicOrb.SetValue(magicVal, magicMax, $"{MathF.Floor(magicVal):0}", snapOrbs);
+
+            if (!hero.IsAlive)
+            {
+                _magicOrb.SetWarningPulse(0.0f);
+                _magicOrb.SetValueLabelColor(TextMuted);
+            }
+            else if (magicDepleted)
+            {
+                float pulse = ComputePulse(7.5f);
+                _magicOrb.SetWarningPulse(0.18f + 0.40f * pulse);
+                _magicOrb.SetValueLabelColor(TextMuted.Lerp(MagicOrbHighlight, 0.30f + 0.40f * pulse));
+            }
+            else
+            {
+                _magicOrb.SetWarningPulse(0.0f);
+                _magicOrb.SetValueLabelColor(TextPrimary);
+            }
         }
 
-        // Stamina Crystal Orb (Green) — UI-ready, defaults to full when alive until gameplay resource lands
+        // Stamina Crystal Orb (Green) — spent per melee swing, regenerates over time or refills on potion pickup
         if (_staminaOrb != null)
         {
-            float staminaVal = _hasExplicitStaminaValue ? _staminaCurrent : (hero.IsAlive ? _staminaMax : 0.0f);
+            float staminaMax = _hasExplicitStaminaValue ? _staminaMax : MathF.Max(1.0f, hero.MaxStamina);
+            float staminaVal = _hasExplicitStaminaValue ? _staminaCurrent : (hero.IsAlive ? Math.Clamp(hero.Stamina, 0.0f, staminaMax) : 0.0f);
+            bool staminaDepleted = hero.IsAlive && staminaVal < profile.MeleeStaminaCost;
+
             _staminaOrb.SetInactive(!hero.IsAlive);
-            _staminaOrb.SetValue(staminaVal, _staminaMax, $"{MathF.Round(staminaVal):0}", snapOrbs);
+            _staminaOrb.SetValue(staminaVal, staminaMax, $"{MathF.Floor(staminaVal):0}", snapOrbs);
+
+            if (!hero.IsAlive)
+            {
+                _staminaOrb.SetWarningPulse(0.0f);
+                _staminaOrb.SetValueLabelColor(TextMuted);
+            }
+            else if (staminaDepleted)
+            {
+                float pulse = ComputePulse(7.5f);
+                _staminaOrb.SetWarningPulse(0.18f + 0.40f * pulse);
+                _staminaOrb.SetValueLabelColor(TextMuted.Lerp(StaminaOrbHighlight, 0.30f + 0.40f * pulse));
+            }
+            else
+            {
+                _staminaOrb.SetWarningPulse(0.0f);
+                _staminaOrb.SetValueLabelColor(TextPrimary);
+            }
         }
 
         // Permanent Items tray (right of the orbs)

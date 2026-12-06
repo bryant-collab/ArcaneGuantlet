@@ -135,6 +135,12 @@ public sealed class SimHeroState
     public int Health { get; internal set; } = HeroData.DefaultMaxHealth;
     public int MaxHealth { get; internal set; } = HeroData.DefaultMaxHealth;
     public int HealthDrainTicks { get; internal set; }
+    public float Magic { get; internal set; } = HeroData.DefaultMaxMagic;
+    public float MaxMagic { get; internal set; } = HeroData.DefaultMaxMagic;
+    public float MagicRegenDelay { get; internal set; }
+    public float Stamina { get; internal set; } = HeroData.DefaultMaxStamina;
+    public float MaxStamina { get; internal set; } = HeroData.DefaultMaxStamina;
+    public float StaminaRegenDelay { get; internal set; }
     public int Potions { get; internal set; } = HeroData.DefaultStartingPotions;
     public int Keys { get; internal set; }
     public int BonusCarryCapacity { get; internal set; }
@@ -219,6 +225,14 @@ public sealed class SimHeroState
         MirrorRuneTimer = 0.0f;
         BlinkStoneTimer = 0.0f;
         InfernoSigilTimer = 0.0f;
+    }
+
+    internal void RefillResources()
+    {
+        Magic = MaxMagic;
+        MagicRegenDelay = 0.0f;
+        Stamina = MaxStamina;
+        StaminaRegenDelay = 0.0f;
     }
 
     /// <summary>Consecutive seconds standing still (Vesper enters Stone Form at 0.5s).</summary>
@@ -464,6 +478,9 @@ public sealed class GameSimulation
                 HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
                 hero.MaxHealth = profile.MaxHealth;
                 hero.Health = profile.MaxHealth;
+                hero.MaxMagic = profile.MaxMagic;
+                hero.MaxStamina = profile.MaxStamina;
+                hero.RefillResources();
                 hero.IsAlive = true;
                 hero.HealthDrainTicks = 0;
                 hero.Keys = 0;
@@ -498,6 +515,11 @@ public sealed class GameSimulation
 
             if (hero.IsAlive)
             {
+                if (preserveHeroState)
+                {
+                    hero.RefillResources();
+                }
+
                 anyHeroAlive = true;
             }
             else if (IsCoopMode)
@@ -589,6 +611,9 @@ public sealed class GameSimulation
         hero.MaxHealth = profile.MaxHealth;
         hero.Health = profile.MaxHealth;
         hero.HealthDrainTicks = 0;
+        hero.MaxMagic = profile.MaxMagic;
+        hero.MaxStamina = profile.MaxStamina;
+        hero.RefillResources();
         hero.Keys = 0;
         hero.ClearPermanentUpgrades();
         hero.ClearTimedAmulets();
@@ -639,6 +664,9 @@ public sealed class GameSimulation
         hero.CollisionRadius = profile.CollisionRadius;
         hero.MaxHealth = profile.MaxHealth;
         hero.Health = Math.Clamp(hero.Health, 1, profile.MaxHealth);
+        hero.MaxMagic = profile.MaxMagic;
+        hero.MaxStamina = profile.MaxStamina;
+        hero.RefillResources();
         hero.IsAlive = hero.IsActive;
         hero.FireCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
@@ -669,6 +697,10 @@ public sealed class GameSimulation
         hero.DisconnectedSavedHealth = 0;
         hero.IsMoving = false;
         hero.HealthDrainTicks = 0;
+        hero.Magic = 0.0f;
+        hero.MagicRegenDelay = 0.0f;
+        hero.Stamina = 0.0f;
+        hero.StaminaRegenDelay = 0.0f;
         hero.ClearPermanentUpgrades();
         hero.ClearTimedAmulets();
         hero.HasSoulAnkh = false;
@@ -873,6 +905,7 @@ public sealed class GameSimulation
         {
             hero.IsAlive = true;
             hero.Health = Math.Clamp(hero.DisconnectedSavedHealth, 1, hero.MaxHealth);
+            hero.RefillResources();
             hero.Position = restorePos;
             hero.PrevPosition = restorePos;
             stone.Clear();
@@ -1162,6 +1195,10 @@ public sealed class GameSimulation
             hero.IsDisconnectedHold = !hs.IsConnected && hs.DisconnectHoldSeconds > 0.0f;
             hero.Health = hs.Health;
             hero.MaxHealth = hs.MaxHealth;
+            hero.Magic = hs.Magic;
+            hero.MaxMagic = hs.MaxMagic;
+            hero.Stamina = hs.Stamina;
+            hero.MaxStamina = hs.MaxStamina;
             hero.Score = hs.Score;
             hero.Gold = hs.Gold;
             hero.Keys = hs.Keys;
@@ -1653,6 +1690,7 @@ public sealed class GameSimulation
         hero.IsAlive = true;
         hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
         hero.HealthDrainTicks = 0;
+        hero.RefillResources();
         hero.Position = safeRevivePos;
         hero.PrevPosition = safeRevivePos;
         hero.TeleporterCooldown = 0.0f;
@@ -1771,6 +1809,8 @@ public sealed class GameSimulation
     {
         hero.ClearTimedAmulets();
         hero.HealthDrainTicks = 0;
+        hero.MagicRegenDelay = 0.0f;
+        hero.StaminaRegenDelay = 0.0f;
         hero.FireCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
@@ -1867,6 +1907,7 @@ public sealed class GameSimulation
             SpillExcessInventoryInternal(hero);
             hero.IsAlive = true;
             hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
+            hero.RefillResources();
 
             _events.Add(new SimEvent(
                 SimEventKind.HeroRevived,
@@ -1880,6 +1921,8 @@ public sealed class GameSimulation
         }
 
         hero.Health = 0;
+        hero.Magic = 0.0f;
+        hero.Stamina = 0.0f;
         hero.IsAlive = false;
         ClearHeroTransientStateOnDeath(hero);
 
@@ -2081,6 +2124,7 @@ public sealed class GameSimulation
         fallenHero.IsAlive = true;
         fallenHero.Health = Math.Min(fallenHero.MaxHealth, ReviveHealth);
         fallenHero.HealthDrainTicks = 0;
+        fallenHero.RefillResources();
         fallenHero.Position = revivePos;
         fallenHero.PrevPosition = revivePos;
         fallenHero.TeleporterCooldown = 0.0f;
@@ -2178,6 +2222,10 @@ public sealed class GameSimulation
             {
                 hero.IsMoving = false;
                 hero.HealthDrainTicks = 0;
+                hero.Magic = 0.0f;
+                hero.MagicRegenDelay = 0.0f;
+                hero.Stamina = 0.0f;
+                hero.StaminaRegenDelay = 0.0f;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
                 hero.BloodrageTimer = 0.0f;
@@ -2319,6 +2367,25 @@ public sealed class GameSimulation
 
             HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
 
+            // Regenerate Magic & Stamina after their brief post-attack pause.
+            if (hero.MagicRegenDelay > 0.0f)
+            {
+                hero.MagicRegenDelay = MathF.Max(0.0f, hero.MagicRegenDelay - FixedDelta);
+            }
+            else if (hero.Magic < hero.MaxMagic)
+            {
+                hero.Magic = MathF.Min(hero.MaxMagic, hero.Magic + profile.MagicRegenPerSecond * FixedDelta);
+            }
+
+            if (hero.StaminaRegenDelay > 0.0f)
+            {
+                hero.StaminaRegenDelay = MathF.Max(0.0f, hero.StaminaRegenDelay - FixedDelta);
+            }
+            else if (hero.Stamina < hero.MaxStamina)
+            {
+                hero.Stamina = MathF.Min(hero.MaxStamina, hero.Stamina + profile.StaminaRegenPerSecond * FixedDelta);
+            }
+
             bool potionPressed = input.UsePotion && (hero.LastButtons & InputButtons.Potion) == 0;
             if (potionPressed && hero.Potions > 0)
             {
@@ -2332,12 +2399,12 @@ public sealed class GameSimulation
                 TryDropCarriedItem(hero.SlotIndex);
             }
 
-            if (input.IsFiring && hero.FireCooldown <= 0.0f)
+            if (input.IsFiring && hero.FireCooldown <= 0.0f && hero.Magic >= profile.ShotMagicCost)
             {
                 ExecuteHeroFire(hero, profile);
             }
 
-            if (input.IsMelee && hero.MeleeCooldown <= 0.0f)
+            if (input.IsMelee && hero.MeleeCooldown <= 0.0f && hero.Stamina >= profile.MeleeStaminaCost)
             {
                 ExecuteHeroMelee(hero, profile);
             }
@@ -2459,6 +2526,8 @@ public sealed class GameSimulation
             RemainingBounces: hero.IsMirrorRuneActive ? MirrorRuneBounceCount : 0,
             PiercesEnemies: hero.IsInfernoSigilActive));
 
+        hero.Magic = MathF.Max(0.0f, hero.Magic - profile.ShotMagicCost);
+        hero.MagicRegenDelay = HeroData.ResourceRegenDelaySeconds;
         hero.FireCooldown = effectiveCooldown;
         float poseDuration = MathF.Min(0.18f, effectiveCooldown * 0.65f);
         hero.AttackPoseTimer = MathF.Max(hero.AttackPoseTimer, poseDuration);
@@ -2479,6 +2548,8 @@ public sealed class GameSimulation
         Vector2 swingDir = NormalizeSafe(hero.AimDirection);
         int meleeDamage = GetHeroMeleeDamage(hero, profile);
 
+        hero.Stamina = MathF.Max(0.0f, hero.Stamina - profile.MeleeStaminaCost);
+        hero.StaminaRegenDelay = HeroData.ResourceRegenDelaySeconds;
         hero.MeleeCooldown = profile.MeleeCooldown;
         hero.MeleeSwingDuration = profile.MeleeSwingDuration;
         hero.MeleeSwingTimer = profile.MeleeSwingDuration;
@@ -2691,6 +2762,11 @@ public sealed class GameSimulation
 
             case FloorPickupKind.SoulVial:
                 hero.Potions += 1;
+                if (pickup.DropperSlot < 0)
+                {
+                    hero.RefillResources();
+                }
+
                 appliedValue = 1;
                 break;
 

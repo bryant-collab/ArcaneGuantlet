@@ -54,6 +54,12 @@ public sealed class HeroProfile
     public float MeleeCooldown { get; }
     public float MeleeSwingDuration { get; }
     public int MagicBaseDamage { get; }
+    public float MaxMagic { get; }
+    public float ShotMagicCost { get; }
+    public float MagicRegenPerSecond { get; }
+    public float MaxStamina { get; }
+    public float MeleeStaminaCost { get; }
+    public float StaminaRegenPerSecond { get; }
 
     // Presentation & collision dimensions
     public float CollisionRadius { get; }
@@ -94,6 +100,12 @@ public sealed class HeroProfile
         string? stoneFormSpritePath,
         string? companionSpritePath,
         string portraitSpritePath,
+        float maxMagic,
+        float shotMagicCost,
+        float magicRegenPerSecond,
+        float maxStamina,
+        float meleeStaminaCost,
+        float staminaRegenPerSecond,
         bool attackSpriteFacesLeft = false,
         float shotDamageMultiplier = 1.0f)
     {
@@ -142,6 +154,13 @@ public sealed class HeroProfile
             _ => 55,
         };
 
+        MaxMagic = MathF.Max(1.0f, maxMagic);
+        ShotMagicCost = MathF.Max(0.0f, shotMagicCost);
+        MagicRegenPerSecond = MathF.Max(0.0f, magicRegenPerSecond);
+        MaxStamina = MathF.Max(1.0f, maxStamina);
+        MeleeStaminaCost = MathF.Max(0.0f, meleeStaminaCost);
+        StaminaRegenPerSecond = MathF.Max(0.0f, staminaRegenPerSecond);
+
         CollisionRadius = collisionRadius;
         VisualHeightUnits = visualHeightUnits;
         ShadowRadius = shadowRadius;
@@ -163,6 +182,9 @@ public static class HeroData
 {
     public const int DefaultMaxHealth = 500;
     public const int DefaultStartingPotions = 1;
+    public const float DefaultMaxMagic = 100.0f;
+    public const float DefaultMaxStamina = 100.0f;
+    public const float ResourceRegenDelaySeconds = 0.50f;
 
     public static readonly Color PlayerOneColor = new(0.92f, 0.18f, 0.16f, 0.76f);   // Red (Grokk)
     public static readonly Color PlayerTwoColor = new(0.20f, 0.56f, 0.96f, 0.76f);   // Blue (Vesper)
@@ -202,7 +224,13 @@ public static class HeroData
         attackSpritePath: "res://assets/sprites/heroes/grokk_attack.png",
         stoneFormSpritePath: null,
         companionSpritePath: null,
-        portraitSpritePath: "res://assets/sprites/ui/portrait_grokk.png");
+        portraitSpritePath: "res://assets/sprites/ui/portrait_grokk.png",
+        maxMagic: 80.0f,
+        shotMagicCost: 14.0f,
+        magicRegenPerSecond: 16.0f,
+        maxStamina: 120.0f,
+        meleeStaminaCost: 12.0f,
+        staminaRegenPerSecond: 28.0f);
 
     public static readonly HeroProfile Vesper = new(
         heroClass: HeroClass.Vesper,
@@ -230,6 +258,12 @@ public static class HeroData
         stoneFormSpritePath: "res://assets/sprites/heroes/vesper_stone.png",
         companionSpritePath: null,
         portraitSpritePath: "res://assets/sprites/ui/portrait_vesper.png",
+        maxMagic: 100.0f,
+        shotMagicCost: 12.0f,
+        magicRegenPerSecond: 20.0f,
+        maxStamina: 100.0f,
+        meleeStaminaCost: 13.0f,
+        staminaRegenPerSecond: 22.0f,
         attackSpriteFacesLeft: true);
 
     public static readonly HeroProfile Malachar = new(
@@ -258,6 +292,12 @@ public static class HeroData
         stoneFormSpritePath: null,
         companionSpritePath: "res://assets/sprites/heroes/malachar_imp.png",
         portraitSpritePath: "res://assets/sprites/ui/portrait_malachar.png",
+        maxMagic: 120.0f,
+        shotMagicCost: 10.0f,
+        magicRegenPerSecond: 26.0f,
+        maxStamina: 80.0f,
+        meleeStaminaCost: 16.0f,
+        staminaRegenPerSecond: 16.0f,
         shotDamageMultiplier: 1.20f);
 
     public static readonly HeroProfile Nyx = new(
@@ -285,7 +325,13 @@ public static class HeroData
         attackSpritePath: "res://assets/sprites/heroes/nyx_attack.png",
         stoneFormSpritePath: null,
         companionSpritePath: null,
-        portraitSpritePath: "res://assets/sprites/ui/portrait_nyx.png");
+        portraitSpritePath: "res://assets/sprites/ui/portrait_nyx.png",
+        maxMagic: 100.0f,
+        shotMagicCost: 7.0f,
+        magicRegenPerSecond: 22.0f,
+        maxStamina: 100.0f,
+        meleeStaminaCost: 10.0f,
+        staminaRegenPerSecond: 22.0f);
 
     private static readonly HeroProfile[] AllProfiles =
     [
