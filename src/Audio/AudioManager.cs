@@ -46,6 +46,7 @@ public enum SfxId
     FloorExit = 19,
     UiClick = 20,
     UiConfirm = 21,
+    BombExplode = 22,
 }
 
 /// <summary>
@@ -99,6 +100,7 @@ public partial class AudioManager : Node
         [SfxId.FloorExit] = "res://assets/audio/sfx/floor_exit.wav",
         [SfxId.UiClick] = "res://assets/audio/sfx/ui_click.wav",
         [SfxId.UiConfirm] = "res://assets/audio/sfx/ui_confirm.wav",
+        [SfxId.BombExplode] = "res://assets/audio/sfx/bomb_explode.wav",
     };
 
     /// <summary>
@@ -128,6 +130,7 @@ public partial class AudioManager : Node
         [SfxId.FloorExit] = 0.25,
         [SfxId.UiClick] = 0.03,
         [SfxId.UiConfirm] = 0.06,
+        [SfxId.BombExplode] = 0.08,
     };
 
     private readonly Dictionary<MusicTrack, AudioStream> _musicStreams = new();
@@ -379,7 +382,7 @@ public partial class AudioManager : Node
                 break;
 
             case SimEventKind.BombExploded:
-                PlaySfx(SfxId.PotionBlast, volumeDb: -1.5f, pitchScale: 0.84f);
+                PlaySfx(SfxId.BombExplode, volumeDb: 0.5f);
                 break;
 
             case SimEventKind.StoneFormHit:
