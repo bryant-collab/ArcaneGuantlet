@@ -1,11 +1,22 @@
 using System;
 using System.Collections.Generic;
+using ArcaneGuantlet.Audio;
 using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Entities;
 using ArcaneGuantlet.Levels;
+using ArcaneGuantlet.UI;
 using Godot;
 
 namespace ArcaneGuantlet.Core;
+
+/// <summary>High-level UI/gameplay flow state managed by <see cref="GameRoot"/>.</summary>
+public enum AppFlowState : byte
+{
+    MainMenu = 0,
+    Lobby = 1,
+    Playing = 2,
+    GameOver = 3,
+}
 
 /// <summary>
 /// Root scene controller for Arcane Gauntlet.
@@ -28,8 +39,24 @@ public partial class GameRoot : Node3D
     public GameSimulation? Simulation { get; private set; }
     public InputGatherer? InputGatherer { get; private set; }
     public EnemyVisualController? EnemyVisuals { get; private set; }
+    public AudioManager? Audio { get; private set; }
+    public GameHud? Hud { get; private set; }
+    public HighScoreStore HighScores { get; } = new();
+    public MainMenu? MainMenu { get; private set; }
+    public LobbyScreen? LobbyScreen { get; private set; }
+    public GameOverScreen? GameOverScreen { get; private set; }
+    public AppFlowState FlowState { get; private set; } = AppFlowState.MainMenu;
+    public int ActiveLocalSlot => _activeMatchConfig != null
+        ? Math.Clamp(_activeMatchConfig.LocalSlot, 0, GameSimulation.MaxPlayers - 1)
+        : LocalPlayerSlot;
     public IReadOnlyList<HeroController?> HeroControllers => _heroControllers;
-    public HeroController? LocalHeroController => _heroControllers[LocalPlayerSlot];
+    public HeroController? LocalHeroController => _heroControllers[ActiveLocalSlot];
+
+    private CanvasLayer? _menuLayer;
+    private MatchConfig? _activeMatchConfig;
+    private bool _gameOverShownForCurrentRun;
+    private HighScoreEntry? _pendingVictoryScoreEntry;
+    private readonly string[] _playerNames = new string[GameSimulation.MaxPlayers];
 
     private readonly HeroController?[] _heroControllers = new HeroController?[GameSimulation.MaxPlayers];
     private readonly PlayerInput[] _tickInputs = new PlayerInput[GameSimulation.MaxPlayers];
@@ -247,6 +274,47 @@ public partial class GameRoot : Node3D
         _livingHeroPositions.Add(new Vector3(p1State.Position.X, 0.0f, p1State.Position.Y));
         Camera.SetFollowTargets(_livingHeroPositions);
         Camera.SnapToTarget();
+
+        HighScores.Load();
+
+        Audio = new AudioManager { Name = "AudioManager" };
+        AddChild(Audio);
+
+        Hud = InstantiateSceneOrDefault<GameHud>("res://scenes/UI/GameHud.tscn");
+        Hud.Name = "GameHud";
+        Hud.Visible = false;
+        AddChild(Hud);
+
+        _menuLayer = new CanvasLayer { Name = "MenuLayer", Layer = 20 };
+        AddChild(_menuLayer);
+
+        MainMenu = InstantiateSceneOrDefault<MainMenu>("res://scenes/UI/MainMenu.tscn");
+        MainMenu.Name = "MainMenu";
+        _menuLayer.AddChild(MainMenu);
+
+        LobbyScreen = InstantiateSceneOrDefault<LobbyScreen>("res://scenes/UI/LobbyScreen.tscn");
+        LobbyScreen.Name = "LobbyScreen";
+        LobbyScreen.Visible = false;
+        _menuLayer.AddChild(LobbyScreen);
+
+        GameOverScreen = InstantiateSceneOrDefault<GameOverScreen>("res://scenes/UI/GameOverScreen.tscn");
+        GameOverScreen.Name = "GameOverScreen";
+        GameOverScreen.Visible = false;
+        _menuLayer.AddChild(GameOverScreen);
+
+        MainMenu.StartMatchRequested += StartMatchFromConfig;
+        MainMenu.StartSoloRequested += OnMainMenuStartSoloRequested;
+        MainMenu.OpenLobbyRequested += OpenCoopLobby;
+        MainMenu.QuitRequested += OnQuitRequested;
+
+        LobbyScreen.StartMatchRequested += StartMatchFromConfig;
+        LobbyScreen.BackRequested += ShowMainMenu;
+
+        GameOverScreen.PlayAgainRequested += RestartCurrentMatch;
+        GameOverScreen.ReturnToTitleRequested += ShowMainMenu;
+        GameOverScreen.ContinueEndlessRequested += ContinueEndlessFromVictoryScreen;
+
+        ShowMainMenu();
     }
 
     public override void _Process(double delta)
@@ -256,6 +324,12 @@ public partial class GameRoot : Node3D
             return;
         }
 
+        if (FlowState != AppFlowState.Playing)
+        {
+            return;
+        }
+
+        int localSlot = ActiveLocalSlot;
         InputGatherer.PollFrameInputs(GetViewport());
         HandleDebugHotkeys();
 
@@ -267,7 +341,7 @@ public partial class GameRoot : Node3D
         {
             Array.Clear(_tickInputs, 0, _tickInputs.Length);
 
-            SimHeroState localHero = Simulation.Heroes[LocalPlayerSlot];
+            SimHeroState localHero = Simulation.Heroes[localSlot];
             if (localHero.IsActive
                 && localHero.IsAlive
                 && !Simulation.IsAwaitingSoloContinue
@@ -276,7 +350,7 @@ public partial class GameRoot : Node3D
                 && !Simulation.IsRunVictoryComplete)
             {
                 Vector3 heroWorldPos = new(localHero.Position.X, 0.0f, localHero.Position.Y);
-                _tickInputs[LocalPlayerSlot] = InputGatherer.SampleForTick(
+                _tickInputs[localSlot] = InputGatherer.SampleForTick(
                     Camera,
                     heroWorldPos,
                     consumeLatchedEdges: true);
@@ -327,6 +401,312 @@ public partial class GameRoot : Node3D
         {
             Camera.SetFollowTargets(_livingHeroPositions);
         }
+
+        Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
+        Audio?.UpdateFromSimulation(Simulation, localSlot, clampedDelta);
+
+        if (!_gameOverShownForCurrentRun
+            && (Simulation.IsRunOver || Simulation.IsCampaignVictoryPromptActive || Simulation.IsRunVictoryComplete))
+        {
+            ShowGameOverOrVictory(
+                isVictory: !Simulation.IsRunOver,
+                canContinueEndless: Simulation.IsCampaignVictoryPromptActive);
+        }
+    }
+
+    private static T InstantiateSceneOrDefault<T>(string scenePath) where T : Node, new()
+    {
+        if (ResourceLoader.Exists(scenePath))
+        {
+            PackedScene? packed = ResourceLoader.Load<PackedScene>(scenePath);
+            if (packed != null && packed.Instantiate() is T instance)
+            {
+                return instance;
+            }
+        }
+
+        return new T();
+    }
+
+    public void ShowMainMenu()
+    {
+        CommitPendingVictoryScoreIfNeeded();
+        FlowState = AppFlowState.MainMenu;
+        if (Hud != null) Hud.Visible = false;
+        if (LobbyScreen != null) LobbyScreen.Visible = false;
+        if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (MainMenu != null)
+        {
+            MainMenu.RefreshHighScores(HighScores);
+            MainMenu.ShowMainPanel();
+            MainMenu.Visible = true;
+        }
+
+        Audio?.PlayMusic(MusicTrack.Title);
+    }
+
+    private void OnMainMenuStartSoloRequested()
+    {
+        Audio?.PlaySfx(SfxId.UiClick);
+        if (MainMenu != null && !MainMenu.UseInlineSoloSetup)
+        {
+            FlowState = AppFlowState.Lobby;
+            MainMenu.Visible = false;
+            if (Hud != null) Hud.Visible = false;
+            if (GameOverScreen != null) GameOverScreen.Visible = false;
+            if (LobbyScreen != null)
+            {
+                LobbyScreen.ConfigureForMode(isOnlineCoop: false, isHost: true);
+                LobbyScreen.Visible = true;
+            }
+        }
+    }
+
+    public void OpenCoopLobby()
+    {
+        Audio?.PlaySfx(SfxId.UiClick);
+        FlowState = AppFlowState.Lobby;
+        if (Hud != null) Hud.Visible = false;
+        if (MainMenu != null) MainMenu.Visible = false;
+        if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (LobbyScreen != null)
+        {
+            LobbyScreen.ConfigureForMode(isOnlineCoop: true, isHost: true);
+            LobbyScreen.Visible = true;
+        }
+
+        Audio?.PlayMusic(MusicTrack.Title);
+    }
+
+    public void StartMatchFromConfig(MatchConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        Audio?.PlaySfx(SfxId.UiConfirm);
+        _activeMatchConfig = config.Clone();
+        _simAccumulator = 0.0;
+        _gameOverShownForCurrentRun = false;
+        _pendingVictoryScoreEntry = null;
+        _allHeroesDebugActive = false;
+
+        ClearDynamicVisuals();
+        Hud?.ResetSessionState();
+        Audio?.ResetSessionState();
+
+        ulong seed = _activeMatchConfig.Seed != 0UL
+            ? _activeMatchConfig.Seed
+            : MatchConfig.GenerateRandomSeed();
+
+        Simulation = new GameSimulation(seed, new Rect2(-10.0f, -10.0f, 20.0f, 20.0f))
+        {
+            FriendlyFireEnabled = _activeMatchConfig.FriendlyFireEnabled,
+        };
+
+        int localSlot = ActiveLocalSlot;
+        bool spawnedAny = false;
+        for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
+        {
+            PlayerSlotConfig slotCfg = _activeMatchConfig.Slots[slot];
+            if (slotCfg.Occupied)
+            {
+                Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass);
+                _playerNames[slot] = MatchConfig.SanitizeDisplayName(slotCfg.DisplayName);
+                spawnedAny = true;
+            }
+            else
+            {
+                _playerNames[slot] = string.Empty;
+            }
+        }
+
+        if (!spawnedAny)
+        {
+            HeroClass fallbackClass = _activeMatchConfig.Slots[localSlot].HeroClass;
+            Simulation.SpawnHero(localSlot, Vector2.Zero, fallbackClass);
+            _playerNames[localSlot] = MatchConfig.SanitizeDisplayName(_activeMatchConfig.Slots[localSlot].DisplayName);
+        }
+
+        DungeonMap floor1 = Simulation.LoadFloor(1, preserveHeroState: true);
+        _renderedMap = null;
+        ApplyLoadedFloorVisuals(floor1);
+
+        _livingHeroPositions.Clear();
+        for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
+        {
+            SimHeroState hero = Simulation.Heroes[slot];
+            HeroController? controller = _heroControllers[slot];
+            if (controller != null)
+            {
+                controller.Visible = hero.IsActive;
+                controller.SyncFromSimulation(hero, alpha: 1.0f, delta: 0.0f);
+            }
+
+            if (hero.IsActive && hero.IsAlive)
+            {
+                _livingHeroPositions.Add(new Vector3(hero.Position.X, 0.0f, hero.Position.Y));
+            }
+        }
+
+        if (Camera != null && _livingHeroPositions.Count > 0)
+        {
+            Camera.SetFollowTargets(_livingHeroPositions);
+            Camera.SnapToTarget();
+        }
+
+        InputGatherer?.ConsumeLatchedEdges();
+
+        if (MainMenu != null) MainMenu.Visible = false;
+        if (LobbyScreen != null) LobbyScreen.Visible = false;
+        if (GameOverScreen != null) GameOverScreen.Visible = false;
+        if (Hud != null)
+        {
+            Hud.SetPlayerNames(_playerNames);
+            Hud.Visible = true;
+            Hud.SyncFromSimulation(Simulation, localSlot, 0.0);
+        }
+
+        FlowState = AppFlowState.Playing;
+        Audio?.UpdateFromSimulation(Simulation, localSlot, 0.0);
+    }
+
+    private void RestartCurrentMatch()
+    {
+        CommitPendingVictoryScoreIfNeeded();
+        MatchConfig next = _activeMatchConfig != null
+            ? _activeMatchConfig.Clone()
+            : MatchConfig.CreateSolo(MatchConfig.DefaultPlayerName, HeroClass.Grokk);
+        next.Seed = MatchConfig.GenerateRandomSeed();
+        StartMatchFromConfig(next);
+    }
+
+    private void ContinueEndlessFromVictoryScreen()
+    {
+        if (Simulation == null)
+        {
+            ShowMainMenu();
+            return;
+        }
+
+        Audio?.PlaySfx(SfxId.UiConfirm);
+        _pendingVictoryScoreEntry = null;
+        if (Simulation.TryContinueEndlessLoop())
+        {
+            InputGatherer?.ConsumeLatchedEdges();
+            ConsumeSimulationEvents();
+            if (Simulation.CurrentMap != null)
+            {
+                ApplyLoadedFloorVisuals(Simulation.CurrentMap);
+            }
+
+            _gameOverShownForCurrentRun = false;
+            if (GameOverScreen != null) GameOverScreen.Visible = false;
+            if (Hud != null) Hud.Visible = true;
+            FlowState = AppFlowState.Playing;
+            Audio?.UpdateFromSimulation(Simulation, ActiveLocalSlot, 0.0);
+        }
+        else
+        {
+            ShowMainMenu();
+        }
+    }
+
+    private void ShowGameOverOrVictory(bool isVictory, bool canContinueEndless)
+    {
+        if (Simulation == null)
+        {
+            return;
+        }
+
+        _gameOverShownForCurrentRun = true;
+        FlowState = AppFlowState.GameOver;
+
+        int localSlot = ActiveLocalSlot;
+        SimHeroState localHero = Simulation.Heroes[localSlot];
+        string displayName = !string.IsNullOrWhiteSpace(_playerNames[localSlot])
+            ? _playerNames[localSlot]
+            : MatchConfig.DefaultPlayerName;
+
+        bool deferScoreUntilRunEnds = isVictory && canContinueEndless;
+        _pendingVictoryScoreEntry = deferScoreUntilRunEnds
+            ? HighScoreEntry.Create(displayName, localHero.HeroClass, Simulation.CurrentFloor, localHero.Score, victory: true)
+            : null;
+
+        if (GameOverScreen != null)
+        {
+            GameOverScreen.ShowResult(
+                playerName: displayName,
+                heroClass: localHero.HeroClass,
+                floorReached: Simulation.CurrentFloor,
+                finalScore: localHero.Score,
+                isVictory: isVictory,
+                canContinueEndless: canContinueEndless,
+                highScoreStore: HighScores,
+                recordScore: !deferScoreUntilRunEnds);
+        }
+
+        Audio?.PlayMusic(MusicTrack.Title);
+    }
+
+    private void CommitPendingVictoryScoreIfNeeded()
+    {
+        if (_pendingVictoryScoreEntry == null)
+        {
+            return;
+        }
+
+        HighScores.Load();
+        HighScores.AddScore(_pendingVictoryScoreEntry);
+        _pendingVictoryScoreEntry = null;
+    }
+
+    private void OnQuitRequested()
+    {
+        Audio?.PlaySfx(SfxId.UiClick);
+        GetTree().Quit();
+    }
+
+    private void ClearDynamicVisuals()
+    {
+        EnemyVisuals?.ClearAllVisuals();
+
+        foreach (ProjectileVisualEntry entry in _projectileVisuals.Values)
+        {
+            entry.Root.QueueFree();
+        }
+        _projectileVisuals.Clear();
+
+        foreach (TurretVisualEntry entry in _turretVisuals.Values)
+        {
+            entry.Root.QueueFree();
+        }
+        _turretVisuals.Clear();
+
+        foreach (PickupVisualEntry entry in _pickupVisuals.Values)
+        {
+            entry.Actor.QueueFree();
+        }
+        _pickupVisuals.Clear();
+
+        for (int i = 0; i < _soulStoneVisuals.Length; i++)
+        {
+            if (_soulStoneVisuals[i] != null)
+            {
+                _soulStoneVisuals[i]!.Root.QueueFree();
+                _soulStoneVisuals[i] = null;
+            }
+        }
+
+        for (int i = 0; i < _activeImpactPuffs.Count; i++)
+        {
+            _activeImpactPuffs[i].Mesh.QueueFree();
+        }
+        _activeImpactPuffs.Clear();
+
+        for (int i = 0; i < _activePotionRings.Count; i++)
+        {
+            _activePotionRings[i].Mesh.QueueFree();
+        }
+        _activePotionRings.Clear();
     }
 
     private void HandleDebugHotkeys()
@@ -393,7 +773,8 @@ public partial class GameRoot : Node3D
             }
         }
 
-        SimHeroState localHero = Simulation.Heroes[LocalPlayerSlot];
+        int localSlot = ActiveLocalSlot;
+        SimHeroState localHero = Simulation.Heroes[localSlot];
         bool canSwitchClass = localHero.IsActive
             && localHero.IsAlive
             && !Simulation.IsAwaitingSoloContinue
@@ -405,19 +786,19 @@ public partial class GameRoot : Node3D
         {
             if (key1 && !_prevKey1)
             {
-                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Grokk);
+                Simulation.SetHeroClass(localSlot, HeroClass.Grokk);
             }
             else if (key2 && !_prevKey2)
             {
-                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Vesper);
+                Simulation.SetHeroClass(localSlot, HeroClass.Vesper);
             }
             else if (key3 && !_prevKey3)
             {
-                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Malachar);
+                Simulation.SetHeroClass(localSlot, HeroClass.Malachar);
             }
             else if (key4 && !_prevKey4)
             {
-                Simulation.SetHeroClass(LocalPlayerSlot, HeroClass.Nyx);
+                Simulation.SetHeroClass(localSlot, HeroClass.Nyx);
             }
         }
 
@@ -720,6 +1101,8 @@ public partial class GameRoot : Node3D
         for (int i = 0; i < events.Count; i++)
         {
             SimEvent ev = events[i];
+            Hud?.NotifySimEvent(in ev);
+            Audio?.HandleSimEvent(in ev);
             switch (ev.Kind)
             {
                 case SimEventKind.HeroDamaged:

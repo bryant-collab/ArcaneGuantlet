@@ -118,6 +118,40 @@ public partial class EnemyVisualController : Node3D
     }
 
     /// <summary>
+    /// Clears all pooled/active enemy, generator, and VFX nodes (e.g. when starting a new match).
+    /// </summary>
+    public void ClearAllVisuals()
+    {
+        foreach (EnemyVisualEntry entry in _enemyVisuals.Values)
+        {
+            entry.Actor.QueueFree();
+        }
+        _enemyVisuals.Clear();
+        _activeEnemyIds.Clear();
+        _staleEnemyIds.Clear();
+
+        foreach (GeneratorVisualEntry entry in _generatorVisuals.Values)
+        {
+            entry.Root.QueueFree();
+        }
+        _generatorVisuals.Clear();
+        _activeGeneratorIds.Clear();
+        _staleGeneratorIds.Clear();
+
+        for (int i = 0; i < _particles.Count; i++)
+        {
+            _particles[i].Mesh.QueueFree();
+        }
+        _particles.Clear();
+
+        for (int i = 0; i < _shockRings.Count; i++)
+        {
+            _shockRings[i].Mesh.QueueFree();
+        }
+        _shockRings.Clear();
+    }
+
+    /// <summary>
     /// Synchronizes all enemy billboards, 3-tier generator models, and active no-gore VFX from simulation state.
     /// </summary>
     public void SyncFromSimulation(GameSimulation simulation, float alpha, float delta)

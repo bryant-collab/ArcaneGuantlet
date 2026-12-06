@@ -139,17 +139,17 @@ You are picking up one discrete implementation task in a fresh context window fo
 
 ## Phase 6 — UI, Synthesized Audio & Menus
 
-- [ ] **6.1 Classic Gauntlet Right-Hand Sidebar HUD & Alert Cues**
+- [x] **6.1 Classic Gauntlet Right-Hand Sidebar HUD & Alert Cues**
   - *Read:* `docs/design/controls-audio-ui.md`, `docs/design/characters.md`
   - *Scope:* Build `src/UI/GameHud.cs` + `scenes/UI/GameHud.tscn` featuring the classic **right-hand sidebar** with all 4 hero cards (portrait, display name, HP bar/number, score, carried keys, carried Soul Vials, active timed amulet icons), Floor indicator, Boss HP bar, and non-text **flashing visual alert icons** (low health Roast Haunch flash, shattered flask on shot food, Reaper/Boss skull pulse).
   - *Done when:* HUD updates live during gameplay and fits cleanly inside the 16:9 viewport alongside the 3D dungeon view.
 
-- [ ] **6.2 Synthesized Dark-Fantasy Retro Music & SFX**
+- [x] **6.2 Synthesized Dark-Fantasy Retro Music & SFX**
   - *Read:* `docs/design/controls-audio-ui.md`
   - *Scope:* Write a Python synthesis script (`tools/audio/synth_audio.py`) to generate looping dark-fantasy retro tracks (`dungeon_theme.wav`, `boss_theme.wav`, `treasure_room.wav`, `title_theme.wav`) and crisp SFX (spear throw, club smash, stone shard, imp fire, dagger, door unlock, gold pickup, food eat, food shot sting, low-HP warning chime, Reaper sting, potion blast, generator crack/break, revive). Wire up `src/Audio/AudioManager.cs` with clean event hooks.
   - *Done when:* All audio files generate cleanly, play at balanced volumes in Godot, and trigger on gameplay events.
 
-- [ ] **6.3 Title Screen, Lobby UI & Local High Score Table**
+- [x] **6.3 Title Screen, Lobby UI & Local High Score Table**
   - *Read:* `docs/design/controls-audio-ui.md`, `docs/design/multiplayer.md`
   - *Scope:* Build `scenes/UI/MainMenu.tscn`, `LobbyScreen.tscn` (display name input, hero select with first-come lock, friendly fire toggle, join code display/entry), `GameOverScreen.tscn`, and `src/Core/HighScoreStore.cs` (JSON persistence in `user://highscores.json` showing player name, hero, floor reached, and score).
   - *Done when:* Full menu flow works from Title -> Solo/Lobby -> Play -> Game Over/Victory -> High Score Table.
@@ -247,3 +247,18 @@ You are picking up one discrete implementation task in a fresh context window fo
 - **Files added/changed:** `src/Levels/HandcraftedRooms.cs`, `src/Levels/DungeonGenerator.cs`, `src/Levels/DungeonRenderer.cs`, `src/Core/GameSimulation.cs`, `src/Core/GameRoot.cs`.
 - **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors; adversarial review passed after clearing victory prompt/completion flags and `TreasureReturnFloor` cleanly in `LoadDungeonMap` and passing `excludeBossRoom: isBossFloor` in `PlaceFloorPickups`.
 - **Notes for next tasks:** Boss floors (Floor 10, Floor 20, and every 10th floor in Endless Loop) stamp the handcrafted 11×9 Bone Dragon arena at the far east end with Start Room placed at maximum BFS distance and Exit locked until the Bone Dragon is defeated. Three handcrafted 17×13 Timed Treasure Rooms (`25s` countdown, health drain paused) are reachable via `TreasurePortal`, `ExitWarp` skips ahead safely without bypassing boss floors, `ExitStairs` pulls the whole team to the next floor, and clearing Floor 20 triggers the Campaign Victory / Endless Loop (Floor 21+) prompt (`Enter`/`Space` to continue, `Esc` to finish).
+
+### Task 6.1 — Classic Gauntlet Right-Hand Sidebar HUD & Alert Cues
+- **Files added/changed:** `src/UI/GameHud.cs`, `scenes/UI/GameHud.tscn`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors.
+- **Notes for next tasks:** Responsive right-hand sidebar (~16.5% width, clamped 224–340px) displays all 4 hero slots (portraits, display names, Red/Blue/Yellow/Green accents, HP bar/value, score, Bone Keys, Soul Vials, Soul Ankh, active timed amulet duration badges, Fallen/Soul Stone/Revive state), top-left Floor/Treasure timer plaque, top-center Bone Dragon HP bar, and non-text flashing alerts (`alert_low_food.png`, `alert_shattered_flask.png`, `alert_reaper_skull.png`).
+
+### Task 6.2 — Synthesized Dark-Fantasy Retro Music & SFX
+- **Files added/changed:** `tools/audio/synth_audio.py`, 4 looping music `.wav` files in `assets/audio/music/` (`dungeon_theme.wav`, `boss_theme.wav`, `treasure_room.wav`, `title_theme.wav`), 22 SFX `.wav` files in `assets/audio/sfx/`, `src/Audio/AudioManager.cs`, `src/Core/GameRoot.cs`.
+- **Verification:** `python tools/audio/synth_audio.py` verified all 26 `.wav` files (16-bit PCM, 22050 Hz, 0 clipping, `seam=0.0000` circular music loops); `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors.
+- **Notes for next tasks:** `AudioManager` includes a 16-channel SFX pool with per-SFX cooldowns, 0.65s music crossfade with automatic Dungeon/Boss/TreasureRoom track switching, runtime WAV fallback loader, and `HandleSimEvent` / `UpdateFromSimulation` hooks wired in `GameRoot.cs`.
+
+### Task 6.3 — Title Screen, Lobby UI & Local High Score Table
+- **Files added/changed:** `src/Core/HighScoreStore.cs`, `src/Core/MatchConfig.cs`, `src/UI/MainMenu.cs`, `scenes/UI/MainMenu.tscn`, `src/UI/LobbyScreen.cs`, `scenes/UI/LobbyScreen.tscn`, `src/UI/GameOverScreen.cs`, `scenes/UI/GameOverScreen.tscn`, `src/Core/GameRoot.cs`.
+- **Verification:** `dotnet build ArcaneGuantlet.sln --no-restore` passed with 0 warnings, 0 errors.
+- **Notes for next tasks:** `GameRoot.cs` orchestrates `MainMenu` -> Solo / `LobbyScreen` (display name, first-come hero lock, Friendly Fire toggle, Join Code host/client UI hooks ready for Phase 7 ENet) -> `Playing` (live `GameHud` + `AudioManager`) -> `GameOverScreen` (Game Over / Victory / Endless Loop + JSON persistence in `user://highscores.json`).

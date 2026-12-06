@@ -438,6 +438,17 @@ public partial class AudioManager : Node
     }
 
     /// <summary>
+    /// Resets per-match tracking state (known Reapers, low-HP chime timer, floor cache) when starting a new run.
+    /// </summary>
+    public void ResetSessionState()
+    {
+        _knownReaperIds.Clear();
+        _lowHpChimeTimer = 0.0;
+        _lastObservedFloor = -1;
+        _lastObservedTreasureRoom = false;
+    }
+
+    /// <summary>
     /// Updates continuous simulation-driven audio cues each frame:
     /// - Automatic music selection between Dungeon, Boss, and TreasureRoom tracks.
     /// - Periodic low-HP warning chime for the local player's hero.

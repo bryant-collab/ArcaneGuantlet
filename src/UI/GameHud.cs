@@ -190,6 +190,19 @@ public partial class GameHud : CanvasLayer
     }
 
     /// <summary>
+    /// Resets transient alert timers and boss/reaper tracking between matches.
+    /// </summary>
+    public void ResetSessionState()
+    {
+        _pulseClock = 0.0;
+        _shatteredFlaskTimer = 0.0f;
+        _shatteredFlaskSlot = -1;
+        _bossArrivalTimer = 0.0f;
+        _hadLivingBoss = false;
+        _hadLivingReaper = false;
+    }
+
+    /// <summary>
     /// Sets display names for player slots 0..3 from a list (e.g. lobby roster).
     /// Empty or whitespace names fall back to the hero's default name.
     /// </summary>
