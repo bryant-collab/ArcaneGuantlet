@@ -72,15 +72,11 @@ public partial class GameRoot : Node3D
     private readonly PlayerInput[] _tickInputs = new PlayerInput[GameSimulation.MaxPlayers];
     private readonly List<Vector3> _livingHeroPositions = new(GameSimulation.MaxPlayers);
 
-    private Node3D? _projectileContainer;
+    public ProjectileVisualController? ProjectileVisuals { get; private set; }
     private Node3D? _turretContainer;
     private Node3D? _pickupContainer;
     private Node3D? _soulStoneContainer;
     private Node3D? _vfxContainer;
-    private readonly Dictionary<uint, ProjectileVisualEntry> _projectileVisuals = new(64);
-    private readonly Dictionary<ProjectileKind, ProjectileVisualPart[]> _projectilePartCache = new();
-    private readonly HashSet<uint> _activeProjectileIds = new(64);
-    private readonly List<uint> _staleProjectileIds = new(32);
 
     private readonly Dictionary<uint, TurretVisualEntry> _turretVisuals = new(8);
     private readonly HashSet<uint> _activeTurretIds = new(8);
@@ -147,20 +143,6 @@ public partial class GameRoot : Node3D
     private bool _prevKeyPause;
     private bool _prevPauseActionDown;
 
-    private readonly record struct ProjectileVisualPart(
-        Mesh Mesh,
-        StandardMaterial3D Material,
-        Vector3 Position,
-        Vector3 Rotation,
-        Vector3 Scale);
-
-    private sealed class ProjectileVisualEntry
-    {
-        public required Node3D Root { get; init; }
-        public required ProjectileKind Kind { get; init; }
-        public float SpinPhase { get; set; }
-    }
-
     private sealed class ImpactPuff
     {
         public required MeshInstance3D Mesh { get; init; }
@@ -210,8 +192,8 @@ public partial class GameRoot : Node3D
         Dungeon = new DungeonRenderer { Name = "DungeonRenderer" };
         AddChild(Dungeon);
 
-        _projectileContainer = new Node3D { Name = "Projectiles" };
-        AddChild(_projectileContainer);
+        ProjectileVisuals = new ProjectileVisualController { Name = "ProjectileVisuals" };
+        AddChild(ProjectileVisuals);
 
         _turretContainer = new Node3D { Name = "ImpTurrets" };
         AddChild(_turretContainer);
@@ -1081,12 +1063,7 @@ public partial class GameRoot : Node3D
     private void ClearDynamicVisuals()
     {
         EnemyVisuals?.ClearAllVisuals();
-
-        foreach (ProjectileVisualEntry entry in _projectileVisuals.Values)
-        {
-            entry.Root.QueueFree();
-        }
-        _projectileVisuals.Clear();
+        ProjectileVisuals?.ClearAll();
 
         foreach (TurretVisualEntry entry in _turretVisuals.Values)
         {
@@ -1893,16 +1870,7 @@ public partial class GameRoot : Node3D
                         || ev.ImpactReason == ProjectileImpactReason.TargetHit
                         || ev.ImpactReason == ProjectileImpactReason.GroundImpact)
                     {
-                        if (ev.ProjectileKind == ProjectileKind.Fireball)
-                        {
-                            Color burstColor = GetProjectileImpactColor(ev.ProjectileKind);
-                            SpawnImpactPuff(ev.Position, burstColor, 0.26f, 1.20f);
-                            SpawnFireballSplashRing(ev.Position, burstColor, HeroData.Malachar.ShotSplashRadius);
-                        }
-                        else
-                        {
-                            SpawnImpactPuff(ev.Position, GetProjectileImpactColor(ev.ProjectileKind), 0.18f, 0.65f);
-                        }
+                        ProjectileVisuals?.SpawnImpactEffect(ev.ProjectileKind, ev.Position);
                     }
 
                     break;
@@ -2076,81 +2044,12 @@ public partial class GameRoot : Node3D
 
     private void SyncProjectileVisuals(float alpha, float delta)
     {
-        if (Simulation == null || _projectileContainer == null)
+        if (Simulation == null || ProjectileVisuals == null)
         {
             return;
         }
 
-        _activeProjectileIds.Clear();
-        IReadOnlyList<SimProjectile> projectiles = Simulation.Projectiles.Projectiles;
-
-        for (int i = 0; i < projectiles.Count; i++)
-        {
-            SimProjectile proj = projectiles[i];
-            if (!proj.IsActive)
-            {
-                continue;
-            }
-
-            _activeProjectileIds.Add(proj.Id);
-
-            if (!_projectileVisuals.TryGetValue(proj.Id, out ProjectileVisualEntry? entry))
-            {
-                Node3D visualRoot = CreateProjectileVisual(proj.Kind);
-                _projectileContainer.AddChild(visualRoot);
-                entry = new ProjectileVisualEntry
-                {
-                    Root = visualRoot,
-                    Kind = proj.Kind,
-                };
-                _projectileVisuals[proj.Id] = entry;
-            }
-
-            Vector2 interpPos = proj.PrevPosition.Lerp(proj.Position, alpha);
-            float interpHeight = Mathf.Lerp(proj.PrevHeight, proj.Height, alpha);
-            float baseY = proj.IsLobbed ? 0.26f : ProjectileBaseHeightY;
-            entry.Root.Position = new Vector3(interpPos.X, baseY + interpHeight, interpPos.Y);
-
-            if (proj.Velocity.LengthSquared() > 0.0001f)
-            {
-                float yaw = Mathf.Atan2(-proj.Velocity.Y, proj.Velocity.X);
-                if (proj.Kind == ProjectileKind.StoneShard || proj.Kind == ProjectileKind.GoblinBomb)
-                {
-                    entry.SpinPhase = (entry.SpinPhase + delta * 14.0f) % Mathf.Tau;
-                    entry.Root.Rotation = new Vector3(entry.SpinPhase * 0.6f, yaw, entry.SpinPhase);
-                }
-                else if (proj.Kind == ProjectileKind.EnemyHexBolt)
-                {
-                    entry.SpinPhase = (entry.SpinPhase + delta * 10.0f) % Mathf.Tau;
-                    float pulse = 1.0f + 0.14f * MathF.Sin(entry.SpinPhase);
-                    entry.Root.Scale = Vector3.One * pulse;
-                    entry.Root.Rotation = new Vector3(0.0f, yaw, entry.SpinPhase);
-                }
-                else
-                {
-                    entry.Root.Rotation = new Vector3(0.0f, yaw, 0.0f);
-                }
-            }
-        }
-
-        _staleProjectileIds.Clear();
-        foreach (uint id in _projectileVisuals.Keys)
-        {
-            if (!_activeProjectileIds.Contains(id))
-            {
-                _staleProjectileIds.Add(id);
-            }
-        }
-
-        for (int i = 0; i < _staleProjectileIds.Count; i++)
-        {
-            uint staleId = _staleProjectileIds[i];
-            if (_projectileVisuals.TryGetValue(staleId, out ProjectileVisualEntry? entry))
-            {
-                entry.Root.QueueFree();
-                _projectileVisuals.Remove(staleId);
-            }
-        }
+        ProjectileVisuals.SyncProjectiles(Simulation.Projectiles.Projectiles, alpha, delta);
     }
 
     private void SpawnImpactPuff(Vector2 position, Color color, float startScale, float endScale)
@@ -2557,57 +2456,6 @@ public partial class GameRoot : Node3D
         });
     }
 
-    private void SpawnFireballSplashRing(Vector2 position, Color color, float radius)
-    {
-        if (_vfxContainer == null || radius <= 0.0f)
-        {
-            return;
-        }
-
-        _potionRingMesh ??= new TorusMesh
-        {
-            InnerRadius = 0.82f,
-            OuterRadius = 1.0f,
-            Rings = 28,
-            RingSegments = 8,
-        };
-
-        var mat = new StandardMaterial3D
-        {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = color,
-            EmissionEnabled = true,
-            Emission = new Color(color.R, color.G, color.B),
-            EmissionEnergyMultiplier = 2.0f,
-            RenderPriority = 5,
-        };
-
-        float startScale = 0.35f;
-        var meshInstance = new MeshInstance3D
-        {
-            Name = "FireballSplashRing",
-            Mesh = _potionRingMesh,
-            MaterialOverride = mat,
-            Position = new Vector3(position.X, 0.18f, position.Y),
-            Scale = new Vector3(startScale, 0.16f, startScale),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        _vfxContainer.AddChild(meshInstance);
-
-        _activePotionRings.Add(new PotionBurstRing
-        {
-            Mesh = meshInstance,
-            Material = mat,
-            BaseColor = color,
-            Elapsed = 0.0f,
-            Duration = 0.24f,
-            StartScale = startScale,
-            EndScale = radius,
-        });
-    }
-
     private void UpdatePotionBurstRings(float delta)
     {
         for (int i = _activePotionRings.Count - 1; i >= 0; i--)
@@ -2650,402 +2498,6 @@ public partial class GameRoot : Node3D
             Color c = puff.BaseColor;
             puff.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
         }
-    }
-
-    private Node3D CreateProjectileVisual(ProjectileKind kind)
-    {
-        var root = new Node3D { Name = $"Proj_{kind}" };
-        ProjectileVisualPart[] parts = GetOrCreateProjectileParts(kind);
-        for (int i = 0; i < parts.Length; i++)
-        {
-            ProjectileVisualPart part = parts[i];
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = part.Mesh,
-                MaterialOverride = part.Material,
-                Position = part.Position,
-                Rotation = part.Rotation,
-                Scale = part.Scale,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-        }
-
-        return root;
-    }
-
-    private ProjectileVisualPart[] GetOrCreateProjectileParts(ProjectileKind kind)
-    {
-        if (_projectilePartCache.TryGetValue(kind, out ProjectileVisualPart[]? cached))
-        {
-            return cached;
-        }
-
-        ProjectileVisualPart[] parts = kind switch
-        {
-            ProjectileKind.TuskSpear =>
-            [
-                // Elongated dark-wood shaft + bright ivory/iron tusk-spear tip.
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.055f,
-                        BottomRadius = 0.048f,
-                        Height = 0.92f,
-                        RadialSegments = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.42f, 0.25f, 0.14f),
-                        new Color(0.24f, 0.10f, 0.05f),
-                        0.4f),
-                    new Vector3(-0.12f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.0f,
-                        BottomRadius = 0.11f,
-                        Height = 0.42f,
-                        RadialSegments = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.92f, 0.88f, 0.78f),
-                        new Color(0.95f, 0.36f, 0.18f),
-                        0.75f),
-                    new Vector3(0.48f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-            ],
-
-            ProjectileKind.StoneShard =>
-            [
-                // Jagged blue-grey faceted stone chunk with icy arcane edge glow.
-                new ProjectileVisualPart(
-                    new PrismMesh
-                    {
-                        Size = new Vector3(0.56f, 0.30f, 0.34f),
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.54f, 0.62f, 0.72f),
-                        new Color(0.32f, 0.64f, 0.98f),
-                        0.85f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-            ],
-
-            ProjectileKind.Fireball =>
-            [
-                // Blazing yellow-white molten core, translucent orange-red fire aura, and flame tail.
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.26f,
-                        Height = 0.52f,
-                        RadialSegments = 12,
-                        Rings = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.88f, 0.32f),
-                        new Color(1.00f, 0.56f, 0.10f),
-                        2.5f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.34f,
-                        Height = 0.68f,
-                        RadialSegments = 12,
-                        Rings = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.40f, 0.06f, 0.55f),
-                        new Color(1.00f, 0.30f, 0.04f),
-                        1.8f,
-                        transparent: true),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.22f,
-                        BottomRadius = 0.0f,
-                        Height = 0.64f,
-                        RadialSegments = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.36f, 0.06f, 0.82f),
-                        new Color(1.00f, 0.28f, 0.04f),
-                        1.7f,
-                        transparent: true),
-                    new Vector3(-0.38f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-            ],
-
-            ProjectileKind.ImpTurretBolt =>
-            [
-                // Glowing sulfur-orange imp-fire core with trailing flame cone.
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.21f,
-                        Height = 0.42f,
-                        RadialSegments = 10,
-                        Rings = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.78f, 0.22f),
-                        new Color(1.00f, 0.46f, 0.08f),
-                        2.1f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.16f,
-                        BottomRadius = 0.0f,
-                        Height = 0.50f,
-                        RadialSegments = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.38f, 0.08f, 0.82f),
-                        new Color(1.00f, 0.32f, 0.05f),
-                        1.6f,
-                        transparent: true),
-                    new Vector3(-0.30f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-            ],
-
-            ProjectileKind.PoisonedDagger =>
-            [
-                // Fast sleek shadow-steel blade with bright toxic venom-green tip.
-                new ProjectileVisualPart(
-                    new BoxMesh
-                    {
-                        Size = new Vector3(0.20f, 0.07f, 0.22f),
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.18f, 0.20f, 0.24f),
-                        new Color(0.10f, 0.35f, 0.16f),
-                        0.5f),
-                    new Vector3(-0.18f, 0.0f, 0.0f),
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.0f,
-                        BottomRadius = 0.09f,
-                        Height = 0.58f,
-                        RadialSegments = 4,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.32f, 0.96f, 0.42f),
-                        new Color(0.22f, 1.00f, 0.34f),
-                        1.7f),
-                    new Vector3(0.18f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    new Vector3(1.0f, 1.0f, 0.45f)),
-            ],
-
-            ProjectileKind.EnemyFireball =>
-            [
-                // Charred magma core with glowing fiery ember tail for Hellhound fireballs.
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.25f,
-                        Height = 0.50f,
-                        RadialSegments = 10,
-                        Rings = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.44f, 0.10f),
-                        new Color(1.00f, 0.30f, 0.04f),
-                        2.3f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.20f,
-                        BottomRadius = 0.0f,
-                        Height = 0.58f,
-                        RadialSegments = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.62f, 0.14f, 0.80f),
-                        new Color(1.00f, 0.42f, 0.06f),
-                        1.7f,
-                        transparent: true),
-                    new Vector3(-0.34f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-            ],
-
-            ProjectileKind.GoblinBomb =>
-            [
-                // Dark cast-iron bomb sphere with glowing fizzing fuse spark.
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.26f,
-                        Height = 0.52f,
-                        RadialSegments = 10,
-                        Rings = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.18f, 0.18f, 0.22f),
-                        new Color(0.28f, 0.14f, 0.06f),
-                        0.4f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.11f,
-                        Height = 0.22f,
-                        RadialSegments = 8,
-                        Rings = 5,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(1.00f, 0.86f, 0.32f),
-                        new Color(1.00f, 0.58f, 0.10f),
-                        2.6f),
-                    new Vector3(0.0f, 0.28f, 0.0f),
-                    Vector3.Zero,
-                    Vector3.One),
-            ],
-
-            ProjectileKind.EnemyHexBolt =>
-            [
-                // Violet pulsing arcane hex orb with translucent arcane tail for Cult Archmage.
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.24f,
-                        Height = 0.48f,
-                        RadialSegments = 10,
-                        Rings = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.76f, 0.34f, 1.00f),
-                        new Color(0.68f, 0.22f, 1.00f),
-                        2.4f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.19f,
-                        BottomRadius = 0.0f,
-                        Height = 0.60f,
-                        RadialSegments = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.88f, 0.54f, 1.00f, 0.78f),
-                        new Color(0.72f, 0.28f, 1.00f),
-                        1.8f,
-                        transparent: true),
-                    new Vector3(-0.34f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-            ],
-
-            ProjectileKind.DragonBreath =>
-            [
-                // Ghostly spectral-green / bone-amber flame orb & cone for Bone Dragon breath volley.
-                new ProjectileVisualPart(
-                    new SphereMesh
-                    {
-                        Radius = 0.32f,
-                        Height = 0.64f,
-                        RadialSegments = 10,
-                        Rings = 6,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.46f, 0.98f, 0.72f),
-                        new Color(0.30f, 0.95f, 0.62f),
-                        2.5f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-                new ProjectileVisualPart(
-                    new CylinderMesh
-                    {
-                        TopRadius = 0.28f,
-                        BottomRadius = 0.0f,
-                        Height = 0.78f,
-                        RadialSegments = 8,
-                    },
-                    CreateProjectileMaterial(
-                        new Color(0.92f, 0.88f, 0.58f, 0.78f),
-                        new Color(0.56f, 0.96f, 0.68f),
-                        1.85f,
-                        transparent: true),
-                    new Vector3(-0.42f, 0.0f, 0.0f),
-                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
-                    Vector3.One),
-            ],
-
-            _ =>
-            [
-                new ProjectileVisualPart(
-                    new SphereMesh { Radius = 0.20f, Height = 0.40f },
-                    CreateProjectileMaterial(Colors.White, Colors.Orange, 1.2f),
-                    Vector3.Zero,
-                    Vector3.Zero,
-                    Vector3.One),
-            ],
-        };
-
-        _projectilePartCache[kind] = parts;
-        return parts;
-    }
-
-    private static StandardMaterial3D CreateProjectileMaterial(
-        Color albedo,
-        Color emission,
-        float emissionEnergy,
-        bool transparent = false)
-    {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = albedo,
-            EmissionEnabled = true,
-            Emission = emission,
-            EmissionEnergyMultiplier = emissionEnergy,
-            Roughness = 0.45f,
-            Transparency = transparent
-                ? BaseMaterial3D.TransparencyEnum.Alpha
-                : BaseMaterial3D.TransparencyEnum.Disabled,
-        };
-    }
-
-    private static Color GetProjectileImpactColor(ProjectileKind kind)
-    {
-        return kind switch
-        {
-            ProjectileKind.TuskSpear => new Color(1.00f, 0.72f, 0.42f, 0.85f),
-            ProjectileKind.StoneShard => new Color(0.68f, 0.82f, 0.96f, 0.85f),
-            ProjectileKind.Fireball => new Color(1.00f, 0.48f, 0.12f, 0.94f),
-            ProjectileKind.ImpTurretBolt => new Color(1.00f, 0.54f, 0.16f, 0.90f),
-            ProjectileKind.PoisonedDagger => new Color(0.34f, 0.98f, 0.44f, 0.88f),
-            ProjectileKind.EnemyFireball => new Color(1.00f, 0.42f, 0.10f, 0.92f),
-            ProjectileKind.GoblinBomb => new Color(1.00f, 0.68f, 0.20f, 0.92f),
-            ProjectileKind.EnemyHexBolt => new Color(0.76f, 0.36f, 1.00f, 0.92f),
-            ProjectileKind.DragonBreath => new Color(0.48f, 0.98f, 0.72f, 0.94f),
-            _ => new Color(0.95f, 0.92f, 0.85f, 0.82f),
-        };
     }
 
     private static Color GetHeroImpactColor(HeroClass heroClass)
