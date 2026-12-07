@@ -634,7 +634,7 @@ def synth_title_theme() -> List[float]:
 
 
 # ---------------------------------------------------------------------------
-# Sound Effects (22 crisp dark-fantasy retro SFX)
+# Sound Effects (23 crisp dark-fantasy retro SFX)
 # ---------------------------------------------------------------------------
 
 def sfx_spear_throw() -> List[float]:
@@ -870,6 +870,82 @@ def sfx_potion_blast() -> List[float]:
     return normalize_buffer(buf, 0.88)
 
 
+def sfx_bomb_explode() -> List[float]:
+    """Punchy grenade detonation: sharp crack, deep sub-bass concussion, roaring blast wave, and debris tail."""
+    dur = 0.72
+    buf = make_buffer(dur)
+    rng = random.Random(1023)
+    inv_sr = 1.0 / SAMPLE_RATE
+
+    sub_phase = 0.0
+    lp_roar = 0.0
+    lp_rumble = 0.0
+    lp_debris = 0.0
+    prev_noise = 0.0
+
+    # Irregular debris/shrapnel crackle bursts riding over the blast tail
+    crackle_times = (0.055, 0.095, 0.145, 0.210, 0.285, 0.370)
+
+    for i in range(len(buf)):
+        t = i * inv_sr
+        white = rng.uniform(-1.0, 1.0)
+        hp = white - prev_noise * 0.85
+        prev_noise = white
+
+        # 1. Sharp initial detonation crack (0 - 45ms)
+        crack_env = math.exp(-t * 68.0)
+        crack = soft_clip((hp * 0.85 + white * 0.45) * 2.2, 1.8) * crack_env
+
+        # 2. Deep sub-bass concussion thump (rapid pitch drop 165 Hz -> 30 Hz)
+        sub_f = 135.0 * math.exp(-t * 22.0) + 30.0
+        sub_phase += TWO_PI * sub_f * inv_sr
+        sub_env = math.exp(-t * 7.5)
+        sub = soft_clip(math.sin(sub_phase) * 1.9 + 0.35 * math.sin(sub_phase * 0.5), 1.6) * sub_env
+
+        # 3. Roaring fireball blast wave (sweeping low-pass filtered noise)
+        roar_cutoff = 0.04 + 0.48 * math.exp(-t * 6.5)
+        lp_roar += roar_cutoff * (white - lp_roar)
+        roar_attack = min(1.0, t / 0.008)
+        roar_env = roar_attack * math.exp(-t * 4.8)
+        roar = soft_clip(lp_roar * 2.6, 1.5) * roar_env
+
+        # 4. Dark low-end explosion rumble tail
+        lp_rumble += 0.045 * (white - lp_rumble)
+        rumble_env = min(1.0, t / 0.025) * math.exp(-t * 3.4)
+        rumble = lp_rumble * 2.4 * rumble_env
+
+        # 5. Scattered stone/shrapnel crackle pops
+        lp_debris += 0.32 * (hp - lp_debris)
+        debris = 0.0
+        for ct in crackle_times:
+            dt = t - ct
+            if 0.0 <= dt < 0.05:
+                debris += lp_debris * math.exp(-dt * 75.0) * 0.42
+
+        sig = 0.55 * crack + 0.62 * sub + 0.68 * roar + 0.48 * rumble + debris
+        buf[i] = soft_clip(sig, 1.35)
+
+    # Subtle dungeon stone slapback reflection (38ms and 82ms, low-passed)
+    n = len(buf)
+    d1 = int(0.038 * SAMPLE_RATE)
+    d2 = int(0.082 * SAMPLE_RATE)
+    wet = [0.0] * n
+    echo_lp = 0.0
+    for i in range(n):
+        src = 0.0
+        if i >= d1:
+            src += buf[i - d1] * 0.24
+        if i >= d2:
+            src += buf[i - d2] * 0.13
+        echo_lp += 0.18 * (src - echo_lp)
+        wet[i] = echo_lp
+    for i in range(n):
+        buf[i] += wet[i]
+
+    fade_edges(buf, 0.8, 25.0)
+    return normalize_buffer(buf, 0.90)
+
+
 def sfx_generator_crack() -> List[float]:
     """Brittle bone/stone fracture crunch + hollow knock."""
     buf = make_buffer(0.22)
@@ -1028,6 +1104,7 @@ SFX_ASSETS: List[Tuple[str, Callable[[], List[float]]]] = [
     ("low_hp_chime.wav", sfx_low_hp_chime),
     ("reaper_sting.wav", sfx_reaper_sting),
     ("potion_blast.wav", sfx_potion_blast),
+    ("bomb_explode.wav", sfx_bomb_explode),
     ("generator_crack.wav", sfx_generator_crack),
     ("generator_break.wav", sfx_generator_break),
     ("revive.wav", sfx_revive),

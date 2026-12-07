@@ -27,11 +27,18 @@ public partial class MainMenu : Control
 
     public HighScoreStore HighScoreStore { get; private set; } = new();
     public KeybindStore KeybindStore { get; private set; } = new();
+    public DisplaySettingsStore DisplaySettingsStore { get; private set; } = new();
 
     private Control? _mainView;
     private Control? _soloView;
     private Control? _highScoresView;
-    private Control? _keybindsView;
+    private Control? _optionsView;
+    private Control? _displayOptionsTabContent;
+    private Control? _keybindsTabContent;
+    private DisplayOptionsPanel? _displayOptionsPanel;
+    private Button? _displayTabButton;
+    private Button? _keybindsTabButton;
+    private Button? _resetKeybindsButton;
     private Label? _statusLabel;
     private Label? _footerLabel;
     private LineEdit? _soloNameInput;
@@ -74,6 +81,7 @@ public partial class MainMenu : Control
 
         HighScoreStore.Load();
         KeybindStore.Load();
+        DisplaySettingsStore.Load();
         KeybindStore.Changed += OnKeybindsChanged;
         BuildUi();
         ShowMainPanel();
@@ -86,7 +94,7 @@ public partial class MainMenu : Control
 
     public override void _Input(InputEvent @event)
     {
-        if (_keybindsView == null || !_keybindsView.Visible)
+        if (_optionsView == null || !_optionsView.Visible)
         {
             return;
         }
@@ -151,6 +159,13 @@ public partial class MainMenu : Control
         RefreshKeybindUi();
     }
 
+    public void SetDisplaySettingsStore(DisplaySettingsStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        DisplaySettingsStore = store;
+        _displayOptionsPanel?.SetDisplaySettingsStore(store);
+    }
+
     public void RefreshHighScores(HighScoreStore? store = null)
     {
         if (store != null)
@@ -173,7 +188,7 @@ public partial class MainMenu : Control
         if (_mainView != null) _mainView.Visible = true;
         if (_soloView != null) _soloView.Visible = false;
         if (_highScoresView != null) _highScoresView.Visible = false;
-        if (_keybindsView != null) _keybindsView.Visible = false;
+        if (_optionsView != null) _optionsView.Visible = false;
     }
 
     public void ShowSoloSetupPanel()
@@ -182,7 +197,7 @@ public partial class MainMenu : Control
         if (_mainView != null) _mainView.Visible = false;
         if (_soloView != null) _soloView.Visible = true;
         if (_highScoresView != null) _highScoresView.Visible = false;
-        if (_keybindsView != null) _keybindsView.Visible = false;
+        if (_optionsView != null) _optionsView.Visible = false;
         UpdateSoloHeroCardHighlights();
         _soloNameInput?.GrabFocus();
     }
@@ -198,19 +213,26 @@ public partial class MainMenu : Control
         if (_mainView != null) _mainView.Visible = false;
         if (_soloView != null) _soloView.Visible = false;
         if (_highScoresView != null) _highScoresView.Visible = true;
-        if (_keybindsView != null) _keybindsView.Visible = false;
+        if (_optionsView != null) _optionsView.Visible = false;
     }
 
-    public void ShowKeybindsPanel()
+    public void ShowOptionsPanel(bool openKeybindsTab = false)
     {
         CancelRebindCapture();
+        _displayOptionsPanel?.SyncFromStore();
         RefreshKeybindUi();
         SetKeybindHint("Click any binding slot to rebind (Keyboard or Mouse). Press ESC to cancel.", isHighlight: false);
+        SelectOptionsTab(openKeybindsTab);
 
         if (_mainView != null) _mainView.Visible = false;
         if (_soloView != null) _soloView.Visible = false;
         if (_highScoresView != null) _highScoresView.Visible = false;
-        if (_keybindsView != null) _keybindsView.Visible = true;
+        if (_optionsView != null) _optionsView.Visible = true;
+    }
+
+    public void ShowKeybindsPanel()
+    {
+        ShowOptionsPanel(openKeybindsTab: true);
     }
 
     public void ShowStatusMessage(string message, bool isError = false)
@@ -315,9 +337,9 @@ public partial class MainMenu : Control
         _highScoresView.Visible = false;
         centerStage.AddChild(_highScoresView);
 
-        _keybindsView = BuildKeybindsView();
-        _keybindsView.Visible = false;
-        centerStage.AddChild(_keybindsView);
+        _optionsView = BuildOptionsView();
+        _optionsView.Visible = false;
+        centerStage.AddChild(_optionsView);
 
         // Controls footer
         PanelContainer footerPanel = CreateStonePanel(PanelRecessed, BorderBronze, 1, 8, 6);
@@ -366,9 +388,9 @@ public partial class MainMenu : Control
         highScoresBtn.Pressed += ShowHighScoresPanel;
         vbox.AddChild(highScoresBtn);
 
-        Button keybindsBtn = CreateStyledButton("KEYBINDS");
-        keybindsBtn.Pressed += ShowKeybindsPanel;
-        vbox.AddChild(keybindsBtn);
+        Button optionsBtn = CreateStyledButton("OPTIONS");
+        optionsBtn.Pressed += () => ShowOptionsPanel(openKeybindsTab: false);
+        vbox.AddChild(optionsBtn);
 
         Button quitBtn = CreateStyledButton("QUIT", isDanger: true);
         quitBtn.Pressed += () => QuitRequested?.Invoke();
@@ -605,10 +627,10 @@ public partial class MainMenu : Control
         return card;
     }
 
-    private Control BuildKeybindsView()
+    private Control BuildOptionsView()
     {
         PanelContainer card = CreateStonePanel(PanelStone, BorderGold, 2, 24, 18);
-        card.CustomMinimumSize = new Vector2(860, 470);
+        card.CustomMinimumSize = new Vector2(860, 480);
 
         VBoxContainer vbox = new();
         vbox.AddThemeConstantOverride("separation", 10);
@@ -616,12 +638,55 @@ public partial class MainMenu : Control
 
         Label heading = new()
         {
-            Text = "CONTROLS & KEYBINDS",
+            Text = "OPTIONS",
             HorizontalAlignment = HorizontalAlignment.Center,
         };
         heading.AddThemeFontSizeOverride("font_size", 24);
         heading.AddThemeColorOverride("font_color", TextGold);
         vbox.AddChild(heading);
+
+        // Tab switcher row
+        HBoxContainer tabRow = new()
+        {
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        tabRow.AddThemeConstantOverride("separation", 10);
+        vbox.AddChild(tabRow);
+
+        _displayTabButton = CreateOptionsTabButton("DISPLAY");
+        _displayTabButton.Pressed += () => SelectOptionsTab(keybindsTab: false);
+        tabRow.AddChild(_displayTabButton);
+
+        _keybindsTabButton = CreateOptionsTabButton("CONTROLS & KEYBINDS");
+        _keybindsTabButton.Pressed += () => SelectOptionsTab(keybindsTab: true);
+        tabRow.AddChild(_keybindsTabButton);
+
+        HSeparator topSep = new();
+        vbox.AddChild(topSep);
+
+        // Tab 1: Display Options
+        VBoxContainer displayContainer = new()
+        {
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        displayContainer.AddThemeConstantOverride("separation", 10);
+        vbox.AddChild(displayContainer);
+
+        _displayOptionsPanel = new DisplayOptionsPanel();
+        _displayOptionsPanel.SetDisplaySettingsStore(DisplaySettingsStore);
+        displayContainer.AddChild(_displayOptionsPanel);
+        _displayOptionsTabContent = displayContainer;
+
+        // Tab 2: Controls & Keybinds
+        VBoxContainer keybindsContainer = new()
+        {
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
+        };
+        keybindsContainer.AddThemeConstantOverride("separation", 8);
+        vbox.AddChild(keybindsContainer);
 
         _keybindHintLabel = new Label
         {
@@ -630,7 +695,7 @@ public partial class MainMenu : Control
         };
         _keybindHintLabel.AddThemeFontSizeOverride("font_size", 14);
         _keybindHintLabel.AddThemeColorOverride("font_color", TextMuted);
-        vbox.AddChild(_keybindHintLabel);
+        keybindsContainer.AddChild(_keybindHintLabel);
 
         // Column headers
         HBoxContainer headerRow = new()
@@ -643,18 +708,18 @@ public partial class MainMenu : Control
         headerRow.AddChild(MakeCell("SECONDARY", 150, TextGold, 13, HorizontalAlignment.Center));
         headerRow.AddChild(MakeCell(string.Empty, 36, TextGold, 13, HorizontalAlignment.Center));
         headerRow.AddChild(MakeCell("GAMEPAD", 150, TextGold, 13, HorizontalAlignment.Right));
-        vbox.AddChild(headerRow);
+        keybindsContainer.AddChild(headerRow);
 
         HSeparator sep = new();
-        vbox.AddChild(sep);
+        keybindsContainer.AddChild(sep);
 
         ScrollContainer scroll = new()
         {
             SizeFlagsVertical = SizeFlags.ExpandFill,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 270),
+            CustomMinimumSize = new Vector2(0, 240),
         };
-        vbox.AddChild(scroll);
+        keybindsContainer.AddChild(scroll);
 
         VBoxContainer rowsContainer = new()
         {
@@ -711,13 +776,18 @@ public partial class MainMenu : Control
             };
         }
 
+        _keybindsTabContent = keybindsContainer;
+
+        HSeparator footerSep = new();
+        vbox.AddChild(footerSep);
+
         HBoxContainer footerRow = new();
         vbox.AddChild(footerRow);
 
-        Button resetBtn = CreateStyledButton("RESET DEFAULTS", isDanger: true);
-        resetBtn.CustomMinimumSize = new Vector2(190, 40);
-        resetBtn.Pressed += OnResetKeybindsPressed;
-        footerRow.AddChild(resetBtn);
+        _resetKeybindsButton = CreateStyledButton("RESET DEFAULTS", isDanger: true);
+        _resetKeybindsButton.CustomMinimumSize = new Vector2(190, 40);
+        _resetKeybindsButton.Pressed += OnResetKeybindsPressed;
+        footerRow.AddChild(_resetKeybindsButton);
 
         Control footerSpacer = new()
         {
@@ -731,7 +801,64 @@ public partial class MainMenu : Control
         footerRow.AddChild(backBtn);
 
         RefreshKeybindUi();
+        SelectOptionsTab(keybindsTab: false);
         return card;
+    }
+
+    private void SelectOptionsTab(bool keybindsTab)
+    {
+        CancelRebindCapture();
+
+        if (_displayOptionsTabContent != null) _displayOptionsTabContent.Visible = !keybindsTab;
+        if (_keybindsTabContent != null) _keybindsTabContent.Visible = keybindsTab;
+        if (_resetKeybindsButton != null) _resetKeybindsButton.Visible = keybindsTab;
+
+        if (_displayTabButton != null)
+        {
+            ApplyOptionsTabButtonStyle(_displayTabButton, isActive: !keybindsTab);
+        }
+
+        if (_keybindsTabButton != null)
+        {
+            ApplyOptionsTabButtonStyle(_keybindsTabButton, isActive: keybindsTab);
+        }
+
+        if (!keybindsTab)
+        {
+            _displayOptionsPanel?.SyncFromStore();
+        }
+    }
+
+    private static Button CreateOptionsTabButton(string text)
+    {
+        Button btn = new()
+        {
+            Text = text,
+            CustomMinimumSize = new Vector2(220, 38),
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+            FocusMode = FocusModeEnum.None,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 14);
+        btn.AddThemeColorOverride("font_hover_color", Colors.White);
+        return btn;
+    }
+
+    private static void ApplyOptionsTabButtonStyle(Button btn, bool isActive)
+    {
+        Color normalFill = isActive
+            ? new Color(0.28f, 0.21f, 0.10f, 1.0f)
+            : new Color(0.12f, 0.11f, 0.16f, 0.96f);
+        Color hoverFill = isActive
+            ? new Color(0.35f, 0.26f, 0.12f, 1.0f)
+            : new Color(0.19f, 0.17f, 0.24f, 1.0f);
+        Color border = isActive ? BorderGold : BorderBronze;
+        Color textColor = isActive ? TextGold : TextMuted;
+
+        btn.AddThemeColorOverride("font_color", textColor);
+        btn.AddThemeStyleboxOverride("normal", CreateStyleBox(normalFill, border, isActive ? 2 : 1, 14, 6));
+        btn.AddThemeStyleboxOverride("hover", CreateStyleBox(hoverFill, BorderGold, 2, 14, 6));
+        btn.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderGold, 2, 14, 6));
+        btn.AddThemeStyleboxOverride("focus", CreateStyleBox(hoverFill, BorderGold, 2, 14, 6));
     }
 
     private void BeginRebindCapture(BindableAction action, bool isSecondary)

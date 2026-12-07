@@ -1,18 +1,26 @@
 using System;
+using ArcaneGuantlet.Core;
 using Godot;
 
 namespace ArcaneGuantlet.UI;
 
 /// <summary>
-/// Single-player pause overlay displaying Resume and Main Menu actions.
+/// Single-player pause overlay displaying Resume, Options (Display), and Main Menu actions.
 /// </summary>
 public partial class PauseMenu : Control
 {
     public event Action? ResumeRequested;
     public event Action? MainMenuRequested;
 
+    public DisplaySettingsStore DisplaySettingsStore { get; private set; } = new();
+    public bool IsOptionsOpen => _optionsCard != null && _optionsCard.Visible;
+
+    private PanelContainer? _pauseCard;
+    private PanelContainer? _optionsCard;
+    private DisplayOptionsPanel? _displayOptionsPanel;
     private Label? _hintLabel;
     private Button? _resumeButton;
+    private Button? _optionsButton;
     private Button? _mainMenuButton;
 
     private static readonly Color BgOverlay = new(0.035f, 0.030f, 0.050f, 0.78f);
@@ -31,6 +39,13 @@ public partial class PauseMenu : Control
         BuildUi();
     }
 
+    public void SetDisplaySettingsStore(DisplaySettingsStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        DisplaySettingsStore = store;
+        _displayOptionsPanel?.SetDisplaySettingsStore(store);
+    }
+
     public void ShowPauseMenu(string? resumeBindingSummary = null)
     {
         if (_hintLabel != null)
@@ -41,7 +56,23 @@ public partial class PauseMenu : Control
                 : "Game paused";
         }
 
+        if (_pauseCard != null) _pauseCard.Visible = true;
+        if (_optionsCard != null) _optionsCard.Visible = false;
         Visible = true;
+        _resumeButton?.GrabFocus();
+    }
+
+    public void ShowOptions()
+    {
+        _displayOptionsPanel?.SyncFromStore();
+        if (_pauseCard != null) _pauseCard.Visible = false;
+        if (_optionsCard != null) _optionsCard.Visible = true;
+    }
+
+    public void CloseOptions()
+    {
+        if (_optionsCard != null) _optionsCard.Visible = false;
+        if (_pauseCard != null) _pauseCard.Visible = true;
         _resumeButton?.GrabFocus();
     }
 
@@ -59,13 +90,13 @@ public partial class PauseMenu : Control
         center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(center);
 
-        PanelContainer card = CreateStonePanel(PanelStone, BorderGold, 3, 36, 28);
-        card.CustomMinimumSize = new Vector2(400, 0);
-        center.AddChild(card);
+        _pauseCard = CreateStonePanel(PanelStone, BorderGold, 3, 36, 28);
+        _pauseCard.CustomMinimumSize = new Vector2(400, 0);
+        center.AddChild(_pauseCard);
 
         VBoxContainer vbox = new();
         vbox.AddThemeConstantOverride("separation", 14);
-        card.AddChild(vbox);
+        _pauseCard.AddChild(vbox);
 
         Label titleLabel = new()
         {
@@ -94,9 +125,46 @@ public partial class PauseMenu : Control
         _resumeButton.Pressed += () => ResumeRequested?.Invoke();
         vbox.AddChild(_resumeButton);
 
+        _optionsButton = CreateStyledButton("OPTIONS");
+        _optionsButton.Pressed += ShowOptions;
+        vbox.AddChild(_optionsButton);
+
         _mainMenuButton = CreateStyledButton("MAIN MENU");
         _mainMenuButton.Pressed += () => MainMenuRequested?.Invoke();
         vbox.AddChild(_mainMenuButton);
+
+        // Display Options sub-card
+        _optionsCard = CreateStonePanel(PanelStone, BorderGold, 3, 28, 22);
+        _optionsCard.CustomMinimumSize = new Vector2(720, 0);
+        _optionsCard.Visible = false;
+        center.AddChild(_optionsCard);
+
+        VBoxContainer optionsBox = new();
+        optionsBox.AddThemeConstantOverride("separation", 12);
+        _optionsCard.AddChild(optionsBox);
+
+        Label optionsTitle = new()
+        {
+            Text = "DISPLAY OPTIONS",
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        optionsTitle.AddThemeFontSizeOverride("font_size", 26);
+        optionsTitle.AddThemeColorOverride("font_color", TextGold);
+        optionsBox.AddChild(optionsTitle);
+
+        HSeparator optionsSep = new();
+        optionsBox.AddChild(optionsSep);
+
+        _displayOptionsPanel = new DisplayOptionsPanel();
+        _displayOptionsPanel.SetDisplaySettingsStore(DisplaySettingsStore);
+        optionsBox.AddChild(_displayOptionsPanel);
+
+        HSeparator optionsFooterSep = new();
+        optionsBox.AddChild(optionsFooterSep);
+
+        Button backBtn = CreateStyledButton("BACK TO PAUSE MENU");
+        backBtn.Pressed += CloseOptions;
+        optionsBox.AddChild(backBtn);
     }
 
     private static PanelContainer CreateStonePanel(Color fill, Color border, int borderWidth, int padX, int padY)
