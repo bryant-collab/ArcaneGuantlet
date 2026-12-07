@@ -70,11 +70,17 @@ public sealed class HeroProfile
     public float ShadowRadius { get; }
 
     // Art asset paths & sprite orientation
-    // South (front) is the primary IdleSpritePath / AttackSpritePath.
+    // South (front) is the primary IdleSpritePath / Walk*SpritePath / AttackSpritePath.
     // North (back) uses *BackSpritePath; East (right) uses *SideSpritePath; West mirrors East via flip_h.
     public string IdleSpritePath { get; }
     public string? IdleBackSpritePath { get; }
     public string? IdleSideSpritePath { get; }
+    public string? Walk1SpritePath { get; }
+    public string? Walk2SpritePath { get; }
+    public string? WalkBack1SpritePath { get; }
+    public string? WalkBack2SpritePath { get; }
+    public string? WalkSide1SpritePath { get; }
+    public string? WalkSide2SpritePath { get; }
     public string AttackSpritePath { get; }
     public string? AttackBackSpritePath { get; }
     public string? AttackSideSpritePath { get; }
@@ -121,6 +127,12 @@ public sealed class HeroProfile
         float shotDamageMultiplier = 1.0f,
         string? idleBackSpritePath = null,
         string? idleSideSpritePath = null,
+        string? walk1SpritePath = null,
+        string? walk2SpritePath = null,
+        string? walkBack1SpritePath = null,
+        string? walkBack2SpritePath = null,
+        string? walkSide1SpritePath = null,
+        string? walkSide2SpritePath = null,
         string? attackBackSpritePath = null,
         string? attackSideSpritePath = null,
         string? stoneFormBackSpritePath = null,
@@ -188,6 +200,12 @@ public sealed class HeroProfile
         IdleSpritePath = idleSpritePath;
         IdleBackSpritePath = idleBackSpritePath;
         IdleSideSpritePath = idleSideSpritePath;
+        Walk1SpritePath = walk1SpritePath;
+        Walk2SpritePath = walk2SpritePath;
+        WalkBack1SpritePath = walkBack1SpritePath;
+        WalkBack2SpritePath = walkBack2SpritePath;
+        WalkSide1SpritePath = walkSide1SpritePath;
+        WalkSide2SpritePath = walkSide2SpritePath;
         AttackSpritePath = attackSpritePath;
         AttackBackSpritePath = attackBackSpritePath;
         AttackSideSpritePath = attackSideSpritePath;
@@ -264,6 +282,12 @@ public static class HeroData
         staminaRegenPerSecond: 28.0f,
         idleBackSpritePath: "res://assets/sprites/heroes/grokk_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/grokk_side.png",
+        walk1SpritePath: "res://assets/sprites/heroes/grokk_walk_1.png",
+        walk2SpritePath: "res://assets/sprites/heroes/grokk_walk_2.png",
+        walkBack1SpritePath: "res://assets/sprites/heroes/grokk_walk_back_1.png",
+        walkBack2SpritePath: "res://assets/sprites/heroes/grokk_walk_back_2.png",
+        walkSide1SpritePath: "res://assets/sprites/heroes/grokk_walk_side_1.png",
+        walkSide2SpritePath: "res://assets/sprites/heroes/grokk_walk_side_2.png",
         attackBackSpritePath: "res://assets/sprites/heroes/grokk_attack_back.png",
         attackSideSpritePath: "res://assets/sprites/heroes/grokk_attack_side.png");
 
@@ -302,6 +326,12 @@ public static class HeroData
         attackSpriteFacesLeft: true,
         idleBackSpritePath: "res://assets/sprites/heroes/vesper_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/vesper_side.png",
+        walk1SpritePath: "res://assets/sprites/heroes/vesper_walk_1.png",
+        walk2SpritePath: "res://assets/sprites/heroes/vesper_walk_2.png",
+        walkBack1SpritePath: "res://assets/sprites/heroes/vesper_walk_back_1.png",
+        walkBack2SpritePath: "res://assets/sprites/heroes/vesper_walk_back_2.png",
+        walkSide1SpritePath: "res://assets/sprites/heroes/vesper_walk_side_1.png",
+        walkSide2SpritePath: "res://assets/sprites/heroes/vesper_walk_side_2.png",
         attackBackSpritePath: "res://assets/sprites/heroes/vesper_attack_back.png");
 
     public static readonly HeroProfile Malachar = new(
@@ -339,6 +369,12 @@ public static class HeroData
         shotDamageMultiplier: 1.20f,
         idleBackSpritePath: "res://assets/sprites/heroes/malachar_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/malachar_side.png",
+        walk1SpritePath: "res://assets/sprites/heroes/malachar_walk_1.png",
+        walk2SpritePath: "res://assets/sprites/heroes/malachar_walk_2.png",
+        walkBack1SpritePath: "res://assets/sprites/heroes/malachar_walk_back_1.png",
+        walkBack2SpritePath: "res://assets/sprites/heroes/malachar_walk_back_2.png",
+        walkSide1SpritePath: "res://assets/sprites/heroes/malachar_walk_side_1.png",
+        walkSide2SpritePath: "res://assets/sprites/heroes/malachar_walk_side_2.png",
         attackBackSpritePath: "res://assets/sprites/heroes/malachar_attack_back.png");
 
     public static readonly HeroProfile Nyx = new(
@@ -375,6 +411,12 @@ public static class HeroData
         staminaRegenPerSecond: 22.0f,
         idleBackSpritePath: "res://assets/sprites/heroes/nyx_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/nyx_side.png",
+        walk1SpritePath: "res://assets/sprites/heroes/nyx_walk_1.png",
+        walk2SpritePath: "res://assets/sprites/heroes/nyx_walk_2.png",
+        walkBack1SpritePath: "res://assets/sprites/heroes/nyx_walk_back_1.png",
+        walkBack2SpritePath: "res://assets/sprites/heroes/nyx_walk_back_2.png",
+        walkSide1SpritePath: "res://assets/sprites/heroes/nyx_walk_side_1.png",
+        walkSide2SpritePath: "res://assets/sprites/heroes/nyx_walk_side_2.png",
         attackSideSpritePath: "res://assets/sprites/heroes/nyx_attack_side.png");
 
     private static readonly HeroProfile[] AllProfiles =

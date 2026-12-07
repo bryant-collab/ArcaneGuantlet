@@ -212,15 +212,20 @@ public partial class BillboardActor : Node3D
 
     /// <summary>
     /// Applies procedural dark-fantasy walk hop and idle breathing squash-and-stretch.
+    /// When <paramref name="hasWalkFrames"/> is true, uses a subtler grounded bob so
+    /// sprite-frame leg strides read cleanly without excessive bouncing.
     /// </summary>
-    public void UpdateWalkAnimation(float walkTime, bool isMoving, float delta)
+    public void UpdateWalkAnimation(float walkTime, bool isMoving, float delta, bool hasWalkFrames = false)
     {
         if (isMoving)
         {
             float hop = Mathf.Abs(Mathf.Sin(walkTime));
-            float stretch = 1.0f + hop * 0.10f;
-            float squash = 1.0f - hop * 0.06f;
-            _walkOffsetY = hop * 0.22f;
+            float hopHeight = hasWalkFrames ? 0.06f : 0.22f;
+            float stretchAmt = hasWalkFrames ? 0.025f : 0.10f;
+            float squashAmt = hasWalkFrames ? 0.015f : 0.06f;
+            float stretch = 1.0f + hop * stretchAmt;
+            float squash = 1.0f - hop * squashAmt;
+            _walkOffsetY = hop * hopHeight;
             _walkAnimScale = new Vector3(squash, stretch, 1.0f);
         }
         else

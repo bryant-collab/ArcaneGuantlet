@@ -30,6 +30,12 @@ public partial class HeroController : Node3D
     private Texture2D? _idleTexture;
     private Texture2D? _idleBackTexture;
     private Texture2D? _idleSideTexture;
+    private Texture2D? _walk1Texture;
+    private Texture2D? _walk2Texture;
+    private Texture2D? _walkBack1Texture;
+    private Texture2D? _walkBack2Texture;
+    private Texture2D? _walkSide1Texture;
+    private Texture2D? _walkSide2Texture;
     private Texture2D? _attackTexture;
     private Texture2D? _attackBackTexture;
     private Texture2D? _attackSideTexture;
@@ -114,6 +120,12 @@ public partial class HeroController : Node3D
         _idleTexture = LoadTextureOrWarn(_profile.IdleSpritePath, "idle");
         _idleBackTexture = LoadOptionalTexture(_profile.IdleBackSpritePath, "idle-back");
         _idleSideTexture = LoadOptionalTexture(_profile.IdleSideSpritePath, "idle-side");
+        _walk1Texture = LoadOptionalTextureIfExists(_profile.Walk1SpritePath);
+        _walk2Texture = LoadOptionalTextureIfExists(_profile.Walk2SpritePath);
+        _walkBack1Texture = LoadOptionalTextureIfExists(_profile.WalkBack1SpritePath);
+        _walkBack2Texture = LoadOptionalTextureIfExists(_profile.WalkBack2SpritePath);
+        _walkSide1Texture = LoadOptionalTextureIfExists(_profile.WalkSide1SpritePath);
+        _walkSide2Texture = LoadOptionalTextureIfExists(_profile.WalkSide2SpritePath);
         _attackTexture = LoadTextureOrWarn(_profile.AttackSpritePath, "attack");
         _attackBackTexture = LoadOptionalTexture(_profile.AttackBackSpritePath, "attack-back");
         _attackSideTexture = LoadOptionalTexture(_profile.AttackSideSpritePath, "attack-side");
@@ -178,7 +190,8 @@ public partial class HeroController : Node3D
 
         UpdateCardinalFacing(state);
 
-        BodyActor.UpdateWalkAnimation(state.WalkTime, state.IsMoving, delta);
+        bool hasWalkFrames = !state.IsStoneForm && HasWalkFramesForFacing(_facing);
+        BodyActor.UpdateWalkAnimation(state.WalkTime, state.IsMoving, delta, hasWalkFrames);
 
         UpdateStatusShaders(state, delta);
         UpdatePoseAndSquash(state);
@@ -414,6 +427,10 @@ public partial class HeroController : Node3D
                 1.0f - lunge * 0.07f,
                 1.0f);
         }
+        else if (state.IsMoving)
+        {
+            desiredTexture = ResolveWalkPose(state.WalkTime, out effectiveFlip);
+        }
         else
         {
             desiredTexture = ResolveIdlePose(out effectiveFlip);
@@ -433,6 +450,78 @@ public partial class HeroController : Node3D
 
         BodyActor.SetFlipH(effectiveFlip);
         BodyActor.SetSquashStretch(squash);
+    }
+
+    private bool HasWalkFramesForFacing(CardinalDirection facing)
+    {
+        return facing switch
+        {
+            CardinalDirection.North => _walkBack1Texture != null || _walkBack2Texture != null,
+            CardinalDirection.East or CardinalDirection.West => _walkSide1Texture != null || _walkSide2Texture != null,
+            _ => _walk1Texture != null || _walk2Texture != null,
+        };
+    }
+
+    private Texture2D? ResolveWalkPose(float walkTime, out bool flipH)
+    {
+        Texture2D? idleTex;
+        Texture2D? walk1Tex;
+        Texture2D? walk2Tex;
+
+        switch (_facing)
+        {
+            case CardinalDirection.North:
+                flipH = false;
+                idleTex = _idleBackTexture ?? _idleTexture;
+                walk1Tex = _walkBack1Texture;
+                walk2Tex = _walkBack2Texture;
+                break;
+
+            case CardinalDirection.East:
+                flipH = false;
+                idleTex = _idleSideTexture ?? _idleTexture;
+                walk1Tex = _walkSide1Texture;
+                walk2Tex = _walkSide2Texture;
+                break;
+
+            case CardinalDirection.West:
+                flipH = true;
+                idleTex = _idleSideTexture ?? _idleTexture;
+                walk1Tex = _walkSide1Texture;
+                walk2Tex = _walkSide2Texture;
+                break;
+
+            case CardinalDirection.South:
+            default:
+                flipH = false;
+                idleTex = _idleTexture;
+                walk1Tex = _walk1Texture;
+                walk2Tex = _walk2Texture;
+                break;
+        }
+
+        if (walk1Tex == null && walk2Tex == null)
+        {
+            return idleTex;
+        }
+
+        // 4-phase stride cycle synced with hop = |sin(walkTime)| over [0, 2pi):
+        //   [0.15pi, 0.85pi) -> Walk1 (first stride, 35% of cycle)
+        //   [0.85pi, 1.15pi) -> Idle  (passing / ground contact, 15%)
+        //   [1.15pi, 1.85pi) -> Walk2 (second stride, 35% of cycle)
+        //   otherwise        -> Idle  (passing / ground contact, 15%)
+        float phase = ((walkTime % Mathf.Tau) + Mathf.Tau) % Mathf.Tau;
+        if (phase >= Mathf.Pi * 0.15f && phase < Mathf.Pi * 0.85f)
+        {
+            return walk1Tex ?? walk2Tex ?? idleTex;
+        }
+
+        if (phase >= Mathf.Pi * 1.15f && phase < Mathf.Pi * 1.85f)
+        {
+            return walk2Tex ?? walk1Tex ?? idleTex;
+        }
+
+        return idleTex;
     }
 
     private Texture2D? ResolveIdlePose(out bool flipH)
@@ -669,6 +758,37 @@ public partial class HeroController : Node3D
     private static Texture2D? LoadOptionalTexture(string? path, string label)
     {
         return !string.IsNullOrEmpty(path) ? LoadTextureOrWarn(path, label) : null;
+    }
+
+    private static Texture2D? LoadOptionalTextureIfExists(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return null;
+        }
+
+        if (ResourceLoader.Exists(path))
+        {
+            Texture2D? loaded = ResourceLoader.Load<Texture2D>(path);
+            if (loaded != null)
+            {
+                return loaded;
+            }
+        }
+
+        // Fallback for newly added PNGs that have not yet been imported by the Godot editor.
+        string globalPath = ProjectSettings.GlobalizePath(path);
+        if (System.IO.File.Exists(globalPath))
+        {
+            var image = new Image();
+            if (image.Load(globalPath) == Error.Ok)
+            {
+                image.GenerateMipmaps();
+                return ImageTexture.CreateFromImage(image);
+            }
+        }
+
+        return null;
     }
 
     private static Texture2D? LoadTextureOrWarn(string path, string label)
