@@ -398,6 +398,10 @@ public partial class ProjectileVisualController : Node3D
                     useChips: false);
                 break;
 
+            case ProjectileKind.GoblinBomb:
+                // Full multi-layered blast VFX is handled by EnemyVisualController on SimEventKind.BombExploded.
+                break;
+
             default:
                 SpawnFlash(impactPos, impactColor, 0.18f, 0.65f, 0.18f);
                 break;
@@ -912,6 +916,9 @@ public partial class ProjectileVisualController : Node3D
             case ProjectileKind.TuskSpear:
                 interval = 0.075f;
                 break;
+            case ProjectileKind.GoblinBomb:
+                interval = 0.045f;
+                break;
             default:
                 return;
         }
@@ -999,6 +1006,21 @@ public partial class ProjectileVisualController : Node3D
                     duration: 0.20f,
                     startScale: 0.46f,
                     endScale: 0.05f,
+                    useChip: false);
+                break;
+
+            case ProjectileKind.GoblinBomb:
+                SpawnSingleParticle(
+                    spawnPos + new Vector3(0.0f, 0.20f, 0.0f),
+                    velocity: new Vector3(jitterX * 3.2f, 1.85f + (seed % 3) * 0.45f, jitterZ * 3.2f),
+                    angularVelocity: Vector3.Zero,
+                    gravity: 4.5f,
+                    color: (seed & 1) == 0
+                        ? new Color(1.00f, 0.92f, 0.36f, 0.96f)
+                        : new Color(1.00f, 0.48f, 0.10f, 0.90f),
+                    duration: 0.24f,
+                    startScale: 0.55f,
+                    endScale: 0.06f,
                     useChip: false);
                 break;
         }

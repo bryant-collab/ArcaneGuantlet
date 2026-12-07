@@ -13,6 +13,10 @@ namespace ArcaneGuantlet.Entities;
 public partial class EnemyVisualController : Node3D
 {
     private const int MaxActiveParticles = 160;
+    private const int MaxActiveExplosionLights = 4;
+    private const int MaxActiveScorchMarks = 12;
+    private const string FireballShaderPath = "res://assets/shaders/projectile_fireball.gdshader";
+    private const string ScorchShaderPath = "res://assets/shaders/bomb_scorch.gdshader";
 
     private readonly Dictionary<EnemyKind, Texture2D?> _enemyBaseTextures = new();
     private readonly Dictionary<EnemyKind, Texture2D?> _enemyAttackTextures = new();
@@ -32,12 +36,20 @@ public partial class EnemyVisualController : Node3D
 
     private readonly List<NoGoreParticle> _particles = new(96);
     private readonly List<NoGoreShockRing> _shockRings = new(16);
+    private readonly List<BombBlastDome> _bombBlasts = new(8);
+    private readonly List<GroundScorchMark> _scorchMarks = new(12);
 
     private SphereMesh? _puffMesh;
+    private SphereMesh? _blastDomeMesh;
+    private BoxMesh? _shrapnelMesh;
+    private PlaneMesh? _scorchPlaneMesh;
     private TorusMesh? _tierRingMesh;
     private TorusMesh? _shockRingMesh;
     private CylinderMesh? _fallbackGenMesh;
+    private Shader? _fireballShader;
+    private Shader? _scorchShader;
     private uint _vfxCounter;
+    private int _activeExplosionLights;
 
     private sealed class EnemyVisualEntry
     {
@@ -63,12 +75,39 @@ public partial class EnemyVisualController : Node3D
         public required MeshInstance3D Mesh { get; init; }
         public required StandardMaterial3D Material { get; init; }
         public Vector3 Velocity { get; set; }
+        public Vector3 AngularVelocity { get; init; }
         public float Gravity { get; init; }
+        public float FloorBounce { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
         public float StartScale { get; init; }
         public float EndScale { get; init; }
+    }
+
+    private sealed class BombBlastDome
+    {
+        public required MeshInstance3D DomeMesh { get; init; }
+        public ShaderMaterial? DomeShaderMat { get; init; }
+        public StandardMaterial3D? DomeFallbackMat { get; init; }
+        public required MeshInstance3D FlashMesh { get; init; }
+        public required StandardMaterial3D FlashMat { get; init; }
+        public OmniLight3D? Light { get; init; }
+        public float BaseLightEnergy { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
+        public float FlashDuration { get; init; }
+        public float StartScale { get; init; }
+        public float EndScale { get; init; }
+    }
+
+    private sealed class GroundScorchMark
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
+        public StandardMaterial3D? FallbackMat { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
     }
 
     private sealed class NoGoreShockRing
@@ -92,6 +131,9 @@ public partial class EnemyVisualController : Node3D
 
         _vfxContainer = new Node3D { Name = "EnemyAndGeneratorVfx" };
         AddChild(_vfxContainer);
+
+        _fireballShader = ResourceLoader.Load<Shader>(FireballShaderPath);
+        _scorchShader = ResourceLoader.Load<Shader>(ScorchShaderPath);
 
         PreloadAssets();
     }
@@ -149,6 +191,36 @@ public partial class EnemyVisualController : Node3D
             _shockRings[i].Mesh.QueueFree();
         }
         _shockRings.Clear();
+
+        for (int i = 0; i < _bombBlasts.Count; i++)
+        {
+            BombBlastDome blast = _bombBlasts[i];
+            if (GodotObject.IsInstanceValid(blast.DomeMesh))
+            {
+                blast.DomeMesh.QueueFree();
+            }
+
+            if (GodotObject.IsInstanceValid(blast.FlashMesh))
+            {
+                blast.FlashMesh.QueueFree();
+            }
+
+            if (blast.Light != null && GodotObject.IsInstanceValid(blast.Light))
+            {
+                blast.Light.QueueFree();
+            }
+        }
+        _bombBlasts.Clear();
+        _activeExplosionLights = 0;
+
+        for (int i = 0; i < _scorchMarks.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(_scorchMarks[i].Mesh))
+            {
+                _scorchMarks[i].Mesh.QueueFree();
+            }
+        }
+        _scorchMarks.Clear();
     }
 
     /// <summary>
@@ -161,6 +233,8 @@ public partial class EnemyVisualController : Node3D
         SyncGenerators(simulation.Generators.Generators, safeDelta);
         UpdateParticles(safeDelta);
         UpdateShockRings(safeDelta);
+        UpdateBombBlasts(safeDelta);
+        UpdateScorchMarks(safeDelta);
     }
 
     /// <summary>
@@ -228,11 +302,7 @@ public partial class EnemyVisualController : Node3D
 
             case SimEventKind.BombExploded:
             {
-                Color emberColor = new(1.00f, 0.62f, 0.18f, 0.92f);
-                Color smokeColor = new(0.56f, 0.52f, 0.48f, 0.82f);
-                SpawnNoGoreBurst(ev.Position, 0.45f, emberColor, count: 10, speed: 4.0f, startScale: 0.24f, endScale: 0.74f, duration: 0.36f);
-                SpawnNoGoreBurst(ev.Position, 0.55f, smokeColor, count: 6, speed: 2.2f, startScale: 0.30f, endScale: 0.90f, duration: 0.46f);
-                SpawnShockRing(ev.Position, emberColor, 0.40f, EnemyData.GoblinBomber.BombSplashRadius * 1.15f, 0.28f);
+                SpawnBombExplosion(ev.Position, EnemyData.GoblinBomber.BombSplashRadius);
                 break;
             }
 
@@ -738,14 +808,514 @@ public partial class EnemyVisualController : Node3D
             if (nextPos.Y < 0.08f)
             {
                 nextPos.Y = 0.08f;
+                if (p.FloorBounce > 0.0f && vel.Y < 0.0f)
+                {
+                    p.Velocity = new Vector3(vel.X * 0.62f, -vel.Y * p.FloorBounce, vel.Z * 0.62f);
+                }
             }
 
             p.Mesh.Position = nextPos;
+            if (p.AngularVelocity != Vector3.Zero)
+            {
+                p.Mesh.Rotation += p.AngularVelocity * delta;
+            }
+
             float scale = Mathf.Lerp(p.StartScale, p.EndScale, t);
             p.Mesh.Scale = Vector3.One * scale;
 
             Color c = p.BaseColor;
             p.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+        }
+    }
+
+    private void SpawnBombExplosion(Vector2 position, float splashRadius)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        float radius = MathF.Max(1.2f, splashRadius);
+
+        // 1. Roaring shader-driven fireball dome + blinding white-gold flash core + blast OmniLight3D
+        _blastDomeMesh ??= new SphereMesh
+        {
+            Radius = 1.0f,
+            Height = 2.0f,
+            RadialSegments = 18,
+            Rings = 12,
+        };
+
+        ShaderMaterial? domeShaderMat = null;
+        StandardMaterial3D? domeFallbackMat = null;
+        Material domeMat;
+
+        if (_fireballShader != null)
+        {
+            domeShaderMat = new ShaderMaterial { Shader = _fireballShader };
+            domeShaderMat.SetShaderParameter("core_color", new Color(1.00f, 0.98f, 0.80f, 1.0f));
+            domeShaderMat.SetShaderParameter("mid_color", new Color(1.00f, 0.48f, 0.08f, 1.0f));
+            domeShaderMat.SetShaderParameter("edge_color", new Color(0.68f, 0.08f, 0.02f, 1.0f));
+            domeShaderMat.SetShaderParameter("emission_strength", 2.8f);
+            domeShaderMat.SetShaderParameter("scroll_speed", 7.2f);
+            domeShaderMat.SetShaderParameter("noise_scale", 3.4f);
+            domeShaderMat.SetShaderParameter("displace_amount", 0.14f);
+            domeShaderMat.SetShaderParameter("alpha_clip", 0.0f);
+            domeShaderMat.SetShaderParameter("base_alpha", 0.96f);
+            domeShaderMat.SetShaderParameter("tail_fade", 0.0f);
+            domeMat = domeShaderMat;
+        }
+        else
+        {
+            domeFallbackMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(1.00f, 0.56f, 0.14f, 0.92f),
+                RenderPriority = 5,
+            };
+            domeMat = domeFallbackMat;
+        }
+
+        var domeMesh = new MeshInstance3D
+        {
+            Name = "BombFireballDome",
+            Mesh = _blastDomeMesh,
+            MaterialOverride = domeMat,
+            Position = new Vector3(position.X, 0.48f, position.Y),
+            Scale = Vector3.One * 0.28f,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _vfxContainer.AddChild(domeMesh);
+
+        var flashMat = new StandardMaterial3D
+        {
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = new Color(1.00f, 0.96f, 0.78f, 0.96f),
+            RenderPriority = 6,
+        };
+        var flashMesh = new MeshInstance3D
+        {
+            Name = "BombFlashCore",
+            Mesh = _blastDomeMesh,
+            MaterialOverride = flashMat,
+            Position = new Vector3(position.X, 0.52f, position.Y),
+            Scale = Vector3.One * 0.35f,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _vfxContainer.AddChild(flashMesh);
+
+        OmniLight3D? blastLight = null;
+        float lightEnergy = 5.2f;
+        if (_activeExplosionLights < MaxActiveExplosionLights)
+        {
+            _activeExplosionLights++;
+            blastLight = new OmniLight3D
+            {
+                Name = "BombFlashLight",
+                Position = new Vector3(position.X, 1.35f, position.Y),
+                LightColor = new Color(1.00f, 0.62f, 0.22f),
+                LightEnergy = lightEnergy,
+                OmniRange = radius * 3.6f,
+                OmniAttenuation = 1.4f,
+                ShadowEnabled = false,
+            };
+            _vfxContainer.AddChild(blastLight);
+        }
+
+        _bombBlasts.Add(new BombBlastDome
+        {
+            DomeMesh = domeMesh,
+            DomeShaderMat = domeShaderMat,
+            DomeFallbackMat = domeFallbackMat,
+            FlashMesh = flashMesh,
+            FlashMat = flashMat,
+            Light = blastLight,
+            BaseLightEnergy = lightEnergy,
+            Elapsed = 0.0f,
+            Duration = 0.44f,
+            FlashDuration = 0.15f,
+            StartScale = 0.28f,
+            EndScale = radius * 0.78f,
+        });
+
+        // 2. Dual ground shockwave rings (hot inner blast + outer concussive pressure wave matching splash radius)
+        SpawnShockRing(position, new Color(1.00f, 0.74f, 0.22f, 0.94f), 0.32f, radius * 0.88f, 0.24f);
+        SpawnShockRing(position, new Color(1.00f, 0.90f, 0.62f, 0.86f), 0.44f, radius * 1.18f, 0.36f);
+
+        // 3. Lingering charred ground scorch mark with cooling glowing embers
+        SpawnGroundScorch(position, radius);
+
+        // 4. Real alpha-blended dark charcoal/soot smoke plumes that billow upward
+        SpawnBombSmokePlumes(position, radius);
+
+        // 5. Fast-flying bouncing hot ember sparks + tumbling cast-iron bomb shrapnel
+        SpawnBombShrapnelAndEmbers(position, radius);
+    }
+
+    private void SpawnGroundScorch(Vector2 position, float splashRadius)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        // Recycle oldest scorch mark if at cap
+        if (_scorchMarks.Count >= MaxActiveScorchMarks)
+        {
+            if (GodotObject.IsInstanceValid(_scorchMarks[0].Mesh))
+            {
+                _scorchMarks[0].Mesh.QueueFree();
+            }
+
+            _scorchMarks.RemoveAt(0);
+        }
+
+        _scorchPlaneMesh ??= new PlaneMesh { Size = new Vector2(2.0f, 2.0f) };
+
+        ShaderMaterial? shaderMat = null;
+        StandardMaterial3D? fallbackMat = null;
+        Material mat;
+
+        if (_scorchShader != null)
+        {
+            shaderMat = new ShaderMaterial { Shader = _scorchShader };
+            shaderMat.SetShaderParameter("ember_heat", 1.0f);
+            shaderMat.SetShaderParameter("fade_alpha", 1.0f);
+            mat = shaderMat;
+        }
+        else
+        {
+            fallbackMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = new Color(0.06f, 0.05f, 0.05f, 0.72f),
+                RenderPriority = 1,
+            };
+            mat = fallbackMat;
+        }
+
+        uint seed = ++_vfxCounter;
+        float rotY = (seed % 360) * Mathf.Pi / 180.0f;
+        float discScale = splashRadius * 1.08f;
+
+        var meshInst = new MeshInstance3D
+        {
+            Name = "BombScorchMark",
+            Mesh = _scorchPlaneMesh,
+            MaterialOverride = mat,
+            Position = new Vector3(position.X, 0.032f + (_scorchMarks.Count * 0.001f), position.Y),
+            Rotation = new Vector3(0.0f, rotY, 0.0f),
+            Scale = new Vector3(discScale, 1.0f, discScale),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _vfxContainer.AddChild(meshInst);
+
+        _scorchMarks.Add(new GroundScorchMark
+        {
+            Mesh = meshInst,
+            ShaderMat = shaderMat,
+            FallbackMat = fallbackMat,
+            Elapsed = 0.0f,
+            Duration = 3.4f,
+        });
+    }
+
+    private void SpawnBombSmokePlumes(Vector2 position, float splashRadius)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        _puffMesh ??= new SphereMesh
+        {
+            Radius = 0.36f,
+            Height = 0.72f,
+            RadialSegments = 8,
+            Rings = 5,
+        };
+
+        const int smokeCount = 8;
+        int available = MaxActiveParticles - _particles.Count;
+        int spawnCount = Math.Min(smokeCount, available);
+        uint seedBase = ++_vfxCounter * 2654435761U;
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 4099U) % 100U) * 0.008f;
+            float offsetR = splashRadius * (0.14f + ((seedBase + (uint)i * 1301U) % 100U) * 0.0022f);
+            float radialSpeed = 1.25f + ((seedBase + (uint)i * 2203U) % 100U) * 0.018f;
+            float upSpeed = 1.65f + ((seedBase + (uint)i * 997U) % 100U) * 0.015f;
+
+            // True alpha-blended dark charcoal/soot smoke (not additive!)
+            float shade = 0.12f + (i % 3) * 0.04f;
+            Color smokeCol = new(shade, shade * 0.92f, shade * 0.88f, 0.84f);
+            var mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel,
+                AlbedoColor = smokeCol,
+                EmissionEnabled = true,
+                Emission = new Color(0.28f, 0.10f, 0.03f),
+                EmissionEnergyMultiplier = 0.35f,
+                Roughness = 0.95f,
+                RenderPriority = 3,
+            };
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "BombSmokePlume",
+                Mesh = _puffMesh,
+                MaterialOverride = mat,
+                Position = new Vector3(
+                    position.X + MathF.Cos(angle) * offsetR,
+                    0.42f + (i % 3) * 0.14f,
+                    position.Y + MathF.Sin(angle) * offsetR),
+                Scale = Vector3.One * 0.55f,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = mat,
+                Velocity = new Vector3(MathF.Cos(angle) * radialSpeed, upSpeed, MathF.Sin(angle) * radialSpeed),
+                AngularVelocity = Vector3.Zero,
+                Gravity = -0.85f, // Gentle buoyancy so smoke billows upward
+                FloorBounce = 0.0f,
+                BaseColor = smokeCol,
+                Elapsed = 0.0f,
+                Duration = 0.72f + (i % 3) * 0.14f,
+                StartScale = 0.55f,
+                EndScale = 1.65f,
+            });
+        }
+    }
+
+    private void SpawnBombShrapnelAndEmbers(Vector2 position, float splashRadius)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        _puffMesh ??= new SphereMesh
+        {
+            Radius = 0.36f,
+            Height = 0.72f,
+            RadialSegments = 8,
+            Rings = 5,
+        };
+        _shrapnelMesh ??= new BoxMesh { Size = new Vector3(0.14f, 0.09f, 0.11f) };
+
+        uint seedBase = ++_vfxCounter * 2246822519U;
+
+        // 10 fast bouncing hot ember sparks
+        int emberCount = Math.Min(10, MaxActiveParticles - _particles.Count);
+        for (int i = 0; i < emberCount; i++)
+        {
+            float angle = ((float)i / emberCount) * Mathf.Tau + ((seedBase + (uint)i * 6151U) % 100U) * 0.01f;
+            float speed = 3.8f + ((seedBase + (uint)i * 3571U) % 100U) * 0.042f;
+            float vy = 3.2f + ((seedBase + (uint)i * 1993U) % 100U) * 0.035f;
+
+            Color emberCol = (i & 1) == 0
+                ? new Color(1.00f, 0.90f, 0.38f, 0.98f)
+                : new Color(1.00f, 0.44f, 0.10f, 0.94f);
+
+            var mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = emberCol,
+                RenderPriority = 5,
+            };
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "BombEmberSpark",
+                Mesh = _puffMesh,
+                MaterialOverride = mat,
+                Position = new Vector3(position.X, 0.45f, position.Y),
+                Scale = Vector3.One * 0.26f,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = mat,
+                Velocity = new Vector3(MathF.Cos(angle) * speed, vy, MathF.Sin(angle) * speed),
+                AngularVelocity = Vector3.Zero,
+                Gravity = 11.5f,
+                FloorBounce = 0.45f,
+                BaseColor = emberCol,
+                Elapsed = 0.0f,
+                Duration = 0.46f + (i % 3) * 0.09f,
+                StartScale = 0.26f,
+                EndScale = 0.05f,
+            });
+        }
+
+        // 6 tumbling dark cast-iron shrapnel chunks with glowing hot rims
+        int shrapnelCount = Math.Min(6, MaxActiveParticles - _particles.Count);
+        for (int i = 0; i < shrapnelCount; i++)
+        {
+            float angle = ((float)i / shrapnelCount) * Mathf.Tau + 0.28f + ((seedBase + (uint)i * 5113U) % 100U) * 0.008f;
+            float speed = 3.2f + ((seedBase + (uint)i * 2719U) % 100U) * 0.032f;
+            float vy = 3.8f + ((seedBase + (uint)i * 1559U) % 100U) * 0.030f;
+
+            Color ironCol = new(0.22f, 0.20f, 0.24f, 1.0f);
+            var mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                AlbedoColor = ironCol,
+                EmissionEnabled = true,
+                Emission = new Color(1.00f, 0.42f, 0.08f),
+                EmissionEnergyMultiplier = 1.15f,
+                Roughness = 0.55f,
+                Metallic = 0.65f,
+            };
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "BombShrapnel",
+                Mesh = _shrapnelMesh,
+                MaterialOverride = mat,
+                Position = new Vector3(position.X, 0.50f, position.Y),
+                Scale = Vector3.One * (0.95f + (i % 3) * 0.20f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = mat,
+                Velocity = new Vector3(MathF.Cos(angle) * speed, vy, MathF.Sin(angle) * speed),
+                AngularVelocity = new Vector3(11.0f + i * 1.5f, 8.0f + i * 2.0f, 13.0f),
+                Gravity = 14.0f,
+                FloorBounce = 0.38f,
+                BaseColor = ironCol,
+                Elapsed = 0.0f,
+                Duration = 0.55f + (i % 2) * 0.12f,
+                StartScale = 1.05f,
+                EndScale = 0.45f,
+            });
+        }
+    }
+
+    private void UpdateBombBlasts(float delta)
+    {
+        for (int i = _bombBlasts.Count - 1; i >= 0; i--)
+        {
+            BombBlastDome blast = _bombBlasts[i];
+            blast.Elapsed += delta;
+            float t = Mathf.Clamp(blast.Elapsed / blast.Duration, 0.0f, 1.0f);
+            if (t >= 1.0f)
+            {
+                if (GodotObject.IsInstanceValid(blast.DomeMesh))
+                {
+                    blast.DomeMesh.QueueFree();
+                }
+
+                if (GodotObject.IsInstanceValid(blast.FlashMesh))
+                {
+                    blast.FlashMesh.QueueFree();
+                }
+
+                if (blast.Light != null && GodotObject.IsInstanceValid(blast.Light))
+                {
+                    blast.Light.QueueFree();
+                    _activeExplosionLights = Math.Max(0, _activeExplosionLights - 1);
+                }
+
+                _bombBlasts.RemoveAt(i);
+                continue;
+            }
+
+            // Rapid ease-out expansion of roaring fireball dome + progressive alpha erosion
+            float easeOut = 1.0f - MathF.Pow(1.0f - t, 3.0f);
+            float domeScale = Mathf.Lerp(blast.StartScale, blast.EndScale, easeOut);
+            blast.DomeMesh.Scale = new Vector3(domeScale, domeScale * 0.86f, domeScale);
+            blast.DomeMesh.Position = new Vector3(
+                blast.DomeMesh.Position.X,
+                0.42f + easeOut * 0.32f,
+                blast.DomeMesh.Position.Z);
+
+            if (blast.DomeShaderMat != null)
+            {
+                float erosion = Mathf.Lerp(0.0f, 0.94f, t * t);
+                blast.DomeShaderMat.SetShaderParameter("alpha_clip", erosion);
+                blast.DomeShaderMat.SetShaderParameter("base_alpha", 1.0f - t * 0.35f);
+                blast.DomeShaderMat.SetShaderParameter("emission_strength", Mathf.Lerp(3.2f, 1.2f, t));
+            }
+            else if (blast.DomeFallbackMat != null)
+            {
+                blast.DomeFallbackMat.AlbedoColor = new Color(1.00f, 0.56f, 0.14f, (1.0f - t) * 0.90f);
+            }
+
+            // Fast blinding white-gold flash core
+            float flashT = Mathf.Clamp(blast.Elapsed / blast.FlashDuration, 0.0f, 1.0f);
+            if (flashT >= 1.0f)
+            {
+                blast.FlashMesh.Visible = false;
+            }
+            else
+            {
+                float flashScale = Mathf.Lerp(0.35f, blast.EndScale * 0.72f, 1.0f - (1.0f - flashT) * (1.0f - flashT));
+                blast.FlashMesh.Scale = Vector3.One * flashScale;
+                blast.FlashMat.AlbedoColor = new Color(1.00f, 0.96f, 0.78f, (1.0f - flashT) * 0.95f);
+            }
+
+            // Intense blast light decaying cleanly
+            if (blast.Light != null)
+            {
+                float lightDecay = MathF.Pow(1.0f - t, 2.2f);
+                blast.Light.LightEnergy = blast.BaseLightEnergy * lightDecay;
+            }
+        }
+    }
+
+    private void UpdateScorchMarks(float delta)
+    {
+        for (int i = _scorchMarks.Count - 1; i >= 0; i--)
+        {
+            GroundScorchMark scorch = _scorchMarks[i];
+            scorch.Elapsed += delta;
+            float t = Mathf.Clamp(scorch.Elapsed / scorch.Duration, 0.0f, 1.0f);
+            if (t >= 1.0f)
+            {
+                if (GodotObject.IsInstanceValid(scorch.Mesh))
+                {
+                    scorch.Mesh.QueueFree();
+                }
+
+                _scorchMarks.RemoveAt(i);
+                continue;
+            }
+
+            // Glowing embers cool over the first 28% of lifetime; charred soot fades smoothly in the final 45%
+            float emberHeat = 1.0f - Mathf.Clamp(t / 0.28f, 0.0f, 1.0f);
+            float fadeAlpha = t < 0.55f ? 1.0f : 1.0f - (t - 0.55f) / 0.45f;
+
+            if (scorch.ShaderMat != null)
+            {
+                scorch.ShaderMat.SetShaderParameter("ember_heat", emberHeat * emberHeat);
+                scorch.ShaderMat.SetShaderParameter("fade_alpha", fadeAlpha);
+            }
+            else if (scorch.FallbackMat != null)
+            {
+                scorch.FallbackMat.AlbedoColor = new Color(0.06f, 0.05f, 0.05f, 0.72f * fadeAlpha);
+            }
         }
     }
 
