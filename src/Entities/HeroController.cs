@@ -14,8 +14,6 @@ namespace ArcaneGuantlet.Entities;
 /// </summary>
 public partial class HeroController : Node3D
 {
-    private const int MeleeArcSegments = 14;
-    private const float MeleeArcHeightY = 0.90f;
     private const float ImpHoverBaseY = 1.62f;
 
     public int SlotIndex { get; private set; }
@@ -24,8 +22,7 @@ public partial class HeroController : Node3D
     public BillboardActor? ImpActor { get; private set; }
     public CardinalDirection Facing => _facing;
 
-    private MeshInstance3D? _meleeArcMesh;
-    private StandardMaterial3D? _meleeArcMaterial;
+    private HeroMeleeVisual? _meleeVisual;
 
     private Texture2D? _idleTexture;
     private Texture2D? _idleBackTexture;
@@ -81,26 +78,11 @@ public partial class HeroController : Node3D
             };
             AddChild(BodyActor);
 
-            _meleeArcMaterial = new StandardMaterial3D
+            _meleeVisual = new HeroMeleeVisual
             {
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-                VertexColorUseAsAlbedo = true,
-                NoDepthTest = false,
-                RenderPriority = 3,
+                Name = "HeroMeleeVisual",
             };
-
-            _meleeArcMesh = new MeshInstance3D
-            {
-                Name = "MeleeSlashArc",
-                MaterialOverride = _meleeArcMaterial,
-                Position = new Vector3(0.0f, MeleeArcHeightY, 0.0f),
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                Visible = false,
-            };
-            AddChild(_meleeArcMesh);
+            AddChild(_meleeVisual);
 
             _initialized = true;
         }
@@ -146,18 +128,7 @@ public partial class HeroController : Node3D
         BodyActor?.SetSquashStretch(Vector3.One);
 
         ConfigureImpFamiliar();
-
-        if (_meleeArcMesh != null)
-        {
-            _meleeArcMesh.Mesh = BuildMeleeArcMesh(_profile.MeleeArcHalfAngleRadians);
-            _meleeArcMesh.Visible = false;
-        }
-
-        if (_meleeArcMaterial != null)
-        {
-            _meleeArcMaterial.AlbedoColor = _profile.MeleeSlashColor;
-        }
-
+        _meleeVisual?.ConfigureForHero(_profile);
         ClearStonePebbles();
     }
 
@@ -177,6 +148,7 @@ public partial class HeroController : Node3D
         if (!isVisible)
         {
             ClearStonePebbles();
+            _meleeVisual?.ClearSparks();
             return;
         }
 
@@ -196,7 +168,7 @@ public partial class HeroController : Node3D
         UpdateStatusShaders(state, delta);
         UpdatePoseAndSquash(state);
         UpdateImpFamiliar(state, delta);
-        UpdateMeleeArc(state);
+        _meleeVisual?.SyncFromSimulation(state, delta);
         UpdateStonePebbles(delta);
     }
 
@@ -664,95 +636,6 @@ public partial class HeroController : Node3D
             ImpHoverBaseY + bobY,
             offsetZ + lungeOffset.Y);
         ImpActor.SetFacingFromX(state.AimDirection.X);
-    }
-
-    private void UpdateMeleeArc(SimHeroState state)
-    {
-        if (_meleeArcMesh == null || _meleeArcMaterial == null)
-        {
-            return;
-        }
-
-        if (state.MeleeSwingTimer <= 0.0f || state.MeleeSwingDuration <= 0.0001f)
-        {
-            _meleeArcMesh.Visible = false;
-            return;
-        }
-
-        float progress = 1.0f - Mathf.Clamp(state.MeleeSwingTimer / state.MeleeSwingDuration, 0.0f, 1.0f);
-        Vector2 dir = state.MeleeSwingDirection.LengthSquared() > 0.0001f
-            ? state.MeleeSwingDirection.Normalized()
-            : Vector2.Right;
-
-        // Local +X points along (dir.X, dir.Y) in world XZ when Rotation.Y = Atan2(-dir.Y, dir.X).
-        float baseYaw = Mathf.Atan2(-dir.Y, dir.X);
-        float sweepOffset = Mathf.Lerp(-HeroData.MeleeArcSweepHalfRadians, HeroData.MeleeArcSweepHalfRadians, progress);
-
-        float scale = _profile.MeleeRange * Mathf.Lerp(HeroData.MeleeArcStartScale, HeroData.MeleeArcEndScale, progress);
-        float fade = (1.0f - progress) * (1.0f - progress * 0.30f);
-
-        _meleeArcMesh.Visible = true;
-        _meleeArcMesh.Rotation = new Vector3(0.0f, baseYaw + sweepOffset, 0.0f);
-        _meleeArcMesh.Scale = new Vector3(scale, 1.0f, scale);
-
-        Color tint = _profile.MeleeSlashColor;
-        _meleeArcMaterial.AlbedoColor = new Color(tint.R, tint.G, tint.B, tint.A * fade);
-    }
-
-    private static ArrayMesh BuildMeleeArcMesh(float halfAngleRadians)
-    {
-        float clampedHalfAngle = Mathf.Clamp(halfAngleRadians, 0.25f, Mathf.Pi * 0.65f);
-        int vertCount = (MeleeArcSegments + 1) * 2;
-        var vertices = new Vector3[vertCount];
-        var colors = new Color[vertCount];
-        var indices = new int[MeleeArcSegments * 6];
-
-        for (int i = 0; i <= MeleeArcSegments; i++)
-        {
-            float u = (float)i / MeleeArcSegments;
-            float angle = Mathf.Lerp(-clampedHalfAngle, clampedHalfAngle, u);
-            float taper = Mathf.Sin(u * Mathf.Pi);
-
-            float outerR = 1.0f;
-            float innerR = Mathf.Lerp(0.95f, 0.44f, taper);
-
-            float cos = Mathf.Cos(angle);
-            float sin = Mathf.Sin(angle);
-
-            int baseIdx = i * 2;
-            vertices[baseIdx] = new Vector3(cos * innerR, 0.0f, -sin * innerR);
-            vertices[baseIdx + 1] = new Vector3(cos * outerR, 0.0f, -sin * outerR);
-
-            colors[baseIdx] = new Color(1.0f, 1.0f, 1.0f, 0.12f * taper);
-            colors[baseIdx + 1] = new Color(1.0f, 1.0f, 1.0f, 0.95f * taper);
-        }
-
-        int idx = 0;
-        for (int i = 0; i < MeleeArcSegments; i++)
-        {
-            int v0 = i * 2;
-            int v1 = v0 + 1;
-            int v2 = v0 + 2;
-            int v3 = v0 + 3;
-
-            indices[idx++] = v0;
-            indices[idx++] = v1;
-            indices[idx++] = v3;
-
-            indices[idx++] = v0;
-            indices[idx++] = v3;
-            indices[idx++] = v2;
-        }
-
-        var arrays = new Godot.Collections.Array();
-        arrays.Resize((int)Mesh.ArrayType.Max);
-        arrays[(int)Mesh.ArrayType.Vertex] = vertices;
-        arrays[(int)Mesh.ArrayType.Color] = colors;
-        arrays[(int)Mesh.ArrayType.Index] = indices;
-
-        var mesh = new ArrayMesh();
-        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-        return mesh;
     }
 
     private static Texture2D? LoadOptionalTexture(string? path, string label)
