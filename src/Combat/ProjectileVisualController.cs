@@ -15,6 +15,7 @@ public partial class ProjectileVisualController : Node3D
     public const float ProjectileBaseHeightY = 0.96f;
 
     private const string FireballShaderPath = "res://assets/shaders/projectile_fireball.gdshader";
+    private const string StoneShaderPath = "res://assets/shaders/projectile_stone.gdshader";
     private const string TrailShaderPath = "res://assets/shaders/projectile_trail.gdshader";
 
     private const int MaxActiveParticles = 140;
@@ -26,6 +27,7 @@ public partial class ProjectileVisualController : Node3D
     private Node3D? _vfxContainer;
 
     private Shader? _fireballShader;
+    private Shader? _stoneShader;
     private Shader? _trailShader;
 
     private readonly Dictionary<uint, ProjectileVisualEntry> _projectileVisuals = new(64);
@@ -41,7 +43,7 @@ public partial class ProjectileVisualController : Node3D
     private readonly List<SplashRing> _splashRings = new(12);
 
     private SphereMesh? _moteSphereMesh;
-    private BoxMesh? _shardChipMesh;
+    private ArrayMesh? _rockChipMesh;
     private SphereMesh? _impactFlashMesh;
     private TorusMesh? _splashRingMesh;
     private ArrayMesh? _tuskSpearheadMesh;
@@ -151,6 +153,7 @@ public partial class ProjectileVisualController : Node3D
         AddChild(_vfxContainer);
 
         _fireballShader = ResourceLoader.Load<Shader>(FireballShaderPath);
+        _stoneShader = ResourceLoader.Load<Shader>(StoneShaderPath);
         _trailShader = ResourceLoader.Load<Shader>(TrailShaderPath);
 
         InitTrailStyles();
@@ -328,21 +331,36 @@ public partial class ProjectileVisualController : Node3D
                 break;
 
             case ProjectileKind.StoneShard:
-                SpawnFlash(impactPos, impactColor, 0.22f, 0.78f, 0.17f);
-                SpawnSplashRing(position, new Color(0.46f, 0.82f, 1.00f, 0.85f), 0.75f, 0.22f);
+                // Heavy crunchy rock shatter: dusty shockwave + arcane fissure ring + bouncing granite chunks
+                SpawnFlash(impactPos, new Color(0.68f, 0.84f, 0.98f, 0.86f), 0.22f, 0.74f, 0.15f);
+                SpawnSplashRing(position, new Color(0.62f, 0.66f, 0.74f, 0.76f), 0.96f, 0.26f);
+                SpawnSplashRing(position, new Color(0.34f, 0.72f, 1.00f, 0.88f), 0.58f, 0.18f);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 8,
-                    colorA: new Color(0.56f, 0.64f, 0.74f, 1.00f),
-                    colorB: new Color(0.42f, 0.80f, 1.00f, 0.94f),
-                    minSpeed: 2.0f,
-                    maxSpeed: 5.0f,
-                    upBias: 2.8f,
-                    gravity: 12.0f,
-                    duration: 0.36f,
-                    startScale: 1.05f,
-                    endScale: 0.25f,
+                    count: 10,
+                    colorA: new Color(0.36f, 0.38f, 0.42f, 1.00f),
+                    colorB: new Color(0.56f, 0.58f, 0.62f, 1.00f),
+                    minSpeed: 2.2f,
+                    maxSpeed: 5.6f,
+                    upBias: 3.2f,
+                    gravity: 14.5f,
+                    duration: 0.44f,
+                    startScale: 1.25f,
+                    endScale: 0.32f,
                     useChips: true);
+                SpawnBurstParticles(
+                    impactPos,
+                    count: 5,
+                    colorA: new Color(0.64f, 0.68f, 0.74f, 0.72f),
+                    colorB: new Color(0.34f, 0.76f, 1.00f, 0.90f),
+                    minSpeed: 1.2f,
+                    maxSpeed: 3.2f,
+                    upBias: 2.1f,
+                    gravity: 2.4f,
+                    duration: 0.30f,
+                    startScale: 0.85f,
+                    endScale: 0.10f,
+                    useChips: false);
                 break;
 
             case ProjectileKind.Fireball:
@@ -441,13 +459,13 @@ public partial class ProjectileVisualController : Node3D
         _trailStyles[ProjectileKind.StoneShard] = new TrailStyle(
             Enabled: true,
             MaxPoints: 11,
-            HalfWidth: 0.14f,
-            PointLifetime: 0.18f,
-            HeadColor: new Color(0.68f, 0.90f, 1.00f, 0.78f),
-            TailColor: new Color(0.18f, 0.48f, 0.96f, 0.00f),
-            Intensity: 1.75f,
-            ScrollSpeed: 7.0f,
-            StreakFreq: 6.5f);
+            HalfWidth: 0.16f,
+            PointLifetime: 0.17f,
+            HeadColor: new Color(0.56f, 0.68f, 0.86f, 0.74f),
+            TailColor: new Color(0.28f, 0.33f, 0.42f, 0.00f),
+            Intensity: 1.48f,
+            ScrollSpeed: 7.5f,
+            StreakFreq: 5.5f);
 
         _trailStyles[ProjectileKind.Fireball] = new TrailStyle(
             Enabled: true,
@@ -604,9 +622,9 @@ public partial class ProjectileVisualController : Node3D
                 break;
 
             case ProjectileKind.StoneShard:
-                color = new Color(0.38f, 0.76f, 1.00f);
-                range = 3.1f;
-                baseEnergy = 0.85f;
+                color = new Color(0.32f, 0.62f, 1.00f);
+                range = 2.8f;
+                baseEnergy = 0.65f;
                 break;
 
             case ProjectileKind.PoisonedDagger:
@@ -653,13 +671,18 @@ public partial class ProjectileVisualController : Node3D
                 break;
 
             case ProjectileKind.StoneShard:
-                // Crisp multi-axis tumbling rock crystal + counter-orbiting stone splinters
-                entry.SpinPhase = (entry.SpinPhase + dt * 12.5f) % Mathf.Tau;
+                // Heavy tumbling jagged boulder + whipping satellite rock pebbles + pulsing fissure light
+                entry.SpinPhase = (entry.SpinPhase + dt * 8.5f) % Mathf.Tau;
                 entry.Root.Rotation = new Vector3(0.0f, yaw, 0.0f);
-                entry.BodyPivot.Rotation = new Vector3(entry.SpinPhase * 0.65f, entry.SpinPhase * 0.45f, entry.SpinPhase);
+                entry.BodyPivot.Rotation = new Vector3(entry.SpinPhase * 0.72f, entry.SpinPhase * 0.42f, entry.SpinPhase * 1.05f);
                 if (entry.OrbitPivot != null)
                 {
-                    entry.OrbitPivot.Rotation = new Vector3(-entry.SpinPhase * 1.35f, entry.SpinPhase * 0.8f, entry.SpinPhase * 0.6f);
+                    entry.OrbitPivot.Rotation = new Vector3(-entry.SpinPhase * 1.85f, entry.SpinPhase * 0.95f, entry.SpinPhase * 0.55f);
+                }
+
+                if (entry.Light != null)
+                {
+                    entry.Light.LightEnergy = entry.BaseLightEnergy + MathF.Sin(entry.SpinPhase * 2.0f) * 0.14f;
                 }
 
                 break;
@@ -908,7 +931,7 @@ public partial class ProjectileVisualController : Node3D
                 interval = 0.042f;
                 break;
             case ProjectileKind.StoneShard:
-                interval = 0.055f;
+                interval = 0.046f;
                 break;
             case ProjectileKind.ImpTurretBolt:
                 interval = 0.050f;
@@ -982,19 +1005,42 @@ public partial class ProjectileVisualController : Node3D
                 break;
 
             case ProjectileKind.StoneShard:
-                SpawnSingleParticle(
-                    spawnPos,
-                    velocity: new Vector3(jitterX * 2.4f, 0.45f, jitterZ * 2.4f),
-                    angularVelocity: new Vector3(6.0f, 8.0f, 5.0f),
-                    gravity: 3.8f,
-                    color: (seed & 1) == 0
-                        ? new Color(0.58f, 0.86f, 1.00f, 0.88f)
-                        : new Color(0.62f, 0.68f, 0.78f, 0.92f),
-                    duration: 0.26f,
-                    startScale: 0.55f,
-                    endScale: 0.10f,
-                    useChip: (seed & 1) == 1);
+            {
+                // Mostly tumbling jagged granite pebbles that drop and bounce, plus occasional dust/rune sparks
+                uint variant = seed % 3;
+                if (variant < 2)
+                {
+                    SpawnSingleParticle(
+                        spawnPos,
+                        velocity: new Vector3(jitterX * 2.8f, 0.65f + (seed % 3) * 0.25f, jitterZ * 2.8f),
+                        angularVelocity: new Vector3(7.0f, 9.0f, 6.0f),
+                        gravity: 7.5f,
+                        color: variant == 0
+                            ? new Color(0.40f, 0.42f, 0.46f, 0.96f)
+                            : new Color(0.58f, 0.60f, 0.64f, 0.96f),
+                        duration: 0.30f,
+                        startScale: 0.68f,
+                        endScale: 0.18f,
+                        useChip: true);
+                }
+                else
+                {
+                    SpawnSingleParticle(
+                        spawnPos,
+                        velocity: new Vector3(jitterX * 2.0f, 0.55f, jitterZ * 2.0f),
+                        angularVelocity: Vector3.Zero,
+                        gravity: 1.4f,
+                        color: (seed & 1) == 0
+                            ? new Color(0.36f, 0.74f, 1.00f, 0.88f)
+                            : new Color(0.62f, 0.65f, 0.70f, 0.72f),
+                        duration: 0.24f,
+                        startScale: 0.52f,
+                        endScale: 0.08f,
+                        useChip: false);
+                }
+
                 break;
+            }
 
             case ProjectileKind.TuskSpear:
                 SpawnSingleParticle(
@@ -1090,16 +1136,17 @@ public partial class ProjectileVisualController : Node3D
         StandardMaterial3D mat;
         if (useChip)
         {
-            _shardChipMesh ??= new BoxMesh { Size = new Vector3(0.11f, 0.08f, 0.09f) };
-            mesh = _shardChipMesh;
+            _rockChipMesh ??= BuildRockChipMesh();
+            mesh = _rockChipMesh;
             mat = new StandardMaterial3D
             {
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                 AlbedoColor = color,
                 EmissionEnabled = true,
                 Emission = color,
-                EmissionEnergyMultiplier = 0.55f,
-                Roughness = 0.75f,
+                EmissionEnergyMultiplier = 0.20f,
+                Roughness = 0.90f,
+                Metallic = 0.04f,
             };
         }
         else
@@ -1487,65 +1534,78 @@ public partial class ProjectileVisualController : Node3D
     private ProjectileVisualPart[] BuildStoneShardParts()
     {
         _stoneShardMesh ??= BuildStoneShardMesh();
+        _rockChipMesh ??= BuildRockChipMesh();
 
-        StandardMaterial3D rockMat = CreateStandardMaterial(
-            new Color(0.46f, 0.54f, 0.66f),
-            new Color(0.24f, 0.60f, 1.00f),
-            0.72f,
-            roughness: 0.72f,
+        Material mainRockMat = CreateStoneMaterial(
+            rockDark: new Color(0.18f, 0.19f, 0.22f, 1.0f),
+            rockMid: new Color(0.38f, 0.40f, 0.43f, 1.0f),
+            rockLight: new Color(0.58f, 0.59f, 0.61f, 1.0f),
+            veinColor: new Color(0.32f, 0.74f, 1.00f, 1.0f),
+            veinEmission: 2.5f,
+            veinWidth: 0.055f,
+            rockScale: 5.5f,
+            pulseSpeed: 4.5f);
+
+        StandardMaterial3D pebbleDarkMat = CreateStandardMaterial(
+            new Color(0.34f, 0.36f, 0.40f),
+            new Color(0.16f, 0.20f, 0.26f),
+            0.22f,
+            roughness: 0.92f,
+            metallic: 0.04f);
+
+        StandardMaterial3D pebbleLightMat = CreateStandardMaterial(
+            new Color(0.52f, 0.54f, 0.57f),
+            new Color(0.24f, 0.34f, 0.46f),
+            0.28f,
+            roughness: 0.88f,
+            metallic: 0.05f);
+
+        StandardMaterial3D runeChipMat = CreateStandardMaterial(
+            new Color(0.38f, 0.44f, 0.52f),
+            new Color(0.30f, 0.70f, 1.00f),
+            0.75f,
+            roughness: 0.78f,
             metallic: 0.08f);
-
-        StandardMaterial3D arcaneCoreMat = new()
-        {
-            AlbedoColor = new Color(0.56f, 0.88f, 1.00f, 0.52f),
-            EmissionEnabled = true,
-            Emission = new Color(0.38f, 0.80f, 1.00f),
-            EmissionEnergyMultiplier = 2.2f,
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-        };
-
-        StandardMaterial3D splinterMat = CreateStandardMaterial(
-            new Color(0.58f, 0.66f, 0.76f),
-            new Color(0.36f, 0.74f, 1.00f),
-            0.95f,
-            roughness: 0.68f);
-
-        var splinterMesh = new PrismMesh { Size = new Vector3(0.18f, 0.11f, 0.12f) };
 
         return
         [
-            // Main sculpted faceted crystal-stone spire
+            // Main sculpted craggy granite boulder with glowing arcane fissures
             new ProjectileVisualPart(
                 _stoneShardMesh,
-                rockMat,
+                mainRockMat,
                 Vector3.Zero,
                 Vector3.Zero,
                 Vector3.One),
 
-            // Glowing icy-blue arcane aura shell hugging the stone spire
+            // Fused off-center jagged stone ridge to break silhouette symmetry
             new ProjectileVisualPart(
                 _stoneShardMesh,
-                arcaneCoreMat,
-                Vector3.Zero,
-                Vector3.Zero,
-                Vector3.One * 1.14f),
+                mainRockMat,
+                new Vector3(-0.08f, 0.07f, 0.06f),
+                new Vector3(1.1f, 0.7f, -0.6f),
+                new Vector3(0.58f, 0.64f, 0.54f)),
 
-            // Two orbiting satellite rock splinters
+            // Three orbiting jagged rock pebbles caught in the projectile's kinetic wake
             new ProjectileVisualPart(
-                splinterMesh,
-                splinterMat,
-                new Vector3(0.06f, 0.24f, 0.22f),
+                _rockChipMesh,
+                pebbleDarkMat,
+                new Vector3(0.06f, 0.26f, 0.22f),
                 new Vector3(0.5f, 0.9f, 0.3f),
-                Vector3.One,
+                Vector3.One * 1.15f,
                 IsOrbitPart: true),
             new ProjectileVisualPart(
-                splinterMesh,
-                splinterMat,
-                new Vector3(-0.10f, -0.20f, -0.24f),
+                _rockChipMesh,
+                pebbleLightMat,
+                new Vector3(-0.12f, -0.22f, -0.24f),
                 new Vector3(-0.8f, 0.4f, 1.1f),
-                Vector3.One * 0.85f,
+                Vector3.One * 0.92f,
+                IsOrbitPart: true),
+            new ProjectileVisualPart(
+                _rockChipMesh,
+                runeChipMat,
+                new Vector3(-0.18f, 0.14f, -0.20f),
+                new Vector3(1.3f, -0.6f, 0.5f),
+                Vector3.One * 0.76f,
                 IsOrbitPart: true),
         ];
     }
@@ -1896,6 +1956,33 @@ public partial class ProjectileVisualController : Node3D
         return mat;
     }
 
+    private Material CreateStoneMaterial(
+        Color rockDark,
+        Color rockMid,
+        Color rockLight,
+        Color veinColor,
+        float veinEmission,
+        float veinWidth,
+        float rockScale,
+        float pulseSpeed)
+    {
+        if (_stoneShader == null)
+        {
+            return CreateStandardMaterial(rockMid, veinColor, 0.25f, roughness: 0.90f, metallic: 0.05f);
+        }
+
+        var mat = new ShaderMaterial { Shader = _stoneShader };
+        mat.SetShaderParameter("rock_dark", rockDark);
+        mat.SetShaderParameter("rock_mid", rockMid);
+        mat.SetShaderParameter("rock_light", rockLight);
+        mat.SetShaderParameter("vein_color", veinColor);
+        mat.SetShaderParameter("vein_emission", veinEmission);
+        mat.SetShaderParameter("vein_width", veinWidth);
+        mat.SetShaderParameter("rock_scale", rockScale);
+        mat.SetShaderParameter("pulse_speed", pulseSpeed);
+        return mat;
+    }
+
     private ShaderMaterial? CreateTrailMaterial(TrailStyle style)
     {
         if (_trailShader == null)
@@ -1971,32 +2058,106 @@ public partial class ProjectileVisualController : Node3D
     }
 
     /// <summary>
-    /// Builds an asymmetric jagged 6-sided double-pointed crystalline stone shard.
+    /// Builds a sculpted, craggy, flat-faceted granite boulder/rock chunk (subdivided icosahedron
+    /// with deterministic rugged displacement and outward-facing normals).
     /// </summary>
     private static ArrayMesh BuildStoneShardMesh()
+    {
+        const float phi = 1.61803398875f;
+        Vector3[] baseVerts =
+        [
+            new Vector3(-1, phi, 0).Normalized(),
+            new Vector3(1, phi, 0).Normalized(),
+            new Vector3(-1, -phi, 0).Normalized(),
+            new Vector3(1, -phi, 0).Normalized(),
+            new Vector3(0, -1, phi).Normalized(),
+            new Vector3(0, 1, phi).Normalized(),
+            new Vector3(0, -1, -phi).Normalized(),
+            new Vector3(0, 1, -phi).Normalized(),
+            new Vector3(phi, 0, -1).Normalized(),
+            new Vector3(phi, 0, 1).Normalized(),
+            new Vector3(-phi, 0, -1).Normalized(),
+            new Vector3(-phi, 0, 1).Normalized(),
+        ];
+
+        int[,] baseFaces =
+        {
+            { 0, 11, 5 }, { 0, 5, 1 }, { 0, 1, 7 }, { 0, 7, 10 }, { 0, 10, 11 },
+            { 1, 5, 9 }, { 5, 11, 4 }, { 11, 10, 2 }, { 10, 7, 6 }, { 7, 1, 8 },
+            { 3, 9, 4 }, { 3, 4, 2 }, { 3, 2, 6 }, { 3, 6, 8 }, { 3, 8, 9 },
+            { 4, 9, 5 }, { 2, 4, 11 }, { 6, 2, 10 }, { 8, 6, 7 }, { 9, 8, 1 },
+        };
+
+        static Vector3 DisplaceRockVertex(Vector3 dir)
+        {
+            // Deterministic multi-frequency craggy rock displacement
+            float n1 = MathF.Sin(dir.X * 4.3f + dir.Y * 3.1f) * MathF.Cos(dir.Z * 3.7f - dir.X * 2.1f);
+            float n2 = MathF.Sin(dir.Y * 7.1f - dir.Z * 5.9f + 1.4f) * MathF.Cos(dir.X * 6.3f + 0.8f);
+            float ridge = 1.0f - MathF.Abs(MathF.Sin(dir.X * 3.2f + dir.Z * 4.1f - dir.Y * 2.4f));
+            float radius = 0.245f + n1 * 0.048f + n2 * 0.022f + (ridge - 0.5f) * 0.036f;
+
+            // Slightly chunky/angular proportions so it reads as a broken hunk of gargoyle stone
+            return new Vector3(
+                dir.X * radius * 1.18f,
+                dir.Y * radius * 0.92f,
+                dir.Z * radius * 0.96f);
+        }
+
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+
+        int faceCount = baseFaces.GetLength(0);
+        for (int i = 0; i < faceCount; i++)
+        {
+            Vector3 v0 = baseVerts[baseFaces[i, 0]];
+            Vector3 v1 = baseVerts[baseFaces[i, 1]];
+            Vector3 v2 = baseVerts[baseFaces[i, 2]];
+
+            // 1x midpoint subdivision (20 -> 80 craggy flat-shaded rock facets)
+            Vector3 m01 = (v0 + v1).Normalized();
+            Vector3 m12 = (v1 + v2).Normalized();
+            Vector3 m20 = (v2 + v0).Normalized();
+
+            Vector3 p0 = DisplaceRockVertex(v0);
+            Vector3 p1 = DisplaceRockVertex(v1);
+            Vector3 p2 = DisplaceRockVertex(v2);
+            Vector3 pm01 = DisplaceRockVertex(m01);
+            Vector3 pm12 = DisplaceRockVertex(m12);
+            Vector3 pm20 = DisplaceRockVertex(m20);
+
+            AddOutwardFlatTri(st, p0, pm01, pm20);
+            AddOutwardFlatTri(st, p1, pm12, pm01);
+            AddOutwardFlatTri(st, p2, pm20, pm12);
+            AddOutwardFlatTri(st, pm01, pm12, pm20);
+        }
+
+        return st.Commit();
+    }
+
+    /// <summary>
+    /// Builds a small irregular jagged rock pebble/chip for orbiting debris and shatter particles.
+    /// </summary>
+    private static ArrayMesh BuildRockChipMesh()
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
-        Vector3 frontTip = new(0.38f, 0.03f, 0.0f);
-        Vector3 backTip = new(-0.32f, -0.04f, 0.02f);
-
+        Vector3 top = new(0.015f, 0.072f, -0.010f);
+        Vector3 bot = new(-0.018f, -0.062f, 0.014f);
         Vector3[] ring =
         [
-            new Vector3(0.06f, 0.19f, 0.04f),
-            new Vector3(-0.02f, 0.11f, 0.21f),
-            new Vector3(0.04f, -0.14f, 0.17f),
-            new Vector3(-0.05f, -0.20f, -0.03f),
-            new Vector3(0.03f, -0.10f, -0.22f),
-            new Vector3(-0.03f, 0.14f, -0.18f),
+            new Vector3(0.088f, 0.014f, 0.018f),
+            new Vector3(0.012f, -0.018f, 0.076f),
+            new Vector3(-0.074f, 0.020f, 0.012f),
+            new Vector3(-0.010f, -0.012f, -0.072f),
         ];
 
         for (int i = 0; i < ring.Length; i++)
         {
             Vector3 a = ring[i];
             Vector3 b = ring[(i + 1) % ring.Length];
-            AddFlatTri(st, frontTip, b, a);
-            AddFlatTri(st, backTip, a, b);
+            AddOutwardFlatTri(st, top, a, b);
+            AddOutwardFlatTri(st, bot, b, a);
         }
 
         return st.Commit();
@@ -2041,6 +2202,29 @@ public partial class ProjectileVisualController : Node3D
     private static void AddFlatTri(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c)
     {
         Vector3 n = (b - a).Cross(c - a).Normalized();
+        st.SetNormal(n);
+        st.AddVertex(a);
+        st.SetNormal(n);
+        st.AddVertex(b);
+        st.SetNormal(n);
+        st.AddVertex(c);
+    }
+
+    /// <summary>
+    /// Adds a flat-shaded triangle guaranteed to use Godot's outward clockwise front-face winding
+    /// and outward-pointing surface normal for origin-centered convex/star-shaped rock meshes.
+    /// </summary>
+    private static void AddOutwardFlatTri(SurfaceTool st, Vector3 a, Vector3 b, Vector3 c)
+    {
+        Vector3 center = (a + b + c) * (1.0f / 3.0f);
+        Vector3 outward = (c - a).Cross(b - a);
+        if (outward.Dot(center) < 0.0f)
+        {
+            (b, c) = (c, b);
+            outward = (c - a).Cross(b - a);
+        }
+
+        Vector3 n = outward.Normalized();
         st.SetNormal(n);
         st.AddVertex(a);
         st.SetNormal(n);
