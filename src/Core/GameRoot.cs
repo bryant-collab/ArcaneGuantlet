@@ -1893,7 +1893,16 @@ public partial class GameRoot : Node3D
                         || ev.ImpactReason == ProjectileImpactReason.TargetHit
                         || ev.ImpactReason == ProjectileImpactReason.GroundImpact)
                     {
-                        SpawnImpactPuff(ev.Position, GetProjectileImpactColor(ev.ProjectileKind), 0.18f, 0.65f);
+                        if (ev.ProjectileKind == ProjectileKind.Fireball)
+                        {
+                            Color burstColor = GetProjectileImpactColor(ev.ProjectileKind);
+                            SpawnImpactPuff(ev.Position, burstColor, 0.26f, 1.20f);
+                            SpawnFireballSplashRing(ev.Position, burstColor, HeroData.Malachar.ShotSplashRadius);
+                        }
+                        else
+                        {
+                            SpawnImpactPuff(ev.Position, GetProjectileImpactColor(ev.ProjectileKind), 0.18f, 0.65f);
+                        }
                     }
 
                     break;
@@ -2548,6 +2557,57 @@ public partial class GameRoot : Node3D
         });
     }
 
+    private void SpawnFireballSplashRing(Vector2 position, Color color, float radius)
+    {
+        if (_vfxContainer == null || radius <= 0.0f)
+        {
+            return;
+        }
+
+        _potionRingMesh ??= new TorusMesh
+        {
+            InnerRadius = 0.82f,
+            OuterRadius = 1.0f,
+            Rings = 28,
+            RingSegments = 8,
+        };
+
+        var mat = new StandardMaterial3D
+        {
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = color,
+            EmissionEnabled = true,
+            Emission = new Color(color.R, color.G, color.B),
+            EmissionEnergyMultiplier = 2.0f,
+            RenderPriority = 5,
+        };
+
+        float startScale = 0.35f;
+        var meshInstance = new MeshInstance3D
+        {
+            Name = "FireballSplashRing",
+            Mesh = _potionRingMesh,
+            MaterialOverride = mat,
+            Position = new Vector3(position.X, 0.18f, position.Y),
+            Scale = new Vector3(startScale, 0.16f, startScale),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _vfxContainer.AddChild(meshInstance);
+
+        _activePotionRings.Add(new PotionBurstRing
+        {
+            Mesh = meshInstance,
+            Material = mat,
+            BaseColor = color,
+            Elapsed = 0.0f,
+            Duration = 0.24f,
+            StartScale = startScale,
+            EndScale = radius,
+        });
+    }
+
     private void UpdatePotionBurstRings(float delta)
     {
         for (int i = _activePotionRings.Count - 1; i >= 0; i--)
@@ -2674,7 +2734,59 @@ public partial class GameRoot : Node3D
                     Vector3.One),
             ],
 
-            ProjectileKind.ImpFireBolt or ProjectileKind.ImpTurretBolt =>
+            ProjectileKind.Fireball =>
+            [
+                // Blazing yellow-white molten core, translucent orange-red fire aura, and flame tail.
+                new ProjectileVisualPart(
+                    new SphereMesh
+                    {
+                        Radius = 0.26f,
+                        Height = 0.52f,
+                        RadialSegments = 12,
+                        Rings = 8,
+                    },
+                    CreateProjectileMaterial(
+                        new Color(1.00f, 0.88f, 0.32f),
+                        new Color(1.00f, 0.56f, 0.10f),
+                        2.5f),
+                    Vector3.Zero,
+                    Vector3.Zero,
+                    Vector3.One),
+                new ProjectileVisualPart(
+                    new SphereMesh
+                    {
+                        Radius = 0.34f,
+                        Height = 0.68f,
+                        RadialSegments = 12,
+                        Rings = 8,
+                    },
+                    CreateProjectileMaterial(
+                        new Color(1.00f, 0.40f, 0.06f, 0.55f),
+                        new Color(1.00f, 0.30f, 0.04f),
+                        1.8f,
+                        transparent: true),
+                    Vector3.Zero,
+                    Vector3.Zero,
+                    Vector3.One),
+                new ProjectileVisualPart(
+                    new CylinderMesh
+                    {
+                        TopRadius = 0.22f,
+                        BottomRadius = 0.0f,
+                        Height = 0.64f,
+                        RadialSegments = 8,
+                    },
+                    CreateProjectileMaterial(
+                        new Color(1.00f, 0.36f, 0.06f, 0.82f),
+                        new Color(1.00f, 0.28f, 0.04f),
+                        1.7f,
+                        transparent: true),
+                    new Vector3(-0.38f, 0.0f, 0.0f),
+                    new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
+                    Vector3.One),
+            ],
+
+            ProjectileKind.ImpTurretBolt =>
             [
                 // Glowing sulfur-orange imp-fire core with trailing flame cone.
                 new ProjectileVisualPart(
@@ -2925,7 +3037,8 @@ public partial class GameRoot : Node3D
         {
             ProjectileKind.TuskSpear => new Color(1.00f, 0.72f, 0.42f, 0.85f),
             ProjectileKind.StoneShard => new Color(0.68f, 0.82f, 0.96f, 0.85f),
-            ProjectileKind.ImpFireBolt or ProjectileKind.ImpTurretBolt => new Color(1.00f, 0.54f, 0.16f, 0.90f),
+            ProjectileKind.Fireball => new Color(1.00f, 0.48f, 0.12f, 0.94f),
+            ProjectileKind.ImpTurretBolt => new Color(1.00f, 0.54f, 0.16f, 0.90f),
             ProjectileKind.PoisonedDagger => new Color(0.34f, 0.98f, 0.44f, 0.88f),
             ProjectileKind.EnemyFireball => new Color(1.00f, 0.42f, 0.10f, 0.92f),
             ProjectileKind.GoblinBomb => new Color(1.00f, 0.68f, 0.20f, 0.92f),

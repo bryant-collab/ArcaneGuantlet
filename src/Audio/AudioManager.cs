@@ -358,6 +358,16 @@ public partial class AudioManager : Node
                 HandleProjectileSpawned(simEvent);
                 break;
 
+            case SimEventKind.ProjectileImpacted:
+                if (simEvent.ProjectileKind == ProjectileKind.Fireball
+                    && (simEvent.ImpactReason == ProjectileImpactReason.Wall
+                        || simEvent.ImpactReason == ProjectileImpactReason.TargetHit
+                        || simEvent.ImpactReason == ProjectileImpactReason.GroundImpact))
+                {
+                    PlaySfx(SfxId.BombExplode, volumeDb: -6.0f, pitchScale: 1.32f);
+                }
+                break;
+
             case SimEventKind.HeroMeleeSwing:
                 if (simEvent.HeroClass == HeroClass.Grokk)
                 {
@@ -561,8 +571,8 @@ public partial class AudioManager : Node
             case ProjectileKind.StoneShard:
                 PlaySfx(SfxId.StoneShard, volumeDb: -2.0f);
                 break;
-            case ProjectileKind.ImpFireBolt:
-                PlaySfx(SfxId.ImpFire, volumeDb: -2.0f);
+            case ProjectileKind.Fireball:
+                PlaySfx(SfxId.ImpFire, volumeDb: -1.5f, pitchScale: 0.90f);
                 break;
             case ProjectileKind.PoisonedDagger:
                 PlaySfx(SfxId.DaggerThrow, volumeDb: -2.5f);

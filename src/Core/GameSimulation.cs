@@ -2459,6 +2459,7 @@ public sealed class GameSimulation
         Projectiles.Step(FixedDelta, PlayableBounds, CurrentMap);
         ResolveProjectileDungeonTileHits();
         ResolveLobbedBombImpacts();
+        ResolveSplashProjectileWallImpacts();
         ResolveProjectileFloorPickupCollisions();
         ResolvePotionBlastsAndPetrify();
         ResolveProjectileEnemyAndGeneratorCollisions();
@@ -2557,7 +2558,9 @@ public sealed class GameSimulation
             Lifetime: profile.ShotLifetime,
             AppliesVenom: hero.HeroClass == HeroClass.Nyx,
             RemainingBounces: hero.IsMirrorRuneActive ? MirrorRuneBounceCount : 0,
-            PiercesEnemies: hero.IsInfernoSigilActive));
+            PiercesEnemies: hero.IsInfernoSigilActive,
+            SplashRadius: profile.ShotSplashRadius,
+            SplashDamageFraction: profile.ShotSplashDamageFraction));
 
         hero.Magic = MathF.Max(0.0f, hero.Magic - profile.ShotMagicCost);
         hero.MagicRegenDelay = HeroData.ResourceRegenDelaySeconds;
@@ -3058,6 +3061,7 @@ public sealed class GameSimulation
                     FloorPickupKind hitKind = pickup.Kind;
                     Potions.DeactivateFloorPickup(pickup);
                     Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: -1);
+                    ApplyProjectileSplashDamage(proj, proj.Position);
 
                     HeroClass shooterClass = proj.OwnerSlot >= 0 && proj.OwnerSlot < MaxPlayers
                         ? _heroes[proj.OwnerSlot].HeroClass
@@ -3745,6 +3749,93 @@ public sealed class GameSimulation
         }
     }
 
+    private void ResolveSplashProjectileWallImpacts()
+    {
+        IReadOnlyList<ProjectileEvent> projEvents = Projectiles.Events;
+        IReadOnlyList<SimProjectile> projectiles = Projectiles.Projectiles;
+
+        for (int i = 0; i < projEvents.Count; i++)
+        {
+            ProjectileEvent pe = projEvents[i];
+            if (pe.EventKind != ProjectileEventKind.Impacted || pe.ImpactReason != ProjectileImpactReason.Wall)
+            {
+                continue;
+            }
+
+            if (pe.OwnerKind != ProjectileOwnerKind.Hero && pe.OwnerKind != ProjectileOwnerKind.ImpTurret)
+            {
+                continue;
+            }
+
+            for (int p = 0; p < projectiles.Count; p++)
+            {
+                SimProjectile proj = projectiles[p];
+                if (proj.Id == pe.ProjectileId)
+                {
+                    ApplyProjectileSplashDamage(proj, pe.Position);
+                    break;
+                }
+            }
+        }
+    }
+
+    private void ApplyProjectileSplashDamage(SimProjectile proj, Vector2 impactPos, uint excludeEnemyId = 0)
+    {
+        if (proj.SplashRadius <= 0.0f || proj.SplashDamageFraction <= 0.0f || proj.Damage <= 0)
+        {
+            return;
+        }
+
+        int splashDamage = Math.Max(1, (int)MathF.Round(proj.Damage * proj.SplashDamageFraction, MidpointRounding.AwayFromZero));
+        float splashRadius = proj.SplashRadius;
+        IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
+
+        for (int e = 0; e < enemies.Count; e++)
+        {
+            SimEnemyState enemy = enemies[e];
+            if (!enemy.IsAlive || enemy.Id == excludeEnemyId)
+            {
+                continue;
+            }
+
+            if (enemy.IsInvisible)
+            {
+                continue;
+            }
+
+            if (enemy.Kind == EnemyKind.Reaper || EnemyData.GetProfile(enemy.Kind).IsUnkillable)
+            {
+                continue;
+            }
+
+            float hitDist = splashRadius + enemy.CollisionRadius;
+            if (impactPos.DistanceSquaredTo(enemy.Position) > hitDist * hitDist)
+            {
+                continue;
+            }
+
+            if (CurrentMap != null && !CurrentMap.HasProjectileLineOfSight(impactPos, enemy.Position, 0.05f))
+            {
+                continue;
+            }
+
+            int dealt = Enemies.ApplyDamage(
+                enemy,
+                splashDamage,
+                isMelee: false,
+                isPotion: false,
+                appliesVenom: false,
+                sourceSlot: proj.OwnerSlot,
+                out bool wasKilled,
+                out int scoreReward);
+
+            if (dealt > 0)
+            {
+                OnEnemyDamagedInternal(enemy, proj.OwnerSlot, dealt, wasKilled, scoreReward);
+            }
+        }
+    }
+
     private void ResolveProjectileEnemyAndGeneratorCollisions()
     {
         IReadOnlyList<SimProjectile> projectiles = Projectiles.Projectiles;
@@ -3810,6 +3901,8 @@ public sealed class GameSimulation
                         OnEnemyDamagedInternal(enemy, proj.OwnerSlot, dealt, wasKilled, scoreReward);
                     }
 
+                    ApplyProjectileSplashDamage(proj, proj.Position, excludeEnemyId: enemy.Id);
+
                     if (proj.PiercesEnemies)
                     {
                         proj.TryRegisterEnemyHit(enemy.Id);
@@ -3841,6 +3934,7 @@ public sealed class GameSimulation
                 {
                     ApplyGeneratorHitInternal(gen, proj.Damage, proj.OwnerSlot);
                     Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: (int)gen.Id);
+                    ApplyProjectileSplashDamage(proj, proj.Position);
                     break;
                 }
             }
@@ -3942,6 +4036,7 @@ public sealed class GameSimulation
 
                     ApplyDamageToHero(h, damageToHero, ignoreArmor: false, sourceSlot: proj.OwnerSlot);
                     Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: h);
+                    ApplyProjectileSplashDamage(proj, proj.Position);
                     break;
                 }
             }
@@ -3982,7 +4077,7 @@ public sealed class GameSimulation
     {
         Vector2 origin = hero.Position + aimDir * (hero.CollisionRadius + 0.32f);
 
-        // Malachar's shoulder imp spits his Imp-Fire Bolts from his trailing shoulder side.
+        // Malachar casts his Fireballs slightly off his shoulder side.
         if (hero.HeroClass == HeroClass.Malachar)
         {
             float impSideX = aimDir.X >= 0.0f ? -0.34f : 0.34f;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Combat;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Entities;
@@ -47,6 +48,8 @@ public sealed class HeroProfile
     public float ShotCooldown { get; }
     public float ShotRadius { get; }
     public float ShotLifetime { get; }
+    public float ShotSplashRadius { get; }
+    public float ShotSplashDamageFraction { get; }
     public int MeleeDamage { get; }
     public float MeleeRange { get; }
     public float MeleeAttackRange { get; }
@@ -125,6 +128,8 @@ public sealed class HeroProfile
         float staminaRegenPerSecond,
         bool attackSpriteFacesLeft = false,
         float shotDamageMultiplier = 1.0f,
+        float shotSplashRadius = 0.0f,
+        float shotSplashDamageFraction = 0.0f,
         string? idleBackSpritePath = null,
         string? idleSideSpritePath = null,
         string? walk1SpritePath = null,
@@ -164,6 +169,8 @@ public sealed class HeroProfile
         ShotCooldown = 0.52f - (shotSpeedStat - 1) * 0.085f;
         ShotRadius = shotRadius;
         ShotLifetime = shotLifetime;
+        ShotSplashRadius = MathF.Max(0.0f, shotSplashRadius);
+        ShotSplashDamageFraction = Math.Clamp(shotSplashDamageFraction, 0.0f, 1.0f);
 
         MeleeDamage = 5 + meleeStat * 7;
         MeleeRange = 1.55f + meleeStat * 0.22f;
@@ -346,8 +353,8 @@ public static class HeroData
         meleeStat: 1,
         magicStat: 5,
         moveSpeedStat: 3,
-        projectileKind: ProjectileKind.ImpFireBolt,
-        shotRadius: 0.25f,
+        projectileKind: ProjectileKind.Fireball,
+        shotRadius: 0.28f,
         shotLifetime: 1.50f,
         meleeArcHalfAngleDegrees: 36.0f,
         meleeCooldown: 0.42f,
@@ -367,6 +374,8 @@ public static class HeroData
         meleeStaminaCost: 16.0f,
         staminaRegenPerSecond: 16.0f,
         shotDamageMultiplier: 1.20f,
+        shotSplashRadius: DungeonMap.TileSize,
+        shotSplashDamageFraction: 0.50f,
         idleBackSpritePath: "res://assets/sprites/heroes/malachar_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/malachar_side.png",
         walk1SpritePath: "res://assets/sprites/heroes/malachar_walk_1.png",

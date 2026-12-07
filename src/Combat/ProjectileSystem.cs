@@ -12,7 +12,7 @@ public enum ProjectileKind : byte
 {
     TuskSpear = 0,
     StoneShard = 1,
-    ImpFireBolt = 2,
+    Fireball = 2,
     PoisonedDagger = 3,
     ImpTurretBolt = 4,
     EnemyFireball = 5,
@@ -95,7 +95,9 @@ public readonly record struct ProjectileSpawnRequest(
     float InitialVerticalVelocity = 0.0f,
     float Gravity = 0.0f,
     int RemainingBounces = 0,
-    bool PiercesEnemies = false);
+    bool PiercesEnemies = false,
+    float SplashRadius = 0.0f,
+    float SplashDamageFraction = 0.0f);
 
 /// <summary>
 /// Deterministic simulation state for a single active projectile.
@@ -126,6 +128,10 @@ public sealed class SimProjectile
     // Amulet modifiers (Mirror Rune bounces, Inferno Sigil enemy piercing).
     public int RemainingBounces { get; internal set; }
     public bool PiercesEnemies { get; internal set; }
+
+    // Area-of-effect splash parameters (e.g. Malachar's Fireball).
+    public float SplashRadius { get; internal set; }
+    public float SplashDamageFraction { get; internal set; }
     private HashSet<uint>? _hitEnemyIds;
 
     public bool HasHitEnemy(uint enemyId)
@@ -231,6 +237,10 @@ public sealed class ProjectileSystem
         float initialHeight = float.IsFinite(request.InitialHeight) ? MathF.Max(0.0f, request.InitialHeight) : 0.0f;
         float verticalVel = float.IsFinite(request.InitialVerticalVelocity) ? request.InitialVerticalVelocity : 0.0f;
         float gravity = float.IsFinite(request.Gravity) ? MathF.Max(0.0f, request.Gravity) : 0.0f;
+        float splashRadius = float.IsFinite(request.SplashRadius) ? MathF.Max(0.0f, request.SplashRadius) : 0.0f;
+        float splashFraction = float.IsFinite(request.SplashDamageFraction)
+            ? Math.Clamp(request.SplashDamageFraction, 0.0f, 1.0f)
+            : 0.0f;
 
         var projectile = new SimProjectile(_nextId++)
         {
@@ -252,6 +262,8 @@ public sealed class ProjectileSystem
             Gravity = gravity,
             RemainingBounces = Math.Max(0, request.RemainingBounces),
             PiercesEnemies = request.PiercesEnemies,
+            SplashRadius = splashRadius,
+            SplashDamageFraction = splashFraction,
         };
 
         _projectiles.Add(projectile);
