@@ -184,7 +184,7 @@ public static class EnemyData
         moveSpeed: 4.35f,
         baseContactDamage: 28,
         baseRangedDamage: 0,
-        attackCooldown: 0.0f,
+        attackCooldown: 0.85f,
         rangedCooldown: 0.0f,
         rangedRange: 0.0f,
         fleeRadius: 0.0f,
@@ -1216,10 +1216,8 @@ public sealed class EnemySystem
             switch (enemy.Kind)
             {
                 case EnemyKind.Wraith:
-                    StepWraith(enemy, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
-                    break;
-
                 case EnemyKind.Ghoul:
+                case EnemyKind.CultistShade:
                     StepMeleeChaser(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
@@ -1229,10 +1227,6 @@ public sealed class EnemySystem
 
                 case EnemyKind.GoblinBomber:
                     StepGoblinBomber(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
-                    break;
-
-                case EnemyKind.CultistShade:
-                    StepMeleeChaser(enemy, profile, targetHero, actionDt, bounds, simulation, hasCameraFocus, cameraFocus);
                     break;
 
                 case EnemyKind.Reaper:
@@ -1505,40 +1499,6 @@ public sealed class EnemySystem
         spawnPos = ClampToBounds(desiredSpawnPos, bounds, projectileRadius + 0.02f);
         DungeonMap? map = simulation.CurrentMap;
         return map == null || map.HasProjectileLineOfSight(enemyPos, spawnPos, projectileRadius);
-    }
-
-    private static void StepWraith(
-        SimEnemyState enemy,
-        SimHeroState targetHero,
-        float dt,
-        Rect2 bounds,
-        GameSimulation simulation,
-        bool hasCameraFocus,
-        Vector2 cameraFocus)
-    {
-        Vector2 toHero = targetHero.Position - enemy.Position;
-        float distSq = toHero.LengthSquared();
-        float contactDist = enemy.CollisionRadius + targetHero.CollisionRadius;
-
-        if (distSq > DirectionEpsilonSq)
-        {
-            Vector2 dir = toHero / MathF.Sqrt(distSq);
-            enemy.FacingDirection = dir;
-            enemy.Position = ClampToBounds(enemy.Position + dir * (enemy.MoveSpeed * dt), bounds, enemy.CollisionRadius);
-            enemy.IsMoving = true;
-            enemy.WalkTime = (enemy.WalkTime + dt * 10.5f) % Mathf.Tau;
-        }
-
-        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= contactDist * contactDist
-            && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
-        {
-            simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
-            enemy.Health = 0;
-            enemy.IsAlive = false;
-            enemy.IsMoving = false;
-            enemy.Venom.Clear();
-            simulation.OnEnemyVanishedInternal(enemy);
-        }
     }
 
     private static void StepMeleeChaser(
