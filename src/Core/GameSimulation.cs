@@ -154,6 +154,7 @@ public sealed class SimHeroState
     public int Gold { get; internal set; }
 
     public float FireCooldown { get; internal set; }
+    public float ShoulderImpCooldown { get; internal set; }
     public float MeleeCooldown { get; internal set; }
     public float AttackPoseTimer { get; internal set; }
     public float MeleeSwingTimer { get; internal set; }
@@ -507,6 +508,7 @@ public sealed class GameSimulation
                 hero.HasSoulAnkh = false;
                 hero.Potions = Math.Min(profile.StartingPotions, hero.CarryCapacity);
                 hero.FireCooldown = 0.0f;
+                hero.ShoulderImpCooldown = 0.0f;
                 hero.MeleeCooldown = 0.0f;
                 hero.AttackPoseTimer = 0.0f;
                 hero.MeleeSwingTimer = 0.0f;
@@ -644,6 +646,7 @@ public sealed class GameSimulation
         hero.Score = 0;
         hero.Gold = 0;
         hero.FireCooldown = 0.0f;
+        hero.ShoulderImpCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
@@ -689,6 +692,7 @@ public sealed class GameSimulation
         hero.RefillResources();
         hero.IsAlive = hero.IsActive;
         hero.FireCooldown = 0.0f;
+        hero.ShoulderImpCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
@@ -729,6 +733,7 @@ public sealed class GameSimulation
         hero.TeleporterCooldown = 0.0f;
         hero.IsOnTeleporterPad = false;
         hero.FireCooldown = 0.0f;
+        hero.ShoulderImpCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
@@ -1890,6 +1895,7 @@ public sealed class GameSimulation
         hero.MagicRegenDelay = 0.0f;
         hero.StaminaRegenDelay = 0.0f;
         hero.FireCooldown = 0.0f;
+        hero.ShoulderImpCooldown = 0.0f;
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
@@ -2209,6 +2215,7 @@ public sealed class GameSimulation
         fallenHero.TeleporterCooldown = 0.0f;
         fallenHero.IsOnTeleporterPad = false;
         fallenHero.FireCooldown = 0.0f;
+        fallenHero.ShoulderImpCooldown = 0.0f;
         fallenHero.MeleeCooldown = 0.0f;
         fallenHero.AttackPoseTimer = 0.0f;
         fallenHero.MeleeSwingTimer = 0.0f;
@@ -2283,6 +2290,7 @@ public sealed class GameSimulation
             bool wasBlinkStoneActive = hero.IsBlinkStoneActive;
 
             hero.FireCooldown = MathF.Max(0.0f, hero.FireCooldown - FixedDelta);
+            hero.ShoulderImpCooldown = MathF.Max(0.0f, hero.ShoulderImpCooldown - FixedDelta);
             hero.MeleeCooldown = MathF.Max(0.0f, hero.MeleeCooldown - FixedDelta);
             hero.AttackPoseTimer = MathF.Max(0.0f, hero.AttackPoseTimer - FixedDelta);
             hero.MeleeSwingTimer = MathF.Max(0.0f, hero.MeleeSwingTimer - FixedDelta);
@@ -2509,6 +2517,7 @@ public sealed class GameSimulation
         ResolveFloorPickups();
         StepSoulStones();
         Potions.StepImpTurrets(FixedDelta, Projectiles, TurretTargetProvider);
+        StepMalacharShoulderImp();
         Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng, CurrentMap);
         Enemies.Step(FixedDelta, this);
 
@@ -4114,7 +4123,7 @@ public sealed class GameSimulation
                 && pe.OwnerSlot >= 0
                 && pe.OwnerSlot < MaxPlayers
                 ? _heroes[pe.OwnerSlot].HeroClass
-                : HeroClass.Grokk;
+                : (pe.OwnerKind == ProjectileOwnerKind.ImpTurret ? HeroClass.Malachar : HeroClass.Grokk);
 
             _events.Add(new SimEvent(
                 SimEventKind.ProjectileImpacted,
@@ -4127,6 +4136,138 @@ public sealed class GameSimulation
                 ProjectileKind: pe.Kind,
                 ImpactReason: pe.ImpactReason));
         }
+    }
+
+    private void StepMalacharShoulderImp()
+    {
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            SimHeroState hero = _heroes[i];
+            if (!hero.IsActive || !hero.IsAlive || hero.HeroClass != HeroClass.Malachar)
+            {
+                continue;
+            }
+
+            if (hero.ShoulderImpCooldown > 0.0f)
+            {
+                continue;
+            }
+
+            Vector2 impOrigin = ComputeShoulderImpOrigin(hero);
+            if (!TryFindRandomOnScreenShoulderImpTarget(impOrigin, out Vector2 targetPos))
+            {
+                continue;
+            }
+
+            Vector2 toTarget = targetPos - impOrigin;
+            if (toTarget.LengthSquared() <= 0.000001f)
+            {
+                continue;
+            }
+
+            Vector2 fireDir = NormalizeSafe(toTarget);
+            Vector2 spawnOrigin = impOrigin + fireDir * 0.24f;
+            float clampMargin = MathF.Max(0.10f, PotionConstants.ShoulderImpShotRadius + 0.01f);
+            spawnOrigin = ClampToPlayableBounds(spawnOrigin, clampMargin);
+            if (CurrentMap != null
+                && !CurrentMap.IsWalkableWorldPosition(spawnOrigin, PotionConstants.ShoulderImpShotRadius, ignoresInteriorWalls: false))
+            {
+                spawnOrigin = impOrigin;
+            }
+
+            int heroShotDamage = GetHeroShotDamage(hero, HeroData.Malachar);
+            int impDamage = Math.Max(
+                1,
+                (int)MathF.Round(heroShotDamage * PotionConstants.ShoulderImpDamageFraction, MidpointRounding.AwayFromZero));
+
+            Projectiles.Spawn(new ProjectileSpawnRequest(
+                Kind: ProjectileKind.ImpFelBolt,
+                OwnerKind: ProjectileOwnerKind.ImpTurret,
+                OwnerSlot: hero.SlotIndex,
+                Origin: spawnOrigin,
+                Direction: fireDir,
+                Speed: PotionConstants.ShoulderImpShotSpeed,
+                Radius: PotionConstants.ShoulderImpShotRadius,
+                Damage: impDamage,
+                Lifetime: PotionConstants.ShoulderImpShotLifetime,
+                AppliesVenom: false,
+                InitialHeight: PotionConstants.ShoulderImpSpawnHeight,
+                SplashRadius: 0.0f,
+                SplashDamageFraction: 0.0f));
+
+            hero.ShoulderImpCooldown = PotionConstants.ShoulderImpFireInterval;
+
+            _events.Add(new SimEvent(
+                SimEventKind.ProjectileSpawned,
+                SourceSlot: hero.SlotIndex,
+                TargetSlot: -1,
+                Position: spawnOrigin,
+                Direction: fireDir,
+                Value: impDamage,
+                HeroClass: HeroClass.Malachar,
+                ProjectileKind: ProjectileKind.ImpFelBolt));
+        }
+    }
+
+    private Vector2 ComputeShoulderImpOrigin(SimHeroState hero)
+    {
+        float sideX = hero.AimDirection.X < -0.1f ? 0.56f : -0.56f;
+        Vector2 candidate = hero.Position + new Vector2(sideX, -0.10f);
+        float clampMargin = MathF.Max(0.10f, PotionConstants.ShoulderImpShotRadius + 0.01f);
+        candidate = ClampToPlayableBounds(candidate, clampMargin);
+
+        if (CurrentMap != null
+            && !CurrentMap.IsWalkableWorldPosition(candidate, PotionConstants.ShoulderImpShotRadius, ignoresInteriorWalls: false))
+        {
+            return ClampToPlayableBounds(hero.Position, clampMargin);
+        }
+
+        return candidate;
+    }
+
+    private bool TryFindRandomOnScreenShoulderImpTarget(Vector2 origin, out Vector2 targetPosition)
+    {
+        targetPosition = Vector2.Zero;
+        if (!TryComputeCameraFocus(out Vector2 cameraFocus))
+        {
+            return false;
+        }
+
+        IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
+        int matchCount = 0;
+
+        for (int i = 0; i < enemies.Count; i++)
+        {
+            SimEnemyState enemy = enemies[i];
+            if (!enemy.IsAlive || enemy.IsInvisible || enemy.Kind == EnemyKind.Reaper)
+            {
+                continue;
+            }
+
+            if (EnemyData.GetProfile(enemy.Kind).IsUnkillable)
+            {
+                continue;
+            }
+
+            if (!IsPositionOnScreen(enemy.Position, cameraFocus))
+            {
+                continue;
+            }
+
+            if (CurrentMap != null
+                && !CurrentMap.HasProjectileLineOfSight(origin, enemy.Position, PotionConstants.ShoulderImpShotRadius))
+            {
+                continue;
+            }
+
+            matchCount++;
+            if (matchCount == 1 || Rng.NextInt(0, matchCount) == 0)
+            {
+                targetPosition = enemy.Position;
+            }
+        }
+
+        return matchCount > 0;
     }
 
     private Vector2 ComputeProjectileSpawnOrigin(SimHeroState hero, HeroProfile profile, Vector2 aimDir)

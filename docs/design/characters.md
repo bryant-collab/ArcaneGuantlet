@@ -59,7 +59,7 @@
 
 ### Demonologist (Wizard / Yellow)
 - **Look:** Hooded cultist in sulfur-yellow robes with a small imp familiar on one shoulder.
-- **Projectile:** Fireball. Hard-hitting ranged blast (+20% base shot damage bonus) that deals **50% splash damage** to all enemies within **1 tile** of impact.
+- **Projectile:** Fireball. Hard-hitting ranged blast (+20% base shot damage bonus) that deals **50% splash damage** to all enemies within **1.5 tiles** of impact.
 - **Melee:** Feeble staff jab. Very weak.
 - **Potion — Summon Pit:** A hellmouth opens and swallows the screen, the **strongest potion damage** in the game. A **stationary imp turret** stays behind for **8 seconds**, firing at the nearest enemy.
 - **Passive — Imp Fetch:** The shoulder imp auto-grabs **treasure within 1 tile**. It does not take keys, food, or potions, so those remain fair to share.

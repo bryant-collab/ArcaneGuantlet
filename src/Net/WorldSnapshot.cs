@@ -1010,7 +1010,7 @@ public sealed class WorldSnapshot
             snapshot.Projectiles.Add(new ProjectileSnapshot
             {
                 Id = id,
-                Kind = kindByte <= (byte)ProjectileKind.DragonBreath ? (ProjectileKind)kindByte : ProjectileKind.TuskSpear,
+                Kind = kindByte <= (byte)ProjectileKind.ImpFelBolt ? (ProjectileKind)kindByte : ProjectileKind.TuskSpear,
                 OwnerKind = ownerKindByte <= (byte)ProjectileOwnerKind.ImpTurret ? (ProjectileOwnerKind)ownerKindByte : ProjectileOwnerKind.Hero,
                 OwnerSlot = (sbyte)Math.Clamp((int)ownerSlot, -1, GameSimulation.MaxPlayers - 1),
                 Position = pos,

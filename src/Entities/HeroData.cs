@@ -374,7 +374,7 @@ public static class HeroData
         meleeStaminaCost: 16.0f,
         staminaRegenPerSecond: 16.0f,
         shotDamageMultiplier: 1.20f,
-        shotSplashRadius: DungeonMap.TileSize,
+        shotSplashRadius: DungeonMap.TileSize * 1.5f,
         shotSplashDamageFraction: 0.50f,
         idleBackSpritePath: "res://assets/sprites/heroes/malachar_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/malachar_side.png",

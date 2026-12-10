@@ -19,6 +19,7 @@ public enum ProjectileKind : byte
     GoblinBomb = 6,
     EnemyHexBolt = 7,
     DragonBreath = 8,
+    ImpFelBolt = 9,
 }
 
 /// <summary>

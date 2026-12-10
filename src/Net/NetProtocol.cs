@@ -745,7 +745,7 @@ public static class NetProtocol
                 Direction: dir,
                 Value: val,
                 HeroClass: SanitizeHeroClass(heroClassByte),
-                ProjectileKind: projKindByte <= (byte)ProjectileKind.DragonBreath ? (ProjectileKind)projKindByte : ProjectileKind.TuskSpear,
+                ProjectileKind: projKindByte <= (byte)ProjectileKind.ImpFelBolt ? (ProjectileKind)projKindByte : ProjectileKind.TuskSpear,
                 ImpactReason: impactReasonByte <= (byte)ProjectileImpactReason.GroundImpact ? (ProjectileImpactReason)impactReasonByte : ProjectileImpactReason.None,
                 EnemyKind: enemyKindByte <= (byte)EnemyKind.BoneDragon ? (EnemyKind)enemyKindByte : EnemyKind.Ghoul,
                 GeneratorKind: genKindByte <= (byte)GeneratorKind.BlackObelisk ? (GeneratorKind)genKindByte : GeneratorKind.BonePile));

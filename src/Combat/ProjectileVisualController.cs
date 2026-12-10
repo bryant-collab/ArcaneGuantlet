@@ -414,6 +414,23 @@ public partial class ProjectileVisualController : Node3D
                     useChips: false);
                 break;
 
+            case ProjectileKind.ImpFelBolt:
+                SpawnFlash(impactPos, new Color(0.62f, 1.00f, 0.40f, 0.94f), 0.24f, 0.68f, 0.11f);
+                SpawnBurstParticles(
+                    impactPos,
+                    count: 6,
+                    colorA: new Color(0.70f, 1.00f, 0.42f, 0.95f),
+                    colorB: new Color(0.14f, 0.88f, 0.24f, 0.90f),
+                    minSpeed: 1.8f,
+                    maxSpeed: 4.2f,
+                    upBias: 1.6f,
+                    gravity: 5.0f,
+                    duration: 0.22f,
+                    startScale: 0.20f,
+                    endScale: 0.03f,
+                    useChips: false);
+                break;
+
             case ProjectileKind.PoisonedDagger:
                 SpawnFlash(impactPos, impactColor, 0.30f, 0.84f, 0.12f);
                 SpawnBurstParticles(
@@ -449,6 +466,7 @@ public partial class ProjectileVisualController : Node3D
             ProjectileKind.StoneShard => new Color(0.56f, 0.84f, 1.00f, 0.88f),
             ProjectileKind.Fireball => new Color(1.00f, 0.48f, 0.12f, 0.94f),
             ProjectileKind.ImpTurretBolt => new Color(1.00f, 0.60f, 0.16f, 0.90f),
+            ProjectileKind.ImpFelBolt => new Color(0.28f, 0.98f, 0.34f, 0.92f),
             ProjectileKind.PoisonedDagger => new Color(0.34f, 0.98f, 0.44f, 0.90f),
             ProjectileKind.EnemyFireball => new Color(1.00f, 0.42f, 0.10f, 0.92f),
             ProjectileKind.GoblinBomb => new Color(1.00f, 0.68f, 0.20f, 0.92f),
@@ -503,6 +521,17 @@ public partial class ProjectileVisualController : Node3D
             Intensity: 1.90f,
             ScrollSpeed: 9.5f,
             StreakFreq: 6.5f);
+
+        _trailStyles[ProjectileKind.ImpFelBolt] = new TrailStyle(
+            Enabled: true,
+            MaxPoints: 9,
+            HalfWidth: 0.10f,
+            PointLifetime: 0.14f,
+            HeadColor: new Color(0.56f, 1.00f, 0.38f, 0.88f),
+            TailColor: new Color(0.06f, 0.64f, 0.16f, 0.00f),
+            Intensity: 1.85f,
+            ScrollSpeed: 10.5f,
+            StreakFreq: 7.0f);
 
         _trailStyles[ProjectileKind.PoisonedDagger] = new TrailStyle(
             Enabled: true,
@@ -636,6 +665,12 @@ public partial class ProjectileVisualController : Node3D
                 baseEnergy = 0.95f;
                 break;
 
+            case ProjectileKind.ImpFelBolt:
+                color = new Color(0.24f, 0.98f, 0.32f);
+                range = 2.4f;
+                baseEnergy = 0.72f;
+                break;
+
             case ProjectileKind.StoneShard:
                 color = new Color(0.32f, 0.62f, 1.00f);
                 range = 2.8f;
@@ -729,11 +764,17 @@ public partial class ProjectileVisualController : Node3D
             }
 
             case ProjectileKind.ImpTurretBolt:
+            case ProjectileKind.ImpFelBolt:
             {
                 entry.SpinPhase = (entry.SpinPhase + dt * 16.0f) % Mathf.Tau;
                 entry.Root.Rotation = new Vector3(0.0f, yaw, 0.0f);
                 float pulse = 1.0f + 0.08f * MathF.Sin(entry.SpinPhase * 1.6f);
                 entry.BodyPivot.Scale = Vector3.One * pulse;
+                if (entry.OuterFlameMesh != null)
+                {
+                    entry.OuterFlameMesh.Rotation = new Vector3(entry.SpinPhase * 1.1f, -entry.SpinPhase * 0.8f, 0.0f);
+                }
+
                 if (entry.OrbitPivot != null)
                 {
                     entry.OrbitPivot.Rotation = new Vector3(entry.SpinPhase * 2.1f, 0.0f, 0.0f);
@@ -951,6 +992,9 @@ public partial class ProjectileVisualController : Node3D
             case ProjectileKind.ImpTurretBolt:
                 interval = 0.050f;
                 break;
+            case ProjectileKind.ImpFelBolt:
+                interval = 0.055f;
+                break;
             case ProjectileKind.TuskSpear:
                 interval = 0.075f;
                 break;
@@ -1001,6 +1045,21 @@ public partial class ProjectileVisualController : Node3D
                     duration: 0.22f,
                     startScale: 0.50f,
                     endScale: 0.05f,
+                    useChip: false);
+                break;
+
+            case ProjectileKind.ImpFelBolt:
+                SpawnSingleParticle(
+                    spawnPos,
+                    velocity: new Vector3(jitterX * 1.6f, 0.85f, jitterZ * 1.6f),
+                    angularVelocity: Vector3.Zero,
+                    gravity: -0.25f,
+                    color: (seed & 1) == 0
+                        ? new Color(0.62f, 1.00f, 0.38f, 0.92f)
+                        : new Color(0.16f, 0.88f, 0.24f, 0.86f),
+                    duration: 0.20f,
+                    startScale: 0.42f,
+                    endScale: 0.04f,
                     useChip: false);
                 break;
 
@@ -1574,6 +1633,7 @@ public partial class ProjectileVisualController : Node3D
             ProjectileKind.StoneShard => BuildStoneShardParts(),
             ProjectileKind.Fireball => BuildFireballParts(),
             ProjectileKind.ImpTurretBolt => BuildImpTurretBoltParts(),
+            ProjectileKind.ImpFelBolt => BuildImpFelBoltParts(),
             ProjectileKind.PoisonedDagger => BuildPoisonedDaggerParts(),
             ProjectileKind.EnemyFireball => BuildEnemyFireballParts(),
             ProjectileKind.GoblinBomb => BuildGoblinBombParts(),
@@ -1930,6 +1990,80 @@ public partial class ProjectileVisualController : Node3D
                 new SphereMesh { Radius = 0.05f, Height = 0.10f, RadialSegments = 6, Rings = 4 },
                 sparkMat,
                 new Vector3(0.0f, 0.22f, 0.16f),
+                Vector3.Zero,
+                Vector3.One,
+                IsOrbitPart: true),
+        ];
+    }
+
+    private ProjectileVisualPart[] BuildImpFelBoltParts()
+    {
+        Material coreMat = CreateFireballMaterial(
+            coreColor: new Color(0.80f, 1.00f, 0.48f, 1.0f),
+            midColor: new Color(0.22f, 0.96f, 0.28f, 1.0f),
+            edgeColor: new Color(0.04f, 0.48f, 0.12f, 1.0f),
+            emissionStrength: 2.6f,
+            scrollSpeed: 8.5f,
+            noiseScale: 6.0f,
+            displaceAmount: 0.036f,
+            alphaClip: 0.0f,
+            baseAlpha: 1.0f,
+            tailFade: 0.0f);
+
+        Material outerShellMat = CreateFireballMaterial(
+            coreColor: new Color(0.58f, 1.00f, 0.36f, 1.0f),
+            midColor: new Color(0.14f, 0.88f, 0.22f, 1.0f),
+            edgeColor: new Color(0.03f, 0.36f, 0.08f, 1.0f),
+            emissionStrength: 1.9f,
+            scrollSpeed: 10.0f,
+            noiseScale: 6.5f,
+            displaceAmount: 0.045f,
+            alphaClip: 0.36f,
+            baseAlpha: 0.78f,
+            tailFade: 0.0f);
+
+        Material tailMat = CreateFireballMaterial(
+            coreColor: new Color(0.56f, 1.00f, 0.38f, 1.0f),
+            midColor: new Color(0.14f, 0.84f, 0.20f, 1.0f),
+            edgeColor: new Color(0.03f, 0.38f, 0.08f, 1.0f),
+            emissionStrength: 1.8f,
+            scrollSpeed: 10.0f,
+            noiseScale: 6.0f,
+            displaceAmount: 0.038f,
+            alphaClip: 0.32f,
+            baseAlpha: 0.86f,
+            tailFade: 1.0f);
+
+        StandardMaterial3D sparkMat = CreateStandardMaterial(
+            new Color(0.76f, 1.00f, 0.50f),
+            new Color(0.24f, 0.96f, 0.32f),
+            2.4f);
+
+        return
+        [
+            new ProjectileVisualPart(
+                new SphereMesh { Radius = 0.13f, Height = 0.26f, RadialSegments = 12, Rings = 8 },
+                coreMat,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.One),
+            new ProjectileVisualPart(
+                new SphereMesh { Radius = 0.19f, Height = 0.38f, RadialSegments = 12, Rings = 8 },
+                outerShellMat,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.One,
+                IsOuterFlame: true),
+            new ProjectileVisualPart(
+                new CylinderMesh { TopRadius = 0.12f, BottomRadius = 0.01f, Height = 0.42f, RadialSegments = 10, Rings = 4 },
+                tailMat,
+                new Vector3(-0.24f, 0.0f, 0.0f),
+                new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
+                Vector3.One),
+            new ProjectileVisualPart(
+                new SphereMesh { Radius = 0.038f, Height = 0.076f, RadialSegments = 6, Rings = 4 },
+                sparkMat,
+                new Vector3(0.0f, 0.15f, 0.12f),
                 Vector3.Zero,
                 Vector3.One,
                 IsOrbitPart: true),

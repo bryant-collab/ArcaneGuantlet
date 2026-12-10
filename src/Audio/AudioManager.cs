@@ -580,6 +580,9 @@ public partial class AudioManager : Node
             case ProjectileKind.ImpTurretBolt:
                 PlaySfx(SfxId.ImpFire, volumeDb: -5.5f, pitchScale: 1.18f);
                 break;
+            case ProjectileKind.ImpFelBolt:
+                PlaySfx(SfxId.ImpFire, volumeDb: -8.5f, pitchScale: 1.38f);
+                break;
             case ProjectileKind.EnemyFireball:
                 PlaySfx(SfxId.ImpFire, volumeDb: -4.5f, pitchScale: 0.85f);
                 break;

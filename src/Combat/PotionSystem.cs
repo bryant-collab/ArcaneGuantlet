@@ -33,6 +33,14 @@ public static class PotionConstants
     /// <summary>Malachar's Imp Fetch range: 1 dungeon tile = 2.0 world units.</summary>
     public const float ImpFetchRange = 2.0f;
 
+    /// <summary>Malachar's passive shoulder imp auto-fires smaller green fel bolts at a random on-screen enemy.</summary>
+    public const float ShoulderImpFireInterval = 0.65f;
+    public const float ShoulderImpDamageFraction = 0.30f;
+    public const float ShoulderImpShotRadius = 0.16f;
+    public const float ShoulderImpShotSpeed = 15.5f;
+    public const float ShoulderImpShotLifetime = 1.35f;
+    public const float ShoulderImpSpawnHeight = 0.48f;
+
     public const float DefaultPickupRadius = 0.45f;
     public const float ImpTurretFireInterval = 0.45f;
     public const float ImpTurretMaxRange = 11.0f;
