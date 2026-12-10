@@ -617,7 +617,7 @@ public static class NetProtocol
     public static byte[] WriteClientInput(ReadOnlySpan<SequencedPlayerInput> recentInputs)
     {
         int count = Math.Clamp(recentInputs.Length, 0, MaxRedundantInputsPerPacket);
-        NetPacketWriter w = new(8 + count * 21);
+        NetPacketWriter w = new(8 + count * 22);
         w.WriteByte((byte)NetMessageType.ClientInput);
         w.WriteByte((byte)count);
         for (int i = 0; i < count; i++)
@@ -628,6 +628,7 @@ public static class NetProtocol
             w.WriteVector2(sanitized.Move);
             w.WriteVector2(sanitized.Aim);
             w.WriteByte((byte)sanitized.Buttons);
+            w.WriteByte((byte)sanitized.DropTarget);
         }
 
         return w.ToArray();
@@ -656,7 +657,8 @@ public static class NetProtocol
             if (!r.TryReadUInt32(out uint seq)
                 || !r.TryReadVector2(out Vector2 move)
                 || !r.TryReadVector2(out Vector2 aim)
-                || !r.TryReadByte(out byte buttons))
+                || !r.TryReadByte(out byte buttons)
+                || !r.TryReadByte(out byte dropTarget))
             {
                 return false;
             }
@@ -665,7 +667,7 @@ public static class NetProtocol
             {
                 outputBuffer[i] = new SequencedPlayerInput(
                     seq,
-                    new PlayerInput(move, aim, (InputButtons)buttons).Sanitize());
+                    new PlayerInput(move, aim, (InputButtons)buttons, (DropTargetKind)dropTarget).Sanitize());
             }
         }
 

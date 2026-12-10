@@ -154,6 +154,44 @@ public partial class GameHud : CanvasLayer
             GoldBright),
     ];
 
+    private static readonly CarriedItemDescriptor[] CarriedItemDescriptors =
+    [
+        new(
+            CarriedItemKind.BoneKey,
+            "Bone Key",
+            "CARRIED ITEM",
+            "Unlocks dungeon doors and treasure chests on contact. Shares carry capacity with Soul Vials.",
+            GoldBright),
+        new(
+            CarriedItemKind.SoulVial,
+            "Soul Vial",
+            "CONSUMABLE",
+            "Unleashes a screen-wide magic blast and triggers your hero's class effect. Can also be dropped for teammates or shot on the floor.",
+            new Color(0.44f, 0.78f, 1.00f, 1.0f)),
+    ];
+
+    private enum CarriedItemKind
+    {
+        BoneKey = 0,
+        SoulVial = 1,
+    }
+
+    private readonly record struct CarriedItemDescriptor(
+        CarriedItemKind Kind,
+        string DisplayName,
+        string Category,
+        string Description,
+        Color AccentColor);
+
+    private sealed class CarriedItemSlotWidgets
+    {
+        public required PanelContainer RowPanel { get; init; }
+        public required StyleBoxFlat RowStyle { get; init; }
+        public required Label CountLabel { get; init; }
+        public required Color AccentColor { get; init; }
+        public required CarriedItemKind Kind { get; init; }
+    }
+
     private enum AmuletSlotKind
     {
         ShadowCloak = 0,
@@ -303,6 +341,7 @@ public partial class GameHud : CanvasLayer
     private HeroClass? _lastLocalPortraitClass;
 
     // Keys & Potions panel (immediately to the left of Health orb)
+    private readonly CarriedItemSlotWidgets[] _carriedItemSlots = new CarriedItemSlotWidgets[CarriedItemDescriptors.Length];
     private Label? _localKeyCountLabel;
     private Label? _localVialCountLabel;
     private Label? _localCarryCapLabel;
@@ -316,7 +355,7 @@ public partial class GameHud : CanvasLayer
     // Permanent Items tray (immediately to the right of the orbs)
     private HBoxContainer? _permanentItemsRow;
 
-    // Hover tooltip for permanent upgrades, Soul Ankh relic, and timed amulets
+    // Hover tooltip for carried items, permanent upgrades, Soul Ankh relic, and timed amulets
     private PanelContainer? _itemTooltipPanel;
     private StyleBoxFlat? _itemTooltipStyle;
     private TextureRect? _itemTooltipIcon;
@@ -324,8 +363,12 @@ public partial class GameHud : CanvasLayer
     private Label? _itemTooltipCategoryLabel;
     private Label? _itemTooltipDescriptionLabel;
     private Label? _itemTooltipStatusLabel;
+    private Label? _itemTooltipHintLabel;
+    private int _hoveredCarriedItemIndex = -1;
     private int _hoveredPermanentSlotIndex = -1;
     private int _hoveredAmuletIndex = -1;
+    private readonly int[] _cachedCarriedItemCounts = new int[CarriedItemDescriptors.Length];
+    private int _cachedCarryCapacity = SimHeroState.BaseCarryCapacity;
     private readonly int[] _cachedPermanentItemCounts = new int[PermanentItemDescriptors.Length];
     private readonly float[] _cachedAmuletTimers = new float[AmuletDescriptors.Length];
 
@@ -398,6 +441,8 @@ public partial class GameHud : CanvasLayer
         _staminaMax = DefaultStaminaMax;
         _hasExplicitMagicValue = false;
         _hasExplicitStaminaValue = false;
+        Array.Clear(_cachedCarriedItemCounts);
+        _cachedCarryCapacity = SimHeroState.BaseCarryCapacity;
         Array.Clear(_cachedPermanentItemCounts);
         Array.Clear(_cachedAmuletTimers);
         ClearHoveredTooltip();
@@ -422,6 +467,40 @@ public partial class GameHud : CanvasLayer
         _staminaMax = MathF.Max(1.0f, max);
         _staminaCurrent = Mathf.Clamp(current, 0.0f, _staminaMax);
         _hasExplicitStaminaValue = true;
+    }
+
+    /// <summary>
+    /// Returns the specific toolbar item currently hovered by the mouse, or <see cref="DropTargetKind.Auto"/>
+    /// when not hovering over a droppable toolbar slot.
+    /// </summary>
+    public DropTargetKind GetHoveredDropTarget()
+    {
+        if (_hoveredCarriedItemIndex >= 0 && _hoveredCarriedItemIndex < CarriedItemDescriptors.Length)
+        {
+            return CarriedItemDescriptors[_hoveredCarriedItemIndex].Kind switch
+            {
+                CarriedItemKind.BoneKey => DropTargetKind.BoneKey,
+                CarriedItemKind.SoulVial => DropTargetKind.SoulVial,
+                _ => DropTargetKind.Auto,
+            };
+        }
+
+        if (_hoveredPermanentSlotIndex >= 0 && _hoveredPermanentSlotIndex < PermanentItemDescriptors.Length)
+        {
+            return PermanentItemDescriptors[_hoveredPermanentSlotIndex].Kind switch
+            {
+                PermanentItemKind.IronbarkDraught => DropTargetKind.IronbarkDraught,
+                PermanentItemKind.ArcaneDraught => DropTargetKind.ArcaneDraught,
+                PermanentItemKind.OgresDraught => DropTargetKind.OgresDraught,
+                PermanentItemKind.QuicksilverDraught => DropTargetKind.QuicksilverDraught,
+                PermanentItemKind.BerserkersDraught => DropTargetKind.BerserkersDraught,
+                PermanentItemKind.MulesSatchel => DropTargetKind.MulesSatchel,
+                PermanentItemKind.SoulAnkh => DropTargetKind.SoulAnkh,
+                _ => DropTargetKind.Auto,
+            };
+        }
+
+        return DropTargetKind.Auto;
     }
 
     /// <summary>
@@ -1423,8 +1502,13 @@ public partial class GameHud : CanvasLayer
         stack.AddThemeConstantOverride("separation", 5);
         panel.AddChild(stack);
 
-        _localKeyCountLabel = AddLabeledInventoryRow(stack, _boneKeyTexture, "KEYS", "0", 24);
-        _localVialCountLabel = AddLabeledInventoryRow(stack, _soulVialTexture, "VIALS", "1", 24);
+        _carriedItemSlots[0] = BuildCarriedItemRow(0, _boneKeyTexture, "0", 24);
+        stack.AddChild(_carriedItemSlots[0].RowPanel);
+        _localKeyCountLabel = _carriedItemSlots[0].CountLabel;
+
+        _carriedItemSlots[1] = BuildCarriedItemRow(1, _soulVialTexture, "1", 24);
+        stack.AddChild(_carriedItemSlots[1].RowPanel);
+        _localVialCountLabel = _carriedItemSlots[1].CountLabel;
 
         _localCarryCapLabel = CreateStyledLabel("1 / 10", 10, TextMuted, HorizontalAlignment.Center);
         stack.AddChild(_localCarryCapLabel);
@@ -1686,6 +1770,34 @@ public partial class GameHud : CanvasLayer
         _itemTooltipStatusLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _itemTooltipStatusLabel.CustomMinimumSize = new Vector2(228.0f, 0.0f);
         vbox.AddChild(_itemTooltipStatusLabel);
+
+        _itemTooltipHintLabel = CreateStyledLabel(string.Empty, 11, TextPrimary, HorizontalAlignment.Left);
+        _itemTooltipHintLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _itemTooltipHintLabel.CustomMinimumSize = new Vector2(228.0f, 0.0f);
+        _itemTooltipHintLabel.Visible = false;
+        vbox.AddChild(_itemTooltipHintLabel);
+    }
+
+    private void OnCarriedItemMouseEntered(int itemIndex)
+    {
+        if (itemIndex < 0 || itemIndex >= CarriedItemDescriptors.Length)
+        {
+            return;
+        }
+
+        _hoveredPermanentSlotIndex = -1;
+        _hoveredAmuletIndex = -1;
+        _hoveredCarriedItemIndex = itemIndex;
+        RefreshItemTooltip();
+    }
+
+    private void OnCarriedItemMouseExited(int itemIndex)
+    {
+        if (_hoveredCarriedItemIndex == itemIndex)
+        {
+            _hoveredCarriedItemIndex = -1;
+            RefreshItemTooltip();
+        }
     }
 
     private void OnPermanentSlotMouseEntered(int slotIndex)
@@ -1695,6 +1807,7 @@ public partial class GameHud : CanvasLayer
             return;
         }
 
+        _hoveredCarriedItemIndex = -1;
         _hoveredAmuletIndex = -1;
         _hoveredPermanentSlotIndex = slotIndex;
         RefreshItemTooltip();
@@ -1716,6 +1829,7 @@ public partial class GameHud : CanvasLayer
             return;
         }
 
+        _hoveredCarriedItemIndex = -1;
         _hoveredPermanentSlotIndex = -1;
         _hoveredAmuletIndex = amuletIndex;
         RefreshItemTooltip();
@@ -1732,6 +1846,7 @@ public partial class GameHud : CanvasLayer
 
     private void ClearHoveredTooltip()
     {
+        _hoveredCarriedItemIndex = -1;
         _hoveredPermanentSlotIndex = -1;
         _hoveredAmuletIndex = -1;
         if (_itemTooltipPanel != null)
@@ -1770,6 +1885,11 @@ public partial class GameHud : CanvasLayer
 
     private Control? GetHoveredTooltipAnchor()
     {
+        if (_hoveredCarriedItemIndex >= 0 && _hoveredCarriedItemIndex < _carriedItemSlots.Length)
+        {
+            return _carriedItemSlots[_hoveredCarriedItemIndex]?.RowPanel;
+        }
+
         if (_hoveredPermanentSlotIndex >= 0 && _hoveredPermanentSlotIndex < _permanentItemSlots.Length)
         {
             return _permanentItemSlots[_hoveredPermanentSlotIndex]?.SlotPanel;
@@ -1791,8 +1911,55 @@ public partial class GameHud : CanvasLayer
             || _itemTooltipTitleLabel == null
             || _itemTooltipCategoryLabel == null
             || _itemTooltipDescriptionLabel == null
-            || _itemTooltipStatusLabel == null)
+            || _itemTooltipStatusLabel == null
+            || _itemTooltipHintLabel == null)
         {
+            return;
+        }
+
+        if (_hoveredCarriedItemIndex >= 0 && _hoveredCarriedItemIndex < CarriedItemDescriptors.Length)
+        {
+            CarriedItemDescriptor desc = CarriedItemDescriptors[_hoveredCarriedItemIndex];
+            PanelContainer? anchor = _carriedItemSlots[_hoveredCarriedItemIndex]?.RowPanel;
+            if (anchor == null || !anchor.IsVisibleInTree())
+            {
+                _itemTooltipPanel.Visible = false;
+                return;
+            }
+
+            int count = _cachedCarriedItemCounts[_hoveredCarriedItemIndex];
+            int carriedTotal = _cachedCarriedItemCounts[0] + _cachedCarriedItemCounts[1];
+            bool owned = count > 0;
+            string dropKey = GetActionKeyDisplay(BindableAction.Drop, "G");
+
+            _itemTooltipIcon.Texture = desc.Kind == CarriedItemKind.BoneKey ? _boneKeyTexture : _soulVialTexture;
+            _itemTooltipIcon.Modulate = owned ? Colors.White : new Color(0.75f, 0.72f, 0.80f, 0.75f);
+            _itemTooltipTitleLabel.Text = desc.DisplayName;
+            _itemTooltipTitleLabel.AddThemeColorOverride("font_color", owned ? desc.AccentColor : GoldBright);
+            _itemTooltipCategoryLabel.Text = desc.Category;
+            _itemTooltipDescriptionLabel.Text = desc.Description;
+            _itemTooltipStatusLabel.Text = owned
+                ? $"Carried: x{count} ({carriedTotal}/{_cachedCarryCapacity} slots)"
+                : "None carried";
+            _itemTooltipStatusLabel.AddThemeColorOverride("font_color", owned ? GoldBright : TextMuted);
+
+            if (desc.Kind == CarriedItemKind.SoulVial)
+            {
+                string useKey = GetActionKeyDisplay(BindableAction.Potion, "Q");
+                _itemTooltipHintLabel.Text = $"Use [{useKey}]  •  Drop [{dropKey}]";
+            }
+            else
+            {
+                _itemTooltipHintLabel.Text = $"Drop [{dropKey}]";
+            }
+
+            _itemTooltipHintLabel.AddThemeColorOverride("font_color", owned ? TextPrimary : TextMuted);
+            _itemTooltipHintLabel.Visible = true;
+            _itemTooltipStyle.BorderColor = owned ? desc.AccentColor with { A = 0.94f } : GoldTrim;
+
+            _itemTooltipPanel.Visible = true;
+            _itemTooltipPanel.ResetSize();
+            PositionItemTooltip(anchor);
             return;
         }
 
@@ -1817,6 +1984,10 @@ public partial class GameHud : CanvasLayer
             _itemTooltipDescriptionLabel.Text = desc.Description;
             _itemTooltipStatusLabel.Text = BuildPermanentItemStatusText(desc.Kind, count);
             _itemTooltipStatusLabel.AddThemeColorOverride("font_color", owned ? GoldBright : TextMuted);
+            string dropKey = GetActionKeyDisplay(BindableAction.Drop, "G");
+            _itemTooltipHintLabel.Text = $"Drop [{dropKey}]";
+            _itemTooltipHintLabel.AddThemeColorOverride("font_color", owned ? TextPrimary : TextMuted);
+            _itemTooltipHintLabel.Visible = true;
             _itemTooltipStyle.BorderColor = owned ? desc.AccentColor with { A = 0.94f } : GoldTrim;
 
             _itemTooltipPanel.Visible = true;
@@ -1845,6 +2016,7 @@ public partial class GameHud : CanvasLayer
             _itemTooltipDescriptionLabel.Text = desc.Description;
             _itemTooltipStatusLabel.Text = $"Active: {remaining:0.0}s remaining";
             _itemTooltipStatusLabel.AddThemeColorOverride("font_color", GoldBright);
+            _itemTooltipHintLabel.Visible = false;
             _itemTooltipStyle.BorderColor = desc.AccentColor with { A = 0.94f };
 
             _itemTooltipPanel.Visible = true;
@@ -1854,6 +2026,27 @@ public partial class GameHud : CanvasLayer
         }
 
         _itemTooltipPanel.Visible = false;
+    }
+
+    private string GetActionKeyDisplay(BindableAction action, string fallback)
+    {
+        if (_keybinds == null)
+        {
+            return fallback;
+        }
+
+        ActionBindingPair pair = _keybinds.GetBindings(action);
+        if (!pair.Primary.IsEmpty)
+        {
+            return pair.Primary.GetDisplayName();
+        }
+
+        if (!pair.Secondary.IsEmpty)
+        {
+            return pair.Secondary.GetDisplayName();
+        }
+
+        return "Unbound";
     }
 
     private void PositionItemTooltip(Control anchor)
@@ -1932,21 +2125,42 @@ public partial class GameHud : CanvasLayer
         return $"Owned: x{count} (+{speedPct}% shot speed, +{ratePct}% fire rate)";
     }
 
-    private static Label AddLabeledInventoryRow(
-        VBoxContainer parent,
+    private CarriedItemSlotWidgets BuildCarriedItemRow(
+        int descriptorIndex,
         Texture2D? texture,
-        string tooltipName,
         string initialValue,
         int iconSizePx)
     {
+        CarriedItemDescriptor desc = CarriedItemDescriptors[descriptorIndex];
+
+        PanelContainer rowPanel = new()
+        {
+            Name = $"CarriedSlot_{desc.Kind}",
+            MouseFilter = Control.MouseFilterEnum.Pass,
+        };
+        int itemIdx = descriptorIndex;
+        rowPanel.MouseEntered += () => OnCarriedItemMouseEntered(itemIdx);
+        rowPanel.MouseExited += () => OnCarriedItemMouseExited(itemIdx);
+
+        StyleBoxFlat rowStyle = CreatePanelStyle(
+            new Color(0.0f, 0.0f, 0.0f, 0.0f),
+            new Color(0.0f, 0.0f, 0.0f, 0.0f),
+            borderWidthLeft: 1,
+            borderWidthTop: 1,
+            borderWidthRight: 1,
+            borderWidthBottom: 1,
+            cornerRadius: 4,
+            contentMarginH: 3,
+            contentMarginV: 1);
+        rowPanel.AddThemeStyleboxOverride("panel", rowStyle);
+
         HBoxContainer row = new()
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            TooltipText = tooltipName,
             Alignment = BoxContainer.AlignmentMode.Begin,
         };
         row.AddThemeConstantOverride("separation", 7);
-        parent.AddChild(row);
+        rowPanel.AddChild(row);
 
         TextureRect icon = new()
         {
@@ -1964,7 +2178,14 @@ public partial class GameHud : CanvasLayer
         countLabel.VerticalAlignment = VerticalAlignment.Center;
         row.AddChild(countLabel);
 
-        return countLabel;
+        return new CarriedItemSlotWidgets
+        {
+            RowPanel = rowPanel,
+            RowStyle = rowStyle,
+            CountLabel = countLabel,
+            AccentColor = desc.AccentColor,
+            Kind = desc.Kind,
+        };
     }
 
     private static Label AddCompactCounter(HBoxContainer parent, Texture2D? texture, string initialText, int iconSizePx)
@@ -2166,6 +2387,10 @@ public partial class GameHud : CanvasLayer
         }
 
         // Keys & Potions (left of Health orb)
+        _cachedCarriedItemCounts[0] = hero.Keys;
+        _cachedCarriedItemCounts[1] = hero.Potions;
+        _cachedCarryCapacity = hero.CarryCapacity;
+
         if (_localKeyCountLabel != null)
         {
             _localKeyCountLabel.Text = $"{hero.Keys}";
@@ -2174,6 +2399,24 @@ public partial class GameHud : CanvasLayer
         if (_localVialCountLabel != null)
         {
             _localVialCountLabel.Text = $"{hero.Potions}";
+        }
+
+        for (int i = 0; i < _carriedItemSlots.Length; i++)
+        {
+            CarriedItemSlotWidgets? carriedSlot = _carriedItemSlots[i];
+            if (carriedSlot == null)
+            {
+                continue;
+            }
+
+            bool hovered = _hoveredCarriedItemIndex == i;
+            bool owned = _cachedCarriedItemCounts[i] > 0;
+            carriedSlot.RowStyle.BorderColor = hovered
+                ? (owned ? GoldBright : GoldTrim)
+                : new Color(0.0f, 0.0f, 0.0f, 0.0f);
+            carriedSlot.RowStyle.BgColor = hovered
+                ? new Color(0.14f, 0.125f, 0.18f, 0.85f)
+                : new Color(0.0f, 0.0f, 0.0f, 0.0f);
         }
 
         if (_localCarryCapLabel != null)

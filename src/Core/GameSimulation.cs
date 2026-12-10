@@ -1413,7 +1413,9 @@ public sealed class GameSimulation
     }
 
     /// <summary>
-    /// Drops a carried item (Soul Vial or Bone Key) onto the floor slightly ahead of the hero.
+    /// Drops a carried item, permanent upgrade, or Soul Ankh relic onto the floor slightly ahead of the hero.
+    /// When <paramref name="preferredKind"/> is specified (e.g. hovering a toolbar slot), only that item type
+    /// is dropped. Otherwise falls back to Soul Vial then Bone Key.
     /// The dropper gets a short auto-pickup grace window so they do not immediately re-collect it,
     /// while teammates can grab it and anyone (including the dropper) can shoot a dropped Soul Vial immediately.
     /// </summary>
@@ -1427,21 +1429,51 @@ public sealed class GameSimulation
         }
 
         FloorPickupKind droppedKind;
+        bool spillExcessAfterDrop = false;
         if (preferredKind.HasValue)
         {
-            if (preferredKind.Value == FloorPickupKind.SoulVial && hero.Potions > 0)
+            switch (preferredKind.Value)
             {
-                droppedKind = FloorPickupKind.SoulVial;
-                hero.Potions--;
-            }
-            else if (preferredKind.Value == FloorPickupKind.BoneKey && hero.Keys > 0)
-            {
-                droppedKind = FloorPickupKind.BoneKey;
-                hero.Keys--;
-            }
-            else
-            {
-                return false;
+                case FloorPickupKind.SoulVial when hero.Potions > 0:
+                    droppedKind = FloorPickupKind.SoulVial;
+                    hero.Potions--;
+                    break;
+                case FloorPickupKind.BoneKey when hero.Keys > 0:
+                    droppedKind = FloorPickupKind.BoneKey;
+                    hero.Keys--;
+                    break;
+                case FloorPickupKind.UpgradeIronbarkDraught when hero.IronbarkStacks > 0:
+                    droppedKind = FloorPickupKind.UpgradeIronbarkDraught;
+                    hero.IronbarkStacks--;
+                    break;
+                case FloorPickupKind.UpgradeArcaneDraught when hero.ArcaneStacks > 0:
+                    droppedKind = FloorPickupKind.UpgradeArcaneDraught;
+                    hero.ArcaneStacks--;
+                    break;
+                case FloorPickupKind.UpgradeOgresDraught when hero.OgresStacks > 0:
+                    droppedKind = FloorPickupKind.UpgradeOgresDraught;
+                    hero.OgresStacks--;
+                    break;
+                case FloorPickupKind.UpgradeQuicksilverDraught when hero.QuicksilverStacks > 0:
+                    droppedKind = FloorPickupKind.UpgradeQuicksilverDraught;
+                    hero.QuicksilverStacks--;
+                    break;
+                case FloorPickupKind.UpgradeBerserkersDraught when hero.BerserkersStacks > 0:
+                    droppedKind = FloorPickupKind.UpgradeBerserkersDraught;
+                    hero.BerserkersStacks--;
+                    break;
+                case FloorPickupKind.UpgradeMulesSatchel when hero.MulesSatchelStacks > 0:
+                    droppedKind = FloorPickupKind.UpgradeMulesSatchel;
+                    hero.MulesSatchelStacks--;
+                    hero.BonusCarryCapacity = hero.MulesSatchelStacks * 5;
+                    spillExcessAfterDrop = true;
+                    break;
+                case FloorPickupKind.SoulAnkh when hero.HasSoulAnkh:
+                    droppedKind = FloorPickupKind.SoulAnkh;
+                    hero.HasSoulAnkh = false;
+                    break;
+                default:
+                    return false;
             }
         }
         else if (hero.Potions > 0)
@@ -1477,6 +1509,11 @@ public sealed class GameSimulation
             dropperSlot: slot,
             dropperGraceTimer: PotionConstants.DroppedPickupGraceDuration);
 
+        if (spillExcessAfterDrop)
+        {
+            SpillExcessInventoryInternal(hero);
+        }
+
         _events.Add(new SimEvent(
             SimEventKind.PickupDropped,
             SourceSlot: (int)droppedKind,
@@ -1487,6 +1524,23 @@ public sealed class GameSimulation
             HeroClass: hero.HeroClass));
 
         return true;
+    }
+
+    private static FloorPickupKind? MapDropTargetToPickupKind(DropTargetKind target)
+    {
+        return target switch
+        {
+            DropTargetKind.SoulVial => FloorPickupKind.SoulVial,
+            DropTargetKind.BoneKey => FloorPickupKind.BoneKey,
+            DropTargetKind.IronbarkDraught => FloorPickupKind.UpgradeIronbarkDraught,
+            DropTargetKind.ArcaneDraught => FloorPickupKind.UpgradeArcaneDraught,
+            DropTargetKind.OgresDraught => FloorPickupKind.UpgradeOgresDraught,
+            DropTargetKind.QuicksilverDraught => FloorPickupKind.UpgradeQuicksilverDraught,
+            DropTargetKind.BerserkersDraught => FloorPickupKind.UpgradeBerserkersDraught,
+            DropTargetKind.MulesSatchel => FloorPickupKind.UpgradeMulesSatchel,
+            DropTargetKind.SoulAnkh => FloorPickupKind.SoulAnkh,
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -2425,7 +2479,7 @@ public sealed class GameSimulation
             bool dropPressed = input.DropItem && (hero.LastButtons & InputButtons.Drop) == 0;
             if (dropPressed)
             {
-                TryDropCarriedItem(hero.SlotIndex);
+                TryDropCarriedItem(hero.SlotIndex, MapDropTargetToPickupKind(input.DropTarget));
             }
 
             if (input.IsFiring && hero.FireCooldown <= 0.0f && hero.Magic >= profile.ShotMagicCost)

@@ -18,17 +18,39 @@ public enum InputButtons : byte
 }
 
 /// <summary>
+/// Specific toolbar item targeted when pressing the Drop action, or <see cref="Auto"/>
+/// when not hovering over a toolbar slot.
+/// </summary>
+public enum DropTargetKind : byte
+{
+    Auto = 0,
+    SoulVial = 1,
+    BoneKey = 2,
+    IronbarkDraught = 3,
+    ArcaneDraught = 4,
+    OgresDraught = 5,
+    QuicksilverDraught = 6,
+    BerserkersDraught = 7,
+    MulesSatchel = 8,
+    SoulAnkh = 9,
+}
+
+/// <summary>
 /// Pure value-type input snapshot for one player on one deterministic simulation tick.
 /// Zero Godot Node dependencies; safe for host-authoritative network serialization.
 /// </summary>
-public readonly record struct PlayerInput(Vector2 Move, Vector2 Aim, InputButtons Buttons)
+public readonly record struct PlayerInput(
+    Vector2 Move,
+    Vector2 Aim,
+    InputButtons Buttons,
+    DropTargetKind DropTarget = DropTargetKind.Auto)
 {
     private const InputButtons ValidButtonMask =
         InputButtons.Fire | InputButtons.Melee | InputButtons.Potion | InputButtons.Drop;
 
     private const double MinAimLengthSquared = 0.0001;
 
-    public static readonly PlayerInput Empty = new(Vector2.Zero, Vector2.Zero, InputButtons.None);
+    public static readonly PlayerInput Empty = new(Vector2.Zero, Vector2.Zero, InputButtons.None, DropTargetKind.Auto);
 
     public bool IsFiring => (Buttons & InputButtons.Fire) != 0;
     public bool IsMelee => (Buttons & InputButtons.Melee) != 0;
@@ -38,7 +60,7 @@ public readonly record struct PlayerInput(Vector2 Move, Vector2 Aim, InputButton
     /// <summary>
     /// Returns a sanitized copy with non-finite components zeroed,
     /// Move clamped to length &lt;= 1.0, Aim normalized (or zero if below threshold),
-    /// and Buttons masked to valid flags.
+    /// Buttons masked to valid flags, and DropTarget validated.
     /// </summary>
     public PlayerInput Sanitize()
     {
@@ -70,6 +92,12 @@ public readonly record struct PlayerInput(Vector2 Move, Vector2 Aim, InputButton
             aim = Vector2.Zero;
         }
 
-        return new PlayerInput(move, aim, Buttons & ValidButtonMask);
+        InputButtons sanitizedButtons = Buttons & ValidButtonMask;
+        DropTargetKind sanitizedDropTarget = (sanitizedButtons & InputButtons.Drop) != 0
+            && DropTarget <= DropTargetKind.SoulAnkh
+            ? DropTarget
+            : DropTargetKind.Auto;
+
+        return new PlayerInput(move, aim, sanitizedButtons, sanitizedDropTarget);
     }
 }

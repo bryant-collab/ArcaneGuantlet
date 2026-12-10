@@ -48,12 +48,13 @@ public sealed class InputGatherer
     private bool _prevDropDown;
     private bool _latchedPotion;
     private bool _latchedDrop;
+    private DropTargetKind _latchedDropTarget = DropTargetKind.Auto;
 
     /// <summary>
     /// Polls per-frame edge-triggered buttons and tracks active aim mode (Mouse vs Gamepad).
     /// Call once per render frame in _Process before stepping the fixed-rate simulation.
     /// </summary>
-    public void PollFrameInputs(Viewport? viewport)
+    public void PollFrameInputs(Viewport? viewport, DropTargetKind hoveredDropTarget = DropTargetKind.Auto)
     {
         int activePad = ResolveActiveGamepadId();
 
@@ -68,6 +69,7 @@ public sealed class InputGatherer
         if (dropDown && !_prevDropDown)
         {
             _latchedDrop = true;
+            _latchedDropTarget = hoveredDropTarget;
         }
         _prevDropDown = dropDown;
 
@@ -136,9 +138,11 @@ public sealed class InputGatherer
             buttons |= InputButtons.Potion;
         }
 
+        DropTargetKind dropTarget = DropTargetKind.Auto;
         if (_latchedDrop)
         {
             buttons |= InputButtons.Drop;
+            dropTarget = _latchedDropTarget;
         }
 
         if (consumeLatchedEdges)
@@ -146,7 +150,7 @@ public sealed class InputGatherer
             ConsumeLatchedEdges();
         }
 
-        return new PlayerInput(move, aim, buttons).Sanitize();
+        return new PlayerInput(move, aim, buttons, dropTarget).Sanitize();
     }
 
     /// <summary>
@@ -156,6 +160,7 @@ public sealed class InputGatherer
     {
         _latchedPotion = false;
         _latchedDrop = false;
+        _latchedDropTarget = DropTargetKind.Auto;
     }
 
     private int ResolveActiveGamepadId()

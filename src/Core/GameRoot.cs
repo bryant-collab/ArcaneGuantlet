@@ -468,7 +468,8 @@ public partial class GameRoot : Node3D
         }
 
         int localSlot = ActiveLocalSlot;
-        InputGatherer.PollFrameInputs(GetViewport());
+        DropTargetKind hoveredDropTarget = Hud?.GetHoveredDropTarget() ?? DropTargetKind.Auto;
+        InputGatherer.PollFrameInputs(GetViewport(), hoveredDropTarget);
         HandleDebugHotkeys();
 
         double clampedDelta = Math.Clamp(delta, 0.0, MaxFrameDelta);
