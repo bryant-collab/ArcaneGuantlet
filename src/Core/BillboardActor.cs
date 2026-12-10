@@ -35,6 +35,11 @@ public partial class BillboardActor : Node3D
     private static readonly StringName ParamTierRimColor = new("tier_rim_color");
     private static readonly StringName ParamTierRimAmount = new("tier_rim_amount");
     private static readonly StringName ParamFlipH = new("flip_h");
+    private static readonly StringName ParamDeathTilt = new("death_tilt");
+    private static readonly StringName ParamDissolveAmount = new("dissolve_amount");
+    private static readonly StringName ParamDissolveEdgeColor = new("dissolve_edge_color");
+    private static readonly StringName ParamDissolveSeed = new("dissolve_seed");
+    private static readonly StringName ParamDissolveStyle = new("dissolve_style");
 
     private MeshInstance3D? _spriteMesh;
     private QuadMesh? _quadMesh;
@@ -48,6 +53,7 @@ public partial class BillboardActor : Node3D
     private Vector3 _manualSquashStretch = Vector3.One;
     private Vector3 _walkAnimScale = Vector3.One;
     private float _walkOffsetY;
+    private float _deathOffsetY;
     private float _hitFlashRemaining;
     private float _hitFlashDuration = 0.12f;
 
@@ -59,6 +65,11 @@ public partial class BillboardActor : Node3D
     private float _venomAmount;
     private float _shadowstepAmount;
     private float _invisShimmer;
+    private float _deathTilt;
+    private float _dissolveAmount;
+    private Color _dissolveEdgeColor = new(1.0f, 0.72f, 0.32f, 1.0f);
+    private float _dissolveSeed;
+    private float _dissolveStyle;
 
     public MeshInstance3D? SpriteMesh => _spriteMesh;
     public ShaderMaterial? ShaderMaterial => _shaderMaterial;
@@ -307,6 +318,72 @@ public partial class BillboardActor : Node3D
         _shaderMaterial?.SetShaderParameter(ParamInvisShimmer, _invisShimmer);
     }
 
+    /// <summary>
+    /// Sets the death flash amount directly (cancelling any active hit-flash countdown).
+    /// </summary>
+    public void SetFlashAmount(float amount)
+    {
+        _hitFlashRemaining = 0f;
+        _shaderMaterial?.SetShaderParameter(ParamFlashAmount, Mathf.Clamp(amount, 0f, 1f));
+    }
+
+    /// <summary>
+    /// Tilts the billboard sprite in the camera-facing plane around its feet pivot (in radians).
+    /// </summary>
+    public void SetDeathTilt(float radians)
+    {
+        _deathTilt = radians;
+        _shaderMaterial?.SetShaderParameter(ParamDeathTilt, _deathTilt);
+    }
+
+    /// <summary>
+    /// Sets an additional vertical offset on the sprite quad while keeping the ground shadow anchored.
+    /// </summary>
+    public void SetDeathOffsetY(float offsetY)
+    {
+        _deathOffsetY = offsetY;
+        ApplySpriteTransform();
+    }
+
+    /// <summary>
+    /// Drives the procedural death dissolve shader (style: 0 = ash/ember, 1 = spectral vaporize, 2 = arcane shatter).
+    /// </summary>
+    public void SetDeathDissolve(float amount, Color edgeColor, float seed, int style = 0)
+    {
+        _dissolveAmount = Mathf.Clamp(amount, 0f, 1f);
+        _dissolveEdgeColor = edgeColor;
+        _dissolveSeed = seed;
+        _dissolveStyle = style;
+
+        if (_shaderMaterial != null)
+        {
+            _shaderMaterial.SetShaderParameter(ParamDissolveAmount, _dissolveAmount);
+            _shaderMaterial.SetShaderParameter(ParamDissolveEdgeColor, _dissolveEdgeColor);
+            _shaderMaterial.SetShaderParameter(ParamDissolveSeed, _dissolveSeed);
+            _shaderMaterial.SetShaderParameter(ParamDissolveStyle, _dissolveStyle);
+        }
+    }
+
+    /// <summary>
+    /// Smoothly fades and scales the grounded shadow disc during death animations.
+    /// </summary>
+    public void SetShadowFade(float alphaMultiplier, float scaleMultiplier = 1.0f)
+    {
+        if (_shadowDisc == null)
+        {
+            return;
+        }
+
+        float clampedAlpha = Mathf.Clamp(alphaMultiplier, 0f, 1f);
+        float clampedScale = Mathf.Max(0.01f, scaleMultiplier);
+        _shadowDisc.Visible = clampedAlpha > 0.01f;
+        _shadowDisc.Scale = new Vector3(clampedScale, 1.0f, clampedScale);
+        if (_shadowDisc.MaterialOverride is StandardMaterial3D mat)
+        {
+            mat.AlbedoColor = new Color(0.0f, 0.0f, 0.0f, 0.52f * clampedAlpha);
+        }
+    }
+
     private void ApplyAllShaderParameters()
     {
         if (_shaderMaterial == null)
@@ -328,6 +405,11 @@ public partial class BillboardActor : Node3D
         _shaderMaterial.SetShaderParameter(ParamTierRimColor, _tierRimColor);
         _shaderMaterial.SetShaderParameter(ParamTierRimAmount, _tierRimAmount);
         _shaderMaterial.SetShaderParameter(ParamFlipH, IsFlippedH ? 1.0f : 0.0f);
+        _shaderMaterial.SetShaderParameter(ParamDeathTilt, _deathTilt);
+        _shaderMaterial.SetShaderParameter(ParamDissolveAmount, _dissolveAmount);
+        _shaderMaterial.SetShaderParameter(ParamDissolveEdgeColor, _dissolveEdgeColor);
+        _shaderMaterial.SetShaderParameter(ParamDissolveSeed, _dissolveSeed);
+        _shaderMaterial.SetShaderParameter(ParamDissolveStyle, _dissolveStyle);
     }
 
     private void ApplySpriteTransform()
@@ -337,7 +419,7 @@ public partial class BillboardActor : Node3D
             return;
         }
 
-        _spriteMesh.Position = new Vector3(0f, _walkOffsetY, 0f);
+        _spriteMesh.Position = new Vector3(0f, _walkOffsetY + _deathOffsetY, 0f);
         _spriteMesh.Scale = new Vector3(
             _walkAnimScale.X * _manualSquashStretch.X * _tierScaleMultiplier,
             _walkAnimScale.Y * _manualSquashStretch.Y * _tierScaleMultiplier,
@@ -366,6 +448,11 @@ public partial class BillboardActor : Node3D
         mat.SetShaderParameter(ParamTierRimColor, Colors.White);
         mat.SetShaderParameter(ParamTierRimAmount, 0.0f);
         mat.SetShaderParameter(ParamFlipH, 0.0f);
+        mat.SetShaderParameter(ParamDeathTilt, 0.0f);
+        mat.SetShaderParameter(ParamDissolveAmount, 0.0f);
+        mat.SetShaderParameter(ParamDissolveEdgeColor, new Color(1.0f, 0.72f, 0.32f, 1.0f));
+        mat.SetShaderParameter(ParamDissolveSeed, 0.0f);
+        mat.SetShaderParameter(ParamDissolveStyle, 0.0f);
         return mat;
     }
 

@@ -12,11 +12,15 @@ namespace ArcaneGuantlet.Entities;
 /// </summary>
 public partial class EnemyVisualController : Node3D
 {
-    private const int MaxActiveParticles = 160;
+    private const int MaxActiveParticles = 280;
+    private const int MaxActiveDyingEnemies = 48;
     private const int MaxActiveExplosionLights = 4;
     private const int MaxActiveScorchMarks = 12;
     private const string FireballShaderPath = "res://assets/shaders/projectile_fireball.gdshader";
     private const string ScorchShaderPath = "res://assets/shaders/bomb_scorch.gdshader";
+    private const string ShockwaveShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
+    private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
+    private const string SmokePuffShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
 
     private readonly Dictionary<EnemyKind, Texture2D?> _enemyBaseTextures = new();
     private readonly Dictionary<EnemyKind, Texture2D?> _enemyAttackTextures = new();
@@ -34,22 +38,68 @@ public partial class EnemyVisualController : Node3D
     private readonly HashSet<uint> _activeGeneratorIds = new(24);
     private readonly List<uint> _staleGeneratorIds = new(16);
 
-    private readonly List<NoGoreParticle> _particles = new(96);
+    private readonly List<DyingEnemyVisual> _dyingEnemies = new(32);
+    private readonly List<NoGoreParticle> _particles = new(128);
     private readonly List<NoGoreShockRing> _shockRings = new(16);
     private readonly List<BombBlastDome> _bombBlasts = new(8);
     private readonly List<GroundScorchMark> _scorchMarks = new(12);
+    private readonly List<DeathFlashLight> _deathLights = new(4);
 
     private SphereMesh? _puffMesh;
     private SphereMesh? _blastDomeMesh;
     private BoxMesh? _shrapnelMesh;
+    private BoxMesh? _debrisChipMesh;
+    private BoxMesh? _hitSparkMesh;
+    private QuadMesh? _billboardQuadMesh;
+    private PlaneMesh? _ringPlaneMesh;
     private PlaneMesh? _scorchPlaneMesh;
     private TorusMesh? _tierRingMesh;
     private TorusMesh? _shockRingMesh;
     private CylinderMesh? _fallbackGenMesh;
     private Shader? _fireballShader;
     private Shader? _scorchShader;
+    private Shader? _shockwaveShader;
+    private Shader? _impactSpriteShader;
+    private Shader? _smokePuffShader;
     private uint _vfxCounter;
     private int _activeExplosionLights;
+
+    private enum DeathAnimStyle : byte
+    {
+        CollapseAsh = 0,
+        ElasticPop = 1,
+        FieryCombust = 2,
+        SpectralAscend = 3,
+        ReaperBanish = 4,
+        BoneDragonFinale = 5,
+        QuickVanish = 6,
+    }
+
+    private sealed class DyingEnemyVisual
+    {
+        public required BillboardActor Actor { get; init; }
+        public required EnemyKind Kind { get; init; }
+        public required DeathAnimStyle Style { get; init; }
+        public Vector3 BasePosition { get; set; }
+        public Vector2 KnockbackVelocity { get; set; }
+        public float TiltSign { get; init; }
+        public Color DissolveColor { get; init; }
+        public float DissolveSeed { get; init; }
+        public int DissolveShaderStyle { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
+        public float NextSecondaryBurstTime { get; set; }
+        public bool FinalBurstTriggered { get; set; }
+        public int Tier { get; init; }
+    }
+
+    private sealed class DeathFlashLight
+    {
+        public required OmniLight3D Light { get; init; }
+        public float BaseEnergy { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
+    }
 
     private sealed class EnemyVisualEntry
     {
@@ -57,6 +107,9 @@ public partial class EnemyVisualController : Node3D
         public required EnemyKind Kind { get; init; }
         public int LastTier { get; set; }
         public bool ShowingAttackPose { get; set; }
+        public bool IsPetrified { get; set; }
+        public float HitRecoilTimer { get; set; }
+        public float HitRecoilStrength { get; set; }
     }
 
     private sealed class GeneratorVisualEntry
@@ -73,11 +126,14 @@ public partial class EnemyVisualController : Node3D
     private sealed class NoGoreParticle
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
         public Vector3 Velocity { get; set; }
         public Vector3 AngularVelocity { get; init; }
         public float Gravity { get; init; }
+        public float Drag { get; init; }
         public float FloorBounce { get; init; }
+        public bool AlignToVelocity { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -113,7 +169,8 @@ public partial class EnemyVisualController : Node3D
     private sealed class NoGoreShockRing
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -134,6 +191,9 @@ public partial class EnemyVisualController : Node3D
 
         _fireballShader = ResourceLoader.Load<Shader>(FireballShaderPath);
         _scorchShader = ResourceLoader.Load<Shader>(ScorchShaderPath);
+        _shockwaveShader = ResourceLoader.Load<Shader>(ShockwaveShaderPath);
+        _impactSpriteShader = ResourceLoader.Load<Shader>(ImpactSpriteShaderPath);
+        _smokePuffShader = ResourceLoader.Load<Shader>(SmokePuffShaderPath);
 
         PreloadAssets();
     }
@@ -179,6 +239,24 @@ public partial class EnemyVisualController : Node3D
         _generatorVisuals.Clear();
         _activeGeneratorIds.Clear();
         _staleGeneratorIds.Clear();
+
+        for (int i = 0; i < _dyingEnemies.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(_dyingEnemies[i].Actor))
+            {
+                _dyingEnemies[i].Actor.QueueFree();
+            }
+        }
+        _dyingEnemies.Clear();
+
+        for (int i = 0; i < _deathLights.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(_deathLights[i].Light))
+            {
+                _deathLights[i].Light.QueueFree();
+            }
+        }
+        _deathLights.Clear();
 
         for (int i = 0; i < _particles.Count; i++)
         {
@@ -231,10 +309,12 @@ public partial class EnemyVisualController : Node3D
         float safeDelta = MathF.Max(0.0f, delta);
         SyncEnemies(simulation.Enemies.Enemies, alpha, safeDelta);
         SyncGenerators(simulation.Generators.Generators, safeDelta);
+        UpdateDyingEnemies(safeDelta);
         UpdateParticles(safeDelta);
         UpdateShockRings(safeDelta);
         UpdateBombBlasts(safeDelta);
         UpdateScorchMarks(safeDelta);
+        UpdateDeathLights(safeDelta);
     }
 
     /// <summary>
@@ -247,56 +327,28 @@ public partial class EnemyVisualController : Node3D
             case SimEventKind.EnemyDamaged:
             {
                 uint enemyId = (uint)Math.Max(0, ev.TargetSlot);
+                bool isPetrified = false;
                 if (_enemyVisuals.TryGetValue(enemyId, out EnemyVisualEntry? entry))
                 {
                     entry.Actor.TriggerHitFlash(EnemySystem.EnemyHitFlashDuration);
+                    entry.HitRecoilTimer = 0.11f;
+                    entry.HitRecoilStrength = ev.Value >= 28 ? 1.35f : (ev.Value <= 12 ? 0.55f : 1.0f);
+                    isPetrified = entry.IsPetrified;
                 }
 
-                Color dustColor = EnemyData.GetProfile(ev.EnemyKind).DeathPuffColor;
-                SpawnNoGoreBurst(ev.Position, 0.95f, dustColor, count: 4, speed: 2.2f, startScale: 0.16f, endScale: 0.42f, duration: 0.24f);
+                SpawnEnemyHitVfx(ev, isPetrified);
                 break;
             }
 
             case SimEventKind.EnemyKilled:
             {
-                EnemyProfile profile = EnemyData.GetProfile(ev.EnemyKind);
-                bool isReaper = ev.EnemyKind == EnemyKind.Reaper;
-                bool isBoneDragon = ev.EnemyKind == EnemyKind.BoneDragon;
-                bool isBossOrReaper = isReaper || isBoneDragon;
-                SpawnNoGoreBurst(
-                    ev.Position,
-                    isBoneDragon ? 1.85f : (isReaper ? 1.25f : 0.95f),
-                    profile.DeathPuffColor,
-                    count: isBoneDragon ? 22 : (isReaper ? 14 : 8),
-                    speed: isBoneDragon ? 5.6f : (isReaper ? 4.4f : 3.0f),
-                    startScale: isBoneDragon ? 0.36f : (isReaper ? 0.28f : 0.22f),
-                    endScale: isBoneDragon ? 1.25f : (isReaper ? 0.85f : 0.62f),
-                    duration: isBoneDragon ? 0.62f : (isReaper ? 0.46f : 0.34f));
-
-                if (isBossOrReaper)
-                {
-                    Color ringColor = isBoneDragon
-                        ? new Color(0.46f, 0.98f, 0.72f, 0.94f)
-                        : new Color(0.96f, 0.88f, 0.36f, 0.92f);
-                    SpawnShockRing(ev.Position, ringColor, isBoneDragon ? 0.9f : 0.5f, isBoneDragon ? 5.8f : 3.6f, isBoneDragon ? 0.52f : 0.38f);
-                }
-
+                BeginEnemyDeath(ev, isVanish: false);
                 break;
             }
 
             case SimEventKind.EnemyVanished:
             {
-                EnemyProfile profile = EnemyData.GetProfile(ev.EnemyKind);
-                bool isWraith = ev.EnemyKind == EnemyKind.Wraith;
-                Color puffColor = ev.EnemyKind switch
-                {
-                    EnemyKind.Wraith => new Color(0.56f, 0.90f, 1.00f, 0.92f),
-                    EnemyKind.Reaper => new Color(0.68f, 0.56f, 0.94f, 0.90f),
-                    _ => profile.DeathPuffColor,
-                };
-
-                SpawnNoGoreBurst(ev.Position, 1.05f, puffColor, count: 10, speed: 3.4f, startScale: 0.22f, endScale: 0.72f, duration: 0.38f);
-                SpawnShockRing(ev.Position, puffColor, 0.35f, isWraith ? 2.2f : 2.8f, 0.30f);
+                BeginEnemyDeath(ev, isVanish: true);
                 break;
             }
 
@@ -424,6 +476,7 @@ public partial class EnemyVisualController : Node3D
             }
 
             // Status shaders: full Petrify (1.0) for frozen enemies, partial (0.55) for slowed Slime/Bone Dragon.
+            entry.IsPetrified = enemy.IsPetrified;
             float petrifyAmount = enemy.IsPetrified
                 ? (profile.IsSlowedByPetrify ? 0.55f : 1.0f)
                 : 0.0f;
@@ -431,18 +484,39 @@ public partial class EnemyVisualController : Node3D
             entry.Actor.SetVenom(enemy.Venom.IsActive ? 1.0f : 0.0f);
             entry.Actor.SetInvisShimmer(enemy.IsInvisible ? 1.0f : 0.0f);
 
-            // Attack squash-and-stretch lunge for non-frozen attacks.
+            if (entry.HitRecoilTimer > 0.0f)
+            {
+                entry.HitRecoilTimer = MathF.Max(0.0f, entry.HitRecoilTimer - delta);
+            }
+
+            // Attack squash-and-stretch lunge + crisp hit-recoil flinch.
+            Vector3 targetSquash = Vector3.One;
             if (enemy.AttackPoseTimer > 0.0f && !isFrozenByPetrify)
             {
-                Vector3 lungeScale = enemy.Kind == EnemyKind.BoneDragon
+                targetSquash = enemy.Kind == EnemyKind.BoneDragon
                     ? new Vector3(1.06f, 0.97f, 1.0f)
                     : new Vector3(1.12f, 0.92f, 1.0f);
-                entry.Actor.SetSquashStretch(lungeScale);
             }
-            else
+
+            if (entry.HitRecoilTimer > 0.0f)
             {
-                entry.Actor.SetSquashStretch(Vector3.One);
+                float recoil = (entry.HitRecoilTimer / 0.11f) * entry.HitRecoilStrength;
+                if (isFrozenByPetrify)
+                {
+                    // Crisp stone-chisel micro-vibration while frozen
+                    float chiselJitter = MathF.Sin(entry.HitRecoilTimer * 180.0f) * 0.055f * recoil;
+                    entry.Actor.Position += new Vector3(chiselJitter, 0.0f, 0.0f);
+                }
+                else
+                {
+                    targetSquash = new Vector3(
+                        targetSquash.X * (1.0f + 0.16f * recoil),
+                        targetSquash.Y * MathF.Max(0.76f, 1.0f - 0.12f * recoil),
+                        1.0f);
+                }
             }
+
+            entry.Actor.SetSquashStretch(targetSquash);
 
             if (!isFrozenByPetrify)
             {
@@ -701,22 +775,56 @@ public partial class EnemyVisualController : Node3D
             float radialSpeed = speed * (0.65f + ((seedBase + (uint)i * 3571U) % 50U) * 0.014f);
             float vy = 1.4f + ((seedBase + (uint)i * 1993U) % 40U) * 0.06f;
 
-            var mat = new StandardMaterial3D
+            Mesh mesh;
+            StandardMaterial3D? stdMat = null;
+            ShaderMaterial? shaderMat = null;
+            Material overrideMat;
+            float sStart = startScale;
+            float sEnd = endScale;
+
+            if (_impactSpriteShader != null)
             {
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                AlbedoColor = color,
-                RenderPriority = 4,
-            };
+                _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+                mesh = _billboardQuadMesh;
+                shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+                shaderMat.SetShaderParameter("mode", 1.0f); // Painterly glowing FBM puff
+                shaderMat.SetShaderParameter("tint_color", color);
+                shaderMat.SetShaderParameter("core_color", Colors.White.Lerp(color, 0.35f));
+                shaderMat.SetShaderParameter("progress", 0.0f);
+                shaderMat.SetShaderParameter("seed", ((seedBase + (uint)i * 137U) % 1000U) * 0.017f);
+                shaderMat.SetShaderParameter("spin", angle);
+                overrideMat = shaderMat;
+                sStart = startScale * 1.35f;
+                sEnd = endScale * 1.45f;
+            }
+            else
+            {
+                _puffMesh ??= new SphereMesh
+                {
+                    Radius = 0.36f,
+                    Height = 0.72f,
+                    RadialSegments = 8,
+                    Rings = 5,
+                };
+                mesh = _puffMesh;
+                stdMat = new StandardMaterial3D
+                {
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    AlbedoColor = color,
+                    RenderPriority = 4,
+                };
+                overrideMat = stdMat;
+            }
 
             var meshInstance = new MeshInstance3D
             {
                 Name = "NoGorePuff",
-                Mesh = _puffMesh,
-                MaterialOverride = mat,
+                Mesh = mesh,
+                MaterialOverride = overrideMat,
                 Position = new Vector3(position.X, heightY, position.Y),
-                Scale = Vector3.One * startScale,
+                Scale = Vector3.One * sStart,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             };
             _vfxContainer.AddChild(meshInstance);
@@ -724,52 +832,83 @@ public partial class EnemyVisualController : Node3D
             _particles.Add(new NoGoreParticle
             {
                 Mesh = meshInstance,
-                Material = mat,
+                Material = stdMat,
+                ShaderMat = shaderMat,
                 Velocity = new Vector3(MathF.Cos(angle) * radialSpeed, vy, MathF.Sin(angle) * radialSpeed),
-                Gravity = 5.5f,
+                Gravity = 3.8f,
+                Drag = 3.5f,
                 BaseColor = color,
                 Elapsed = 0.0f,
                 Duration = duration * (0.85f + (i % 3) * 0.12f),
-                StartScale = startScale,
-                EndScale = endScale,
+                StartScale = sStart,
+                EndScale = sEnd,
             });
         }
     }
 
-    private void SpawnShockRing(Vector2 position, Color color, float startScale, float endScale, float duration)
+    private void SpawnShockRing(
+        Vector2 position,
+        Color color,
+        float startScale,
+        float endScale,
+        float duration,
+        float ringThickness = 0.13f,
+        float noiseStrength = 0.52f)
     {
         if (_vfxContainer == null)
         {
             return;
         }
 
-        _shockRingMesh ??= new TorusMesh
-        {
-            InnerRadius = 0.80f,
-            OuterRadius = 1.00f,
-            Rings = 24,
-            RingSegments = 8,
-        };
+        Mesh mesh;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
 
-        var mat = new StandardMaterial3D
+        if (_shockwaveShader != null)
         {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = color,
-            EmissionEnabled = true,
-            Emission = new Color(color.R, color.G, color.B),
-            EmissionEnergyMultiplier = 1.9f,
-            RenderPriority = 5,
-        };
+            _ringPlaneMesh ??= new PlaneMesh { Size = new Vector2(2.0f, 2.0f) };
+            mesh = _ringPlaneMesh;
+            shaderMat = new ShaderMaterial { Shader = _shockwaveShader };
+            shaderMat.SetShaderParameter("ring_color", color);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.98f, 0.90f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("ring_thickness", ringThickness);
+            shaderMat.SetShaderParameter("noise_strength", noiseStrength);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.029f);
+            overrideMat = shaderMat;
+        }
+        else
+        {
+            _shockRingMesh ??= new TorusMesh
+            {
+                InnerRadius = 0.80f,
+                OuterRadius = 1.00f,
+                Rings = 24,
+                RingSegments = 8,
+            };
+            mesh = _shockRingMesh;
+            stdMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                EmissionEnabled = true,
+                Emission = new Color(color.R, color.G, color.B),
+                EmissionEnergyMultiplier = 1.9f,
+                RenderPriority = 5,
+            };
+            overrideMat = stdMat;
+        }
 
         var meshInstance = new MeshInstance3D
         {
             Name = "NoGoreShockRing",
-            Mesh = _shockRingMesh,
-            MaterialOverride = mat,
-            Position = new Vector3(position.X, 0.14f, position.Y),
-            Scale = new Vector3(startScale, 0.16f, startScale),
+            Mesh = mesh,
+            MaterialOverride = overrideMat,
+            Position = new Vector3(position.X, 0.09f, position.Y),
+            Scale = shaderMat != null ? new Vector3(startScale, 1.0f, startScale) : new Vector3(startScale, 0.16f, startScale),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
         _vfxContainer.AddChild(meshInstance);
@@ -777,13 +916,1199 @@ public partial class EnemyVisualController : Node3D
         _shockRings.Add(new NoGoreShockRing
         {
             Mesh = meshInstance,
-            Material = mat,
+            Material = stdMat,
+            ShaderMat = shaderMat,
             BaseColor = color,
             Elapsed = 0.0f,
             Duration = duration,
             StartScale = startScale,
             EndScale = endScale,
         });
+    }
+
+    private void SpawnEnemyHitVfx(in SimEvent ev, bool isPetrified)
+    {
+        EnemyProfile profile = EnemyData.GetProfile(ev.EnemyKind);
+        bool isBoneDragon = ev.EnemyKind == EnemyKind.BoneDragon;
+        bool isHeavyHit = ev.Value >= 28;
+        bool isLightTick = ev.Value <= 12;
+
+        float hitY = MathF.Max(0.65f, profile.VisualHeightUnits * 0.48f);
+        float sizeScale = isBoneDragon ? 1.45f : 1.0f;
+        Vector2 recoilDir = ev.Direction.LengthSquared() > 0.001f
+            ? -ev.Direction.Normalized()
+            : Vector2.Right;
+
+        Color accentColor = isPetrified
+            ? new Color(0.84f, 0.86f, 0.90f, 0.95f)
+            : ResolveDeathDissolveColor(ev.EnemyKind, profile, isVanish: false);
+
+        // 1. Crisp white-hot impact flash core for instant hit-confirm readability
+        float flashScale = (isLightTick ? 0.65f : (isHeavyHit ? 1.25f : 0.95f)) * sizeScale;
+        Color flashTint = Colors.White.Lerp(accentColor, 0.35f);
+        SpawnHitFlashCore(ev.Position, hitY, flashTint, flashScale, duration: isHeavyHit ? 0.11f : 0.085f);
+
+        // 2. Fast directional velocity-stretched spark streaks
+        int sparkCount = isLightTick ? 3 : (isHeavyHit ? 8 : 5);
+        if (isBoneDragon)
+        {
+            sparkCount += 3;
+        }
+
+        SpawnHitSparkStreaks(
+            ev.Position,
+            hitY,
+            recoilDir,
+            primaryColor: isPetrified ? new Color(0.95f, 0.96f, 1.00f, 0.98f) : new Color(1.00f, 0.95f, 0.76f, 0.98f),
+            secondaryColor: accentColor,
+            count: sparkCount,
+            speed: (isHeavyHit ? 7.4f : 5.6f) * (isBoneDragon ? 1.18f : 1.0f),
+            scale: (isHeavyHit ? 1.15f : 0.92f) * (isBoneDragon ? 1.25f : 1.0f),
+            duration: isHeavyHit ? 0.21f : 0.16f);
+
+        // 3. Archetype-specific no-gore hit particles
+        if (isPetrified)
+        {
+            // Stone pebbles + dusty puff when striking petrified monsters
+            SpawnDeathDebrisChips(
+                ev.Position,
+                hitY,
+                baseColor: new Color(0.64f, 0.66f, 0.70f, 1.0f),
+                emissionColor: new Color(0.32f, 0.35f, 0.40f),
+                count: isHeavyHit ? 5 : 3,
+                speed: 3.6f,
+                scale: 0.58f * sizeScale,
+                duration: 0.34f);
+            SpawnNoGoreBurst(ev.Position, hitY, new Color(0.76f, 0.78f, 0.82f, 0.82f), count: 2, speed: 1.8f, startScale: 0.14f, endScale: 0.38f, duration: 0.20f);
+        }
+        else
+        {
+            switch (ev.EnemyKind)
+            {
+                case EnemyKind.BoneDragon:
+                    SpawnDeathDebrisChips(
+                        ev.Position,
+                        hitY,
+                        baseColor: new Color(0.92f, 0.90f, 0.82f, 1.0f),
+                        emissionColor: accentColor,
+                        count: isHeavyHit ? 5 : 3,
+                        speed: 4.5f,
+                        scale: 0.82f,
+                        duration: 0.42f);
+                    SpawnRisingWisps(ev.Position, hitY, accentColor, count: isHeavyHit ? 4 : 2, riseSpeed: 2.8f, spread: 0.75f, duration: 0.34f);
+                    break;
+
+                case EnemyKind.Hellhound:
+                    SpawnDeathDebrisChips(
+                        ev.Position,
+                        hitY,
+                        baseColor: new Color(1.00f, 0.68f, 0.18f, 1.0f),
+                        emissionColor: new Color(1.00f, 0.42f, 0.08f),
+                        count: isHeavyHit ? 4 : 2,
+                        speed: 3.9f,
+                        scale: 0.48f,
+                        duration: 0.32f);
+                    if (!isLightTick)
+                    {
+                        SpawnDarkDeathSmoke(ev.Position, hitY, count: 2, tint: new Color(0.14f, 0.12f, 0.12f, 0.72f), emberGlow: new Color(0.45f, 0.16f, 0.04f), duration: 0.34f);
+                    }
+
+                    break;
+
+                case EnemyKind.GoblinBomber:
+                    SpawnDeathDebrisChips(
+                        ev.Position,
+                        hitY,
+                        baseColor: new Color(1.00f, 0.80f, 0.28f, 1.0f),
+                        emissionColor: new Color(1.00f, 0.52f, 0.10f),
+                        count: isHeavyHit ? 4 : 2,
+                        speed: 4.0f,
+                        scale: 0.46f,
+                        duration: 0.30f);
+                    if (!isLightTick)
+                    {
+                        SpawnDarkDeathSmoke(ev.Position, hitY, count: 1, tint: new Color(0.18f, 0.17f, 0.18f, 0.66f), emberGlow: new Color(0.28f, 0.12f, 0.04f), duration: 0.30f);
+                    }
+
+                    break;
+
+                case EnemyKind.KoboldPickpocket:
+                    // Bouncing gold coin glints whenever you smack the pickpocket
+                    SpawnDeathDebrisChips(
+                        ev.Position,
+                        hitY,
+                        baseColor: new Color(1.00f, 0.86f, 0.22f, 1.0f),
+                        emissionColor: new Color(1.00f, 0.76f, 0.14f),
+                        count: isHeavyHit ? 5 : 3,
+                        speed: 3.7f,
+                        scale: 0.62f,
+                        duration: 0.40f);
+                    break;
+
+                case EnemyKind.Wraith:
+                case EnemyKind.CultistShade:
+                case EnemyKind.CultArchmage:
+                    SpawnRisingWisps(
+                        ev.Position,
+                        hitY,
+                        accentColor,
+                        count: isHeavyHit ? 5 : 3,
+                        riseSpeed: 2.5f,
+                        spread: 0.55f,
+                        duration: 0.32f);
+                    break;
+
+                case EnemyKind.BloodLeech:
+                    SpawnNoGoreBurst(ev.Position, hitY, accentColor, count: isHeavyHit ? 4 : 2, speed: 2.4f, startScale: 0.14f, endScale: 0.38f, duration: 0.22f);
+                    break;
+
+                default: // Ghoul & general undead
+                    SpawnDeathDebrisChips(
+                        ev.Position,
+                        hitY,
+                        baseColor: new Color(0.82f, 0.80f, 0.72f, 1.0f),
+                        emissionColor: new Color(0.32f, 0.38f, 0.28f),
+                        count: isHeavyHit ? 4 : 2,
+                        speed: 3.3f,
+                        scale: 0.52f,
+                        duration: 0.32f);
+                    SpawnNoGoreBurst(ev.Position, hitY, profile.DeathPuffColor, count: 2, speed: 1.9f, startScale: 0.14f, endScale: 0.36f, duration: 0.20f);
+                    break;
+            }
+        }
+
+        // 4. Only ultra-heavy hits (e.g. Bloodrage crits / boss slams) add a subtle thin impact ring
+        if (ev.Value >= 40)
+        {
+            Color ringCol = new(accentColor.R, accentColor.G, accentColor.B, 0.62f);
+            SpawnShockRing(ev.Position, ringCol, 0.18f * sizeScale, 1.05f * sizeScale, 0.16f, ringThickness: 0.09f, noiseStrength: 0.55f);
+        }
+    }
+
+    private void SpawnHitFlashCore(Vector2 position, float heightY, Color color, float scale, float duration)
+    {
+        if (_vfxContainer == null || _particles.Count >= MaxActiveParticles)
+        {
+            return;
+        }
+
+        Color flashCol = new(color.R, color.G, color.B, 0.94f);
+        Mesh mesh;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
+        float sStart;
+        float sEnd;
+
+        if (_impactSpriteShader != null)
+        {
+            _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+            mesh = _billboardQuadMesh;
+            shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+            shaderMat.SetShaderParameter("mode", 0.0f); // Crisp starburst impact flare
+            shaderMat.SetShaderParameter("tint_color", flashCol);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.99f, 0.92f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.023f);
+            shaderMat.SetShaderParameter("spin", (_vfxCounter % 360U) * Mathf.Pi / 180.0f);
+            overrideMat = shaderMat;
+            sStart = 0.34f * scale;
+            sEnd = 0.96f * scale;
+        }
+        else
+        {
+            _puffMesh ??= new SphereMesh
+            {
+                Radius = 0.36f,
+                Height = 0.72f,
+                RadialSegments = 8,
+                Rings = 5,
+            };
+            mesh = _puffMesh;
+            stdMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = flashCol,
+                RenderPriority = 6,
+            };
+            overrideMat = stdMat;
+            sStart = 0.22f * scale;
+            sEnd = 0.72f * scale;
+        }
+
+        var meshInst = new MeshInstance3D
+        {
+            Name = "HitFlashCore",
+            Mesh = mesh,
+            MaterialOverride = overrideMat,
+            Position = new Vector3(position.X, heightY, position.Y),
+            Scale = Vector3.One * sStart,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _vfxContainer.AddChild(meshInst);
+
+        _particles.Add(new NoGoreParticle
+        {
+            Mesh = meshInst,
+            Material = stdMat,
+            ShaderMat = shaderMat,
+            Velocity = Vector3.Zero,
+            AngularVelocity = Vector3.Zero,
+            Gravity = 0.0f,
+            Drag = 0.0f,
+            FloorBounce = 0.0f,
+            AlignToVelocity = false,
+            BaseColor = flashCol,
+            Elapsed = 0.0f,
+            Duration = duration,
+            StartScale = sStart,
+            EndScale = sEnd,
+        });
+    }
+
+    private void SpawnHitSparkStreaks(
+        Vector2 position,
+        float heightY,
+        Vector2 recoilDir,
+        Color primaryColor,
+        Color secondaryColor,
+        int count,
+        float speed,
+        float scale,
+        float duration)
+    {
+        if (_vfxContainer == null || count <= 0)
+        {
+            return;
+        }
+
+        _hitSparkMesh ??= new BoxMesh { Size = new Vector3(0.032f, 0.032f, 0.34f) };
+
+        int spawnCount = Math.Min(count, MaxActiveParticles - _particles.Count);
+        if (spawnCount <= 0)
+        {
+            return;
+        }
+
+        uint seedBase = ++_vfxCounter * 2654435761U;
+        float baseAngle = MathF.Atan2(recoilDir.Y, recoilDir.X);
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            // Bias most sparks into a crisp directional fan along recoilDir, with occasional rim scatter
+            float angle;
+            if (i < spawnCount - 1)
+            {
+                float frac = spawnCount > 2 ? ((float)i / (spawnCount - 2)) - 0.5f : 0.0f;
+                float jitter = (((seedBase + (uint)i * 7919U) % 100U) * 0.01f - 0.5f) * 0.35f;
+                angle = baseAngle + frac * 2.15f + jitter;
+            }
+            else
+            {
+                angle = baseAngle + Mathf.Pi + (((seedBase + (uint)i * 3571U) % 100U) * 0.01f - 0.5f) * 1.4f;
+            }
+
+            float radialSpeed = speed * (0.68f + ((seedBase + (uint)i * 2719U) % 100U) * 0.0068f);
+            float vy = 1.4f + ((seedBase + (uint)i * 1993U) % 100U) * 0.032f;
+
+            Color sparkCol = (i & 1) == 0 ? primaryColor : secondaryColor;
+            var mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = sparkCol,
+                RenderPriority = 6,
+            };
+
+            Vector3 vel = new(MathF.Cos(angle) * radialSpeed, vy, MathF.Sin(angle) * radialSpeed);
+            Vector3 dir = vel.Normalized();
+            Vector3 up = MathF.Abs(dir.Y) > 0.94f ? Vector3.Right : Vector3.Up;
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "HitSparkStreak",
+                Mesh = _hitSparkMesh,
+                MaterialOverride = mat,
+                Position = new Vector3(position.X, heightY, position.Y),
+                Basis = Basis.LookingAt(dir, up).Scaled(new Vector3(scale, scale, scale * 1.25f)),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = mat,
+                Velocity = vel,
+                AngularVelocity = Vector3.Zero,
+                Gravity = 8.5f,
+                Drag = 7.5f,
+                FloorBounce = 0.25f,
+                AlignToVelocity = true,
+                BaseColor = sparkCol,
+                Elapsed = 0.0f,
+                Duration = duration * (0.82f + (i % 3) * 0.14f),
+                StartScale = scale,
+                EndScale = scale * 0.18f,
+            });
+        }
+    }
+
+    private void BeginEnemyDeath(in SimEvent ev, bool isVanish)
+    {
+        EnemyProfile profile = EnemyData.GetProfile(ev.EnemyKind);
+        uint enemyId = (uint)Math.Max(0, ev.TargetSlot);
+
+        BillboardActor? actor = null;
+        int tier = 1;
+        if (_enemyVisuals.TryGetValue(enemyId, out EnemyVisualEntry? existing))
+        {
+            actor = existing.Actor;
+            tier = existing.LastTier;
+            _enemyVisuals.Remove(enemyId);
+        }
+        else if (_enemyContainer != null)
+        {
+            actor = CreateDetachedDeathActor(ev.EnemyKind, ev.Position, ev.Direction);
+            _enemyContainer.AddChild(actor);
+        }
+
+        DeathAnimStyle animStyle = ResolveDeathAnimStyle(ev.EnemyKind, isVanish);
+        int dissolveShaderStyle = animStyle switch
+        {
+            DeathAnimStyle.SpectralAscend or DeathAnimStyle.QuickVanish => 1,
+            DeathAnimStyle.ReaperBanish or DeathAnimStyle.BoneDragonFinale => 2,
+            _ => 0,
+        };
+
+        Color dissolveColor = ResolveDeathDissolveColor(ev.EnemyKind, profile, isVanish);
+        float duration = animStyle switch
+        {
+            DeathAnimStyle.BoneDragonFinale => 1.35f,
+            DeathAnimStyle.ReaperBanish => 0.85f,
+            DeathAnimStyle.FieryCombust => 0.54f,
+            DeathAnimStyle.SpectralAscend => ev.EnemyKind == EnemyKind.CultArchmage ? 0.62f : 0.50f,
+            DeathAnimStyle.ElasticPop => 0.42f,
+            DeathAnimStyle.QuickVanish => 0.34f,
+            _ => 0.48f,
+        };
+
+        uint seed = ++_vfxCounter * 2654435761U;
+        Vector2 knockDir = ev.Direction.LengthSquared() > 0.001f
+            ? -ev.Direction.Normalized()
+            : new Vector2(MathF.Cos(seed * 0.013f), MathF.Sin(seed * 0.013f));
+
+        float knockSpeed = animStyle switch
+        {
+            DeathAnimStyle.CollapseAsh => 3.4f,
+            DeathAnimStyle.ElasticPop => 2.6f,
+            DeathAnimStyle.FieryCombust => 2.8f,
+            DeathAnimStyle.SpectralAscend => 1.1f,
+            DeathAnimStyle.ReaperBanish => 0.4f,
+            DeathAnimStyle.BoneDragonFinale => 0.2f,
+            DeathAnimStyle.QuickVanish => 0.8f,
+            _ => 2.5f,
+        };
+
+        float tiltSign = MathF.Abs(knockDir.X) > 0.12f
+            ? (knockDir.X >= 0.0f ? -1.0f : 1.0f)
+            : ((seed & 1U) == 0 ? 1.0f : -1.0f);
+
+        if (actor != null)
+        {
+            if (_dyingEnemies.Count >= MaxActiveDyingEnemies)
+            {
+                if (GodotObject.IsInstanceValid(_dyingEnemies[0].Actor))
+                {
+                    _dyingEnemies[0].Actor.QueueFree();
+                }
+
+                _dyingEnemies.RemoveAt(0);
+            }
+
+            // Clear invisibility shimmer so dying Cultist Shades / Archmages read clearly
+            actor.SetInvisShimmer(0.0f);
+            actor.SetFlashAmount(isVanish ? 0.45f : 1.0f);
+
+            float dissolveSeed = (seed % 1000U) * 0.017f;
+            actor.SetDeathDissolve(0.0f, dissolveColor, dissolveSeed, dissolveShaderStyle);
+
+            _dyingEnemies.Add(new DyingEnemyVisual
+            {
+                Actor = actor,
+                Kind = ev.EnemyKind,
+                Style = animStyle,
+                BasePosition = actor.Position,
+                KnockbackVelocity = knockDir * knockSpeed,
+                TiltSign = tiltSign,
+                DissolveColor = dissolveColor,
+                DissolveSeed = dissolveSeed,
+                DissolveShaderStyle = dissolveShaderStyle,
+                Elapsed = 0.0f,
+                Duration = duration,
+                NextSecondaryBurstTime = 0.10f,
+                FinalBurstTriggered = false,
+                Tier = tier,
+            });
+        }
+
+        SpawnDeathInitialVfx(ev.Position, ev.EnemyKind, profile, dissolveColor, animStyle, tier, isVanish);
+    }
+
+    private BillboardActor CreateDetachedDeathActor(EnemyKind kind, Vector2 position, Vector2 direction)
+    {
+        EnemyProfile profile = EnemyData.GetProfile(kind);
+        var actor = new BillboardActor
+        {
+            Name = $"Dying_{kind}_{++_vfxCounter}",
+            Position = new Vector3(position.X, 0.0f, position.Y),
+        };
+
+        actor.Initialize(
+            texture: GetBaseEnemyTexture(kind),
+            heightUnits: profile.VisualHeightUnits,
+            shadowRadius: profile.ShadowRadius,
+            playerRingColor: null);
+
+        float facingX = profile.SpriteFacesLeft ? -direction.X : direction.X;
+        actor.SetFacingFromX(facingX);
+        return actor;
+    }
+
+    private static DeathAnimStyle ResolveDeathAnimStyle(EnemyKind kind, bool isVanish)
+    {
+        if (isVanish)
+        {
+            return DeathAnimStyle.QuickVanish;
+        }
+
+        return kind switch
+        {
+            EnemyKind.BoneDragon => DeathAnimStyle.BoneDragonFinale,
+            EnemyKind.Reaper => DeathAnimStyle.ReaperBanish,
+            EnemyKind.Hellhound => DeathAnimStyle.FieryCombust,
+            EnemyKind.BloodLeech => DeathAnimStyle.ElasticPop,
+            EnemyKind.Wraith
+                or EnemyKind.CultistShade
+                or EnemyKind.CultArchmage
+                or EnemyKind.CursedHex => DeathAnimStyle.SpectralAscend,
+            _ => DeathAnimStyle.CollapseAsh,
+        };
+    }
+
+    private static Color ResolveDeathDissolveColor(EnemyKind kind, EnemyProfile profile, bool isVanish)
+    {
+        if (isVanish)
+        {
+            return kind switch
+            {
+                EnemyKind.Wraith => new Color(0.56f, 0.92f, 1.00f, 1.0f),
+                EnemyKind.Reaper => new Color(0.76f, 0.58f, 1.00f, 1.0f),
+                _ => profile.DeathPuffColor,
+            };
+        }
+
+        return kind switch
+        {
+            EnemyKind.Wraith => new Color(0.52f, 0.94f, 1.00f, 1.0f),
+            EnemyKind.Ghoul => new Color(0.84f, 0.94f, 0.64f, 1.0f),
+            EnemyKind.Hellhound => new Color(1.00f, 0.54f, 0.14f, 1.0f),
+            EnemyKind.GoblinBomber => new Color(1.00f, 0.72f, 0.22f, 1.0f),
+            EnemyKind.CultistShade => new Color(0.76f, 0.46f, 1.00f, 1.0f),
+            EnemyKind.Reaper => new Color(1.00f, 0.92f, 0.46f, 1.0f),
+            EnemyKind.KoboldPickpocket => new Color(1.00f, 0.86f, 0.26f, 1.0f),
+            EnemyKind.BloodLeech => new Color(0.86f, 0.44f, 0.74f, 1.0f),
+            EnemyKind.CultArchmage => new Color(0.86f, 0.42f, 1.00f, 1.0f),
+            EnemyKind.BoneDragon => new Color(0.42f, 1.00f, 0.76f, 1.0f),
+            _ => profile.DeathPuffColor,
+        };
+    }
+
+    private void SpawnDeathInitialVfx(
+        Vector2 position,
+        EnemyKind kind,
+        EnemyProfile profile,
+        Color dissolveColor,
+        DeathAnimStyle animStyle,
+        int tier,
+        bool isVanish)
+    {
+        if (isVanish)
+        {
+            bool isWraith = kind == EnemyKind.Wraith;
+            SpawnRisingWisps(position, 0.75f, dissolveColor, count: 7, riseSpeed: 2.6f, spread: 0.75f, duration: 0.40f);
+            SpawnShockRing(position, dissolveColor, 0.30f, isWraith ? 2.0f : 2.6f, 0.28f);
+            return;
+        }
+
+        switch (animStyle)
+        {
+            case DeathAnimStyle.BoneDragonFinale:
+                // Epic opening impact burst; secondary bursts and grand finale trigger during UpdateDyingEnemies
+                SpawnNoGoreBurst(position, 1.80f, dissolveColor, count: 16, speed: 5.2f, startScale: 0.34f, endScale: 1.10f, duration: 0.52f);
+                SpawnShockRing(position, dissolveColor, 0.85f, 4.4f, 0.38f);
+                SpawnDeathLight(position, 2.0f, dissolveColor, energy: 4.8f, range: 9.0f, duration: 0.65f);
+                break;
+
+            case DeathAnimStyle.ReaperBanish:
+                SpawnNoGoreBurst(position, 1.25f, new Color(1.00f, 0.96f, 0.76f, 0.95f), count: 12, speed: 4.0f, startScale: 0.26f, endScale: 0.82f, duration: 0.44f);
+                SpawnRisingWisps(position, 0.85f, dissolveColor, count: 12, riseSpeed: 3.8f, spread: 1.15f, duration: 0.72f);
+                SpawnShockRing(position, dissolveColor, 0.45f, 3.6f, 0.42f);
+                SpawnDeathLight(position, 1.5f, dissolveColor, energy: 4.2f, range: 6.5f, duration: 0.50f);
+                break;
+
+            case DeathAnimStyle.FieryCombust:
+                SpawnNoGoreBurst(position, 0.85f, new Color(1.00f, 0.58f, 0.16f, 0.94f), count: 7, speed: 3.2f, startScale: 0.22f, endScale: 0.66f, duration: 0.34f);
+                SpawnDarkDeathSmoke(position, 0.75f, count: 4, tint: new Color(0.14f, 0.12f, 0.12f, 0.82f), emberGlow: new Color(0.55f, 0.18f, 0.04f), duration: 0.58f);
+                SpawnDeathDebrisChips(position, 0.75f, new Color(1.00f, 0.72f, 0.20f, 1.0f), new Color(1.00f, 0.46f, 0.08f), count: 7, speed: 4.2f, scale: 0.62f, duration: 0.46f);
+                break;
+
+            case DeathAnimStyle.SpectralAscend:
+            {
+                bool isArchmage = kind == EnemyKind.CultArchmage;
+                SpawnRisingWisps(position, 0.80f, dissolveColor, count: isArchmage ? 12 : 8, riseSpeed: isArchmage ? 3.4f : 2.9f, spread: isArchmage ? 1.1f : 0.8f, duration: isArchmage ? 0.60f : 0.46f);
+                SpawnNoGoreBurst(position, 0.95f, dissolveColor, count: isArchmage ? 9 : 5, speed: isArchmage ? 3.6f : 2.6f, startScale: 0.20f, endScale: 0.62f, duration: 0.34f);
+                SpawnShockRing(position, dissolveColor, 0.35f, isArchmage ? 3.1f : 1.95f, isArchmage ? 0.36f : 0.26f);
+                if (isArchmage)
+                {
+                    SpawnDeathDebrisChips(position, 0.95f, new Color(0.84f, 0.48f, 1.00f, 1.0f), new Color(0.75f, 0.30f, 1.00f), count: 6, speed: 3.6f, scale: 0.68f, duration: 0.48f);
+                    SpawnDeathLight(position, 1.3f, dissolveColor, energy: 3.2f, range: 5.5f, duration: 0.36f);
+                }
+
+                break;
+            }
+
+            case DeathAnimStyle.ElasticPop:
+                SpawnNoGoreBurst(position, 0.68f, dissolveColor, count: 8, speed: 3.1f, startScale: 0.22f, endScale: 0.64f, duration: 0.34f);
+                SpawnRisingWisps(position, 0.55f, new Color(0.72f, 0.34f, 0.62f, 0.88f), count: 5, riseSpeed: 2.0f, spread: 0.7f, duration: 0.42f);
+                break;
+
+            default: // CollapseAsh (Ghoul, GoblinBomber, KoboldPickpocket)
+                SpawnNoGoreBurst(position, 0.85f, profile.DeathPuffColor, count: 6, speed: 2.8f, startScale: 0.20f, endScale: 0.56f, duration: 0.32f);
+                SpawnRisingWisps(position, 0.60f, dissolveColor, count: 5, riseSpeed: 2.2f, spread: 0.75f, duration: 0.44f);
+                if (kind == EnemyKind.KoboldPickpocket)
+                {
+                    // Sparkling bouncing gold coin glints!
+                    SpawnDeathDebrisChips(position, 0.80f, new Color(1.00f, 0.86f, 0.22f, 1.0f), new Color(1.00f, 0.78f, 0.16f), count: 9, speed: 3.9f, scale: 0.78f, duration: 0.56f);
+                    SpawnShockRing(position, new Color(1.00f, 0.88f, 0.30f, 0.88f), 0.28f, 1.85f, 0.26f);
+                }
+                else if (kind == EnemyKind.GoblinBomber)
+                {
+                    // Sizzling gunpowder sparks + mini charcoal puff
+                    SpawnDeathDebrisChips(position, 0.78f, new Color(1.00f, 0.76f, 0.26f, 1.0f), new Color(1.00f, 0.52f, 0.10f), count: 6, speed: 4.1f, scale: 0.56f, duration: 0.42f);
+                    SpawnDarkDeathSmoke(position, 0.72f, count: 3, tint: new Color(0.16f, 0.15f, 0.16f, 0.76f), emberGlow: new Color(0.32f, 0.14f, 0.04f), duration: 0.50f);
+                }
+                else
+                {
+                    // Ghoul & default: tumbling pale bone/stone chips
+                    SpawnDeathDebrisChips(position, 0.75f, new Color(0.80f, 0.79f, 0.72f, 1.0f), new Color(0.35f, 0.42f, 0.32f), count: 5, speed: 3.3f, scale: 0.65f, duration: 0.46f);
+                }
+
+                break;
+        }
+
+        // Extra elite flourish for Tier 2 & Tier 3 enemies
+        if (tier >= 2 && animStyle != DeathAnimStyle.BoneDragonFinale && animStyle != DeathAnimStyle.ReaperBanish)
+        {
+            EnemyTierProfile tierProfile = EnemyData.GetTierProfile(tier);
+            Color ringColor = new(tierProfile.RimColor.R, tierProfile.RimColor.G, tierProfile.RimColor.B, 0.86f);
+            SpawnShockRing(position, ringColor, 0.32f, tier >= 3 ? 2.45f : 1.75f, tier >= 3 ? 0.32f : 0.24f);
+            if (tier >= 3)
+            {
+                SpawnDeathLight(position, 1.15f, tierProfile.RimColor, energy: 2.6f, range: 4.8f, duration: 0.30f);
+            }
+        }
+    }
+
+    private void UpdateDyingEnemies(float delta)
+    {
+        for (int i = _dyingEnemies.Count - 1; i >= 0; i--)
+        {
+            DyingEnemyVisual d = _dyingEnemies[i];
+            d.Elapsed += delta;
+            float t = Mathf.Clamp(d.Elapsed / d.Duration, 0.0f, 1.0f);
+
+            if (!GodotObject.IsInstanceValid(d.Actor) || t >= 1.0f)
+            {
+                if (GodotObject.IsInstanceValid(d.Actor))
+                {
+                    d.Actor.QueueFree();
+                }
+
+                _dyingEnemies.RemoveAt(i);
+                continue;
+            }
+
+            // Apply damped knockback drift
+            float drag = MathF.Exp(-7.5f * delta);
+            d.KnockbackVelocity *= drag;
+            Vector3 nextBase = d.BasePosition + new Vector3(d.KnockbackVelocity.X * delta, 0.0f, d.KnockbackVelocity.Y * delta);
+            d.BasePosition = nextBase;
+
+            switch (d.Style)
+            {
+                case DeathAnimStyle.CollapseAsh:
+                {
+                    // Phase 1 (0..0.16): bright impact flash + squash pop + micro-jolt
+                    // Phase 2 (0.16..1.0): knockback hop, sideways tip-over onto floor, burning ash dissolve
+                    float flash = t < 0.18f ? 1.0f - (t / 0.18f) * 0.4f : MathF.Max(0.0f, 0.6f * (1.0f - (t - 0.18f) / 0.25f));
+                    d.Actor.SetFlashAmount(flash);
+
+                    float hopT = Mathf.Clamp(t / 0.36f, 0.0f, 1.0f);
+                    float hopY = MathF.Sin(hopT * Mathf.Pi) * 0.34f;
+                    d.Actor.SetDeathOffsetY(hopY);
+
+                    float tiltT = Mathf.Clamp((t - 0.06f) / 0.44f, 0.0f, 1.0f);
+                    float tiltEase = 1.0f - MathF.Pow(1.0f - tiltT, 2.6f);
+                    d.Actor.SetDeathTilt(d.TiltSign * tiltEase * 1.18f);
+
+                    Vector3 squash = t < 0.14f
+                        ? new Vector3(1.24f, 0.78f, 1.0f)
+                        : new Vector3(
+                            Mathf.Lerp(1.16f, 0.88f, (t - 0.14f) / 0.86f),
+                            Mathf.Lerp(0.84f, 0.62f, (t - 0.14f) / 0.86f),
+                            1.0f);
+                    d.Actor.SetSquashStretch(squash);
+
+                    float dissolve = Mathf.Clamp((t - 0.16f) / 0.84f, 0.0f, 1.0f);
+                    d.Actor.SetDeathDissolve(dissolve * dissolve * 0.35f + dissolve * 0.65f, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                    d.Actor.SetShadowFade(1.0f - dissolve, 1.0f - dissolve * 0.35f);
+
+                    float jolt = t < 0.12f ? MathF.Sin(d.Elapsed * 95.0f) * 0.08f * (1.0f - t / 0.12f) : 0.0f;
+                    d.Actor.Position = nextBase + new Vector3(jolt, 0.0f, 0.0f);
+                    break;
+                }
+
+                case DeathAnimStyle.ElasticPop:
+                {
+                    // Inflate-swell then snap flat as arcane plum mist dissolves
+                    float flash = MathF.Max(0.0f, 1.0f - t / 0.24f);
+                    d.Actor.SetFlashAmount(flash);
+
+                    Vector3 scale;
+                    if (t < 0.22f)
+                    {
+                        float p = t / 0.22f;
+                        scale = new Vector3(Mathf.Lerp(1.0f, 1.36f, p), Mathf.Lerp(1.0f, 0.72f, p), 1.0f);
+                    }
+                    else
+                    {
+                        float p = (t - 0.22f) / 0.78f;
+                        scale = new Vector3(Mathf.Lerp(1.36f, 0.68f, p), Mathf.Lerp(0.72f, 1.24f, p), 1.0f);
+                    }
+
+                    d.Actor.SetSquashStretch(scale);
+                    d.Actor.SetDeathOffsetY(MathF.Sin(Mathf.Clamp(t / 0.45f, 0.0f, 1.0f) * Mathf.Pi) * 0.26f);
+                    d.Actor.SetDeathTilt(d.TiltSign * MathF.Sin(t * 14.0f) * 0.22f * (1.0f - t));
+
+                    float dissolve = Mathf.Clamp((t - 0.14f) / 0.86f, 0.0f, 1.0f);
+                    d.Actor.SetDeathDissolve(dissolve, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                    d.Actor.SetShadowFade(1.0f - dissolve, 1.0f - dissolve * 0.45f);
+                    d.Actor.Position = nextBase;
+                    break;
+                }
+
+                case DeathAnimStyle.FieryCombust:
+                {
+                    // Incandescent flash + rear-back tilt + rapid fiery burn dissolve
+                    float flash = MathF.Max(0.0f, 1.0f - t / 0.28f);
+                    d.Actor.SetFlashAmount(flash);
+
+                    float hopY = MathF.Sin(Mathf.Clamp(t / 0.45f, 0.0f, 1.0f) * Mathf.Pi) * 0.30f;
+                    d.Actor.SetDeathOffsetY(hopY);
+
+                    float tiltEase = 1.0f - MathF.Pow(1.0f - Mathf.Clamp(t / 0.55f, 0.0f, 1.0f), 2.2f);
+                    d.Actor.SetDeathTilt(d.TiltSign * tiltEase * 0.78f);
+
+                    Vector3 scale = t < 0.16f
+                        ? new Vector3(1.22f, 0.84f, 1.0f)
+                        : new Vector3(Mathf.Lerp(1.14f, 0.76f, (t - 0.16f) / 0.84f), Mathf.Lerp(0.92f, 1.18f, (t - 0.16f) / 0.84f), 1.0f);
+                    d.Actor.SetSquashStretch(scale);
+
+                    float dissolve = Mathf.Clamp((t - 0.10f) / 0.90f, 0.0f, 1.0f);
+                    d.Actor.SetDeathDissolve(dissolve, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                    d.Actor.SetShadowFade(1.0f - dissolve, 1.0f - dissolve * 0.40f);
+
+                    float shudder = t < 0.20f ? MathF.Sin(d.Elapsed * 88.0f) * 0.07f * (1.0f - t / 0.20f) : 0.0f;
+                    d.Actor.Position = nextBase + new Vector3(shudder, 0.0f, 0.0f);
+                    break;
+                }
+
+                case DeathAnimStyle.SpectralAscend:
+                {
+                    // Spirit lifts upward, narrows & stretches vertically, sways gently, vaporizes from feet up
+                    float flash = MathF.Max(0.0f, 1.0f - t / 0.22f);
+                    d.Actor.SetFlashAmount(flash);
+
+                    float liftEase = 1.0f - MathF.Pow(1.0f - t, 2.0f);
+                    d.Actor.SetDeathOffsetY(liftEase * 1.35f);
+                    d.Actor.SetDeathTilt(MathF.Sin(d.Elapsed * 12.0f) * 0.16f * (1.0f - t * 0.4f));
+                    d.Actor.SetSquashStretch(new Vector3(
+                        Mathf.Lerp(1.14f, 0.46f, t),
+                        Mathf.Lerp(0.90f, 1.52f, t),
+                        1.0f));
+
+                    float dissolve = Mathf.Clamp((t - 0.08f) / 0.92f, 0.0f, 1.0f);
+                    d.Actor.SetDeathDissolve(dissolve, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                    d.Actor.SetShadowFade(1.0f - t, 1.0f - t * 0.60f);
+                    d.Actor.Position = nextBase;
+                    break;
+                }
+
+                case DeathAnimStyle.ReaperBanish:
+                {
+                    // Dramatic slow-motion banish with shudder, soaring lift, and secondary golden shockwave
+                    float flash = t < 0.22f
+                        ? 1.0f
+                        : MathF.Max(0.0f, 1.0f - (t - 0.22f) / 0.42f);
+                    d.Actor.SetFlashAmount(flash);
+
+                    float shudder = t < 0.34f ? MathF.Sin(d.Elapsed * 105.0f) * 0.14f * (1.0f - t / 0.34f) : 0.0f;
+                    d.Actor.Position = nextBase + new Vector3(shudder, 0.0f, 0.0f);
+
+                    float liftT = Mathf.Clamp((t - 0.12f) / 0.88f, 0.0f, 1.0f);
+                    d.Actor.SetDeathOffsetY(liftT * liftT * 1.85f);
+                    d.Actor.SetDeathTilt(MathF.Sin(d.Elapsed * 9.0f) * 0.14f);
+                    d.Actor.SetSquashStretch(new Vector3(
+                        Mathf.Lerp(1.18f, 0.52f, liftT),
+                        Mathf.Lerp(0.92f, 1.56f, liftT),
+                        1.0f));
+
+                    float dissolve = Mathf.Clamp((t - 0.18f) / 0.82f, 0.0f, 1.0f);
+                    d.Actor.SetDeathDissolve(dissolve, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                    d.Actor.SetShadowFade(1.0f - liftT, 1.0f - liftT * 0.65f);
+
+                    if (!d.FinalBurstTriggered && t >= 0.42f)
+                    {
+                        d.FinalBurstTriggered = true;
+                        Vector2 pos2 = new(nextBase.X, nextBase.Z);
+                        SpawnShockRing(pos2, new Color(1.00f, 0.96f, 0.68f, 0.94f), 0.70f, 4.6f, 0.44f);
+                        SpawnNoGoreBurst(pos2, 1.65f, d.DissolveColor, count: 14, speed: 4.8f, startScale: 0.26f, endScale: 0.92f, duration: 0.46f);
+                    }
+
+                    break;
+                }
+
+                case DeathAnimStyle.BoneDragonFinale:
+                {
+                    // Multi-beat boss finale:
+                    // 0.00..0.38: violent shudder + staggered necromantic bursts across massive body
+                    // 0.38..1.00: heavy collapse + blinding emerald core fracture + grand finale burst
+                    if (t < 0.38f)
+                    {
+                        float pulseFlash = 0.45f + 0.55f * MathF.Abs(MathF.Sin(d.Elapsed * 28.0f));
+                        d.Actor.SetFlashAmount(pulseFlash);
+
+                        float shakeAmp = 0.22f * (0.4f + t * 1.6f);
+                        float sx = MathF.Sin(d.Elapsed * 92.0f) * shakeAmp;
+                        float sz = MathF.Cos(d.Elapsed * 77.0f) * shakeAmp * 0.7f;
+                        d.Actor.Position = nextBase + new Vector3(sx, 0.0f, sz);
+                        d.Actor.SetDeathTilt(MathF.Sin(d.Elapsed * 24.0f) * 0.09f);
+                        d.Actor.SetSquashStretch(new Vector3(1.06f + 0.06f * MathF.Sin(d.Elapsed * 36.0f), 0.95f, 1.0f));
+
+                        // Crack open initial fissures (0.0 -> 0.22)
+                        float crack = (t / 0.38f) * 0.22f;
+                        d.Actor.SetDeathDissolve(crack, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+
+                        if (d.Elapsed >= d.NextSecondaryBurstTime)
+                        {
+                            d.NextSecondaryBurstTime += 0.11f;
+                            uint subSeed = ++_vfxCounter * 7919U;
+                            float offAngle = (subSeed % 360U) * Mathf.Pi / 180.0f;
+                            float offR = 0.45f + (subSeed % 100U) * 0.011f;
+                            Vector2 burstPos = new(nextBase.X + MathF.Cos(offAngle) * offR, nextBase.Z + MathF.Sin(offAngle) * offR);
+                            float burstY = 1.10f + (subSeed % 100U) * 0.018f;
+                            SpawnNoGoreBurst(burstPos, burstY, d.DissolveColor, count: 7, speed: 4.4f, startScale: 0.28f, endScale: 0.88f, duration: 0.38f);
+                            SpawnDeathDebrisChips(burstPos, burstY, new Color(0.92f, 0.90f, 0.82f, 1.0f), d.DissolveColor, count: 4, speed: 4.8f, scale: 1.05f, duration: 0.58f);
+                        }
+                    }
+                    else
+                    {
+                        float p = (t - 0.38f) / 0.62f;
+                        if (!d.FinalBurstTriggered)
+                        {
+                            d.FinalBurstTriggered = true;
+                            Vector2 pos2 = new(nextBase.X, nextBase.Z);
+                            SpawnShockRing(pos2, d.DissolveColor, 0.95f, 6.8f, 0.58f);
+                            SpawnShockRing(pos2, new Color(0.88f, 1.00f, 0.92f, 0.94f), 0.60f, 5.2f, 0.42f);
+                            SpawnNoGoreBurst(pos2, 2.00f, d.DissolveColor, count: 24, speed: 6.2f, startScale: 0.38f, endScale: 1.35f, duration: 0.68f);
+                            SpawnDeathDebrisChips(pos2, 1.85f, new Color(0.94f, 0.92f, 0.84f, 1.0f), d.DissolveColor, count: 14, speed: 5.8f, scale: 1.25f, duration: 0.78f);
+                            SpawnDarkDeathSmoke(pos2, 1.40f, count: 8, tint: new Color(0.10f, 0.16f, 0.14f, 0.84f), emberGlow: new Color(0.18f, 0.65f, 0.44f), duration: 0.92f);
+                            SpawnRisingWisps(pos2, 1.30f, d.DissolveColor, count: 14, riseSpeed: 3.8f, spread: 1.8f, duration: 0.85f);
+                            SpawnDeathLight(pos2, 2.4f, d.DissolveColor, energy: 6.2f, range: 12.0f, duration: 0.72f);
+                        }
+
+                        float flash = MathF.Max(0.0f, 1.0f - p / 0.30f);
+                        d.Actor.SetFlashAmount(flash);
+
+                        float shakeDecay = (1.0f - p) * 0.14f;
+                        d.Actor.Position = nextBase + new Vector3(MathF.Sin(d.Elapsed * 64.0f) * shakeDecay, 0.0f, 0.0f);
+                        d.Actor.SetDeathTilt(d.TiltSign * MathF.Pow(p, 1.6f) * 0.68f);
+                        d.Actor.SetDeathOffsetY(-p * 0.35f);
+                        d.Actor.SetSquashStretch(new Vector3(Mathf.Lerp(1.12f, 0.82f, p), Mathf.Lerp(0.92f, 0.68f, p), 1.0f));
+
+                        float dissolve = Mathf.Lerp(0.22f, 1.0f, p);
+                        d.Actor.SetDeathDissolve(dissolve, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                        d.Actor.SetShadowFade(1.0f - p, 1.0f - p * 0.45f);
+                    }
+
+                    break;
+                }
+
+                case DeathAnimStyle.QuickVanish:
+                {
+                    float flash = MathF.Max(0.0f, 0.45f * (1.0f - t / 0.35f));
+                    d.Actor.SetFlashAmount(flash);
+                    d.Actor.SetDeathOffsetY(t * 0.85f);
+                    d.Actor.SetSquashStretch(new Vector3(Mathf.Lerp(1.0f, 0.42f, t), Mathf.Lerp(1.0f, 1.38f, t), 1.0f));
+                    d.Actor.SetDeathDissolve(t, d.DissolveColor, d.DissolveSeed, d.DissolveShaderStyle);
+                    d.Actor.SetShadowFade(1.0f - t, 1.0f - t * 0.55f);
+                    d.Actor.Position = nextBase;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void SpawnDeathDebrisChips(
+        Vector2 position,
+        float heightY,
+        Color baseColor,
+        Color emissionColor,
+        int count,
+        float speed,
+        float scale,
+        float duration)
+    {
+        if (_vfxContainer == null || count <= 0)
+        {
+            return;
+        }
+
+        _debrisChipMesh ??= new BoxMesh { Size = new Vector3(0.12f, 0.08f, 0.10f) };
+
+        int spawnCount = Math.Min(count, MaxActiveParticles - _particles.Count);
+        if (spawnCount <= 0)
+        {
+            return;
+        }
+
+        uint seedBase = ++_vfxCounter * 2246822519U;
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 5113U) % 100U) * 0.011f;
+            float radialSpeed = speed * (0.55f + ((seedBase + (uint)i * 2719U) % 100U) * 0.008f);
+            float vy = 2.8f + ((seedBase + (uint)i * 1559U) % 100U) * 0.032f;
+
+            var mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                AlbedoColor = baseColor,
+                EmissionEnabled = true,
+                Emission = new Color(emissionColor.R, emissionColor.G, emissionColor.B),
+                EmissionEnergyMultiplier = 1.25f,
+                Roughness = 0.45f,
+                Metallic = 0.35f,
+            };
+
+            float chipScale = scale * (0.78f + (i % 3) * 0.22f);
+            var meshInst = new MeshInstance3D
+            {
+                Name = "DeathDebrisChip",
+                Mesh = _debrisChipMesh,
+                MaterialOverride = mat,
+                Position = new Vector3(position.X, heightY, position.Y),
+                Scale = Vector3.One * chipScale,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = mat,
+                Velocity = new Vector3(MathF.Cos(angle) * radialSpeed, vy, MathF.Sin(angle) * radialSpeed),
+                AngularVelocity = new Vector3(10.0f + i * 1.9f, 7.5f + i * 2.3f, 12.0f),
+                Gravity = 13.5f,
+                FloorBounce = 0.44f,
+                BaseColor = baseColor,
+                Elapsed = 0.0f,
+                Duration = duration * (0.85f + (i % 3) * 0.12f),
+                StartScale = chipScale,
+                EndScale = chipScale * 0.28f,
+            });
+        }
+    }
+
+    private void SpawnRisingWisps(
+        Vector2 position,
+        float heightY,
+        Color color,
+        int count,
+        float riseSpeed,
+        float spread,
+        float duration)
+    {
+        if (_vfxContainer == null || count <= 0)
+        {
+            return;
+        }
+
+        _puffMesh ??= new SphereMesh
+        {
+            Radius = 0.36f,
+            Height = 0.72f,
+            RadialSegments = 8,
+            Rings = 5,
+        };
+
+        int spawnCount = Math.Min(count, MaxActiveParticles - _particles.Count);
+        if (spawnCount <= 0)
+        {
+            return;
+        }
+
+        uint seedBase = ++_vfxCounter * 1664525U;
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 3571U) % 100U) * 0.012f;
+            float offsetR = spread * (0.18f + ((seedBase + (uint)i * 1993U) % 100U) * 0.006f);
+            float radialDrift = 0.45f + ((seedBase + (uint)i * 997U) % 100U) * 0.010f;
+            float vy = riseSpeed * (0.72f + ((seedBase + (uint)i * 4099U) % 100U) * 0.006f);
+
+            Color wispCol = new(color.R, color.G, color.B, 0.92f);
+            Mesh mesh;
+            StandardMaterial3D? stdMat = null;
+            ShaderMaterial? shaderMat = null;
+            Material overrideMat;
+            float sStart;
+            float sEnd;
+
+            if (_impactSpriteShader != null)
+            {
+                _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+                mesh = _billboardQuadMesh;
+                shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+                shaderMat.SetShaderParameter("mode", 2.0f); // Pinpoint glowing ember / wisp
+                shaderMat.SetShaderParameter("tint_color", wispCol);
+                shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.99f, 0.92f, 1.0f));
+                shaderMat.SetShaderParameter("progress", 0.0f);
+                shaderMat.SetShaderParameter("seed", ((seedBase + (uint)i * 211U) % 1000U) * 0.017f);
+                shaderMat.SetShaderParameter("spin", 0.0f);
+                overrideMat = shaderMat;
+                sStart = 0.30f;
+                sEnd = 0.06f;
+            }
+            else
+            {
+                mesh = _puffMesh;
+                stdMat = new StandardMaterial3D
+                {
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    AlbedoColor = wispCol,
+                    RenderPriority = 5,
+                };
+                overrideMat = stdMat;
+                sStart = 0.24f;
+                sEnd = 0.04f;
+            }
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "DeathWisp",
+                Mesh = mesh,
+                MaterialOverride = overrideMat,
+                Position = new Vector3(
+                    position.X + MathF.Cos(angle) * offsetR,
+                    heightY + (i % 3) * 0.18f,
+                    position.Y + MathF.Sin(angle) * offsetR),
+                Scale = Vector3.One * sStart,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = stdMat,
+                ShaderMat = shaderMat,
+                Velocity = new Vector3(MathF.Cos(angle) * radialDrift, vy, MathF.Sin(angle) * radialDrift),
+                AngularVelocity = Vector3.Zero,
+                Gravity = -1.6f, // Buoyant upward float
+                FloorBounce = 0.0f,
+                BaseColor = wispCol,
+                Elapsed = 0.0f,
+                Duration = duration * (0.82f + (i % 3) * 0.14f),
+                StartScale = sStart,
+                EndScale = sEnd,
+            });
+        }
+    }
+
+    private void SpawnDarkDeathSmoke(
+        Vector2 position,
+        float heightY,
+        int count,
+        Color tint,
+        Color emberGlow,
+        float duration)
+    {
+        if (_vfxContainer == null || count <= 0)
+        {
+            return;
+        }
+
+        _puffMesh ??= new SphereMesh
+        {
+            Radius = 0.36f,
+            Height = 0.72f,
+            RadialSegments = 8,
+            Rings = 5,
+        };
+
+        int spawnCount = Math.Min(count, MaxActiveParticles - _particles.Count);
+        if (spawnCount <= 0)
+        {
+            return;
+        }
+
+        uint seedBase = ++_vfxCounter * 2654435761U;
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 4099U) % 100U) * 0.009f;
+            float radialSpeed = 0.95f + ((seedBase + (uint)i * 2203U) % 100U) * 0.014f;
+            float upSpeed = 1.45f + ((seedBase + (uint)i * 997U) % 100U) * 0.012f;
+
+            Mesh mesh;
+            StandardMaterial3D? stdMat = null;
+            ShaderMaterial? shaderMat = null;
+            Material overrideMat;
+            float sStart;
+            float sEnd;
+
+            if (_smokePuffShader != null)
+            {
+                _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+                mesh = _billboardQuadMesh;
+                shaderMat = new ShaderMaterial { Shader = _smokePuffShader };
+                shaderMat.SetShaderParameter("smoke_color", tint);
+                shaderMat.SetShaderParameter("ember_color", emberGlow);
+                shaderMat.SetShaderParameter("ember_strength", 0.45f);
+                shaderMat.SetShaderParameter("progress", 0.0f);
+                shaderMat.SetShaderParameter("seed", ((seedBase + (uint)i * 197U) % 1000U) * 0.017f);
+                shaderMat.SetShaderParameter("spin", angle * 0.8f);
+                overrideMat = shaderMat;
+                sStart = 0.48f;
+                sEnd = 1.35f;
+            }
+            else
+            {
+                mesh = _puffMesh;
+                stdMat = new StandardMaterial3D
+                {
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    BlendMode = BaseMaterial3D.BlendModeEnum.Mix,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.PerPixel,
+                    AlbedoColor = tint,
+                    EmissionEnabled = true,
+                    Emission = new Color(emberGlow.R, emberGlow.G, emberGlow.B),
+                    EmissionEnergyMultiplier = 0.42f,
+                    Roughness = 0.95f,
+                    RenderPriority = 3,
+                };
+                overrideMat = stdMat;
+                sStart = 0.42f;
+                sEnd = 1.25f;
+            }
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "DeathSmokePlume",
+                Mesh = mesh,
+                MaterialOverride = overrideMat,
+                Position = new Vector3(
+                    position.X + MathF.Cos(angle) * 0.25f,
+                    heightY + (i % 3) * 0.12f,
+                    position.Y + MathF.Sin(angle) * 0.25f),
+                Scale = Vector3.One * sStart,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new NoGoreParticle
+            {
+                Mesh = meshInst,
+                Material = stdMat,
+                ShaderMat = shaderMat,
+                Velocity = new Vector3(MathF.Cos(angle) * radialSpeed, upSpeed, MathF.Sin(angle) * radialSpeed),
+                AngularVelocity = Vector3.Zero,
+                Gravity = -0.90f,
+                Drag = 2.6f,
+                FloorBounce = 0.0f,
+                BaseColor = tint,
+                Elapsed = 0.0f,
+                Duration = duration * (0.85f + (i % 3) * 0.12f),
+                StartScale = sStart,
+                EndScale = sEnd,
+            });
+        }
+    }
+
+    private void SpawnDeathLight(Vector2 position, float heightY, Color color, float energy, float range, float duration)
+    {
+        if (_vfxContainer == null || _activeExplosionLights >= MaxActiveExplosionLights)
+        {
+            return;
+        }
+
+        _activeExplosionLights++;
+        var light = new OmniLight3D
+        {
+            Name = "DeathFlashLight",
+            Position = new Vector3(position.X, heightY, position.Y),
+            LightColor = new Color(color.R, color.G, color.B),
+            LightEnergy = energy,
+            OmniRange = range,
+            OmniAttenuation = 1.5f,
+            ShadowEnabled = false,
+        };
+        _vfxContainer.AddChild(light);
+
+        _deathLights.Add(new DeathFlashLight
+        {
+            Light = light,
+            BaseEnergy = energy,
+            Elapsed = 0.0f,
+            Duration = duration,
+        });
+    }
+
+    private void UpdateDeathLights(float delta)
+    {
+        for (int i = _deathLights.Count - 1; i >= 0; i--)
+        {
+            DeathFlashLight entry = _deathLights[i];
+            entry.Elapsed += delta;
+            float t = Mathf.Clamp(entry.Elapsed / entry.Duration, 0.0f, 1.0f);
+            if (!GodotObject.IsInstanceValid(entry.Light) || t >= 1.0f)
+            {
+                if (GodotObject.IsInstanceValid(entry.Light))
+                {
+                    entry.Light.QueueFree();
+                }
+
+                _activeExplosionLights = Math.Max(0, _activeExplosionLights - 1);
+                _deathLights.RemoveAt(i);
+                continue;
+            }
+
+            entry.Light.LightEnergy = entry.BaseEnergy * MathF.Pow(1.0f - t, 2.0f);
+        }
     }
 
     private void UpdateParticles(float delta)
@@ -801,6 +2126,11 @@ public partial class EnemyVisualController : Node3D
             }
 
             Vector3 vel = p.Velocity;
+            if (p.Drag > 0.0f)
+            {
+                vel *= MathF.Exp(-p.Drag * delta);
+            }
+
             vel.Y -= p.Gravity * delta;
             p.Velocity = vel;
 
@@ -815,16 +2145,33 @@ public partial class EnemyVisualController : Node3D
             }
 
             p.Mesh.Position = nextPos;
-            if (p.AngularVelocity != Vector3.Zero)
+            float scale = Mathf.Lerp(p.StartScale, p.EndScale, t);
+            if (p.AlignToVelocity && p.Velocity.LengthSquared() > 0.01f)
             {
-                p.Mesh.Rotation += p.AngularVelocity * delta;
+                Vector3 dir = p.Velocity.Normalized();
+                Vector3 up = MathF.Abs(dir.Y) > 0.94f ? Vector3.Right : Vector3.Up;
+                float speedStretch = Mathf.Clamp(p.Velocity.Length() * 0.16f, 0.45f, 1.85f);
+                p.Mesh.Basis = Basis.LookingAt(dir, up).Scaled(new Vector3(scale, scale, scale * speedStretch));
+            }
+            else
+            {
+                if (p.AngularVelocity != Vector3.Zero)
+                {
+                    p.Mesh.Rotation += p.AngularVelocity * delta;
+                }
+
+                p.Mesh.Scale = Vector3.One * scale;
             }
 
-            float scale = Mathf.Lerp(p.StartScale, p.EndScale, t);
-            p.Mesh.Scale = Vector3.One * scale;
-
-            Color c = p.BaseColor;
-            p.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (p.ShaderMat != null)
+            {
+                p.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else if (p.Material != null)
+            {
+                Color c = p.BaseColor;
+                p.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            }
         }
     }
 
@@ -1333,12 +2680,22 @@ public partial class EnemyVisualController : Node3D
                 continue;
             }
 
-            float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+            float easeOut = 1.0f - MathF.Pow(1.0f - t, 2.5f);
             float scale = Mathf.Lerp(ring.StartScale, ring.EndScale, easeOut);
-            ring.Mesh.Scale = new Vector3(scale, 0.16f, scale);
-
-            Color c = ring.BaseColor;
-            ring.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (ring.ShaderMat != null)
+            {
+                ring.Mesh.Scale = new Vector3(scale, 1.0f, scale);
+                ring.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else
+            {
+                ring.Mesh.Scale = new Vector3(scale, 0.16f, scale);
+                if (ring.Material != null)
+                {
+                    Color c = ring.BaseColor;
+                    ring.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+                }
+            }
         }
     }
 }

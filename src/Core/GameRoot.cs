@@ -87,13 +87,25 @@ public partial class GameRoot : Node3D
     private readonly List<uint> _stalePickupIds = new(16);
     private readonly SoulStoneVisualEntry?[] _soulStoneVisuals = new SoulStoneVisualEntry?[GameSimulation.MaxPlayers];
 
-    private readonly List<ImpactPuff> _activeImpactPuffs = new(32);
-    private readonly List<PotionBurstRing> _activePotionRings = new(8);
+    private const int MaxActiveRootVfxParticles = 140;
+    private const string ShockwaveShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
+    private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
+    private const string SmokePuffShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
+
+    private readonly List<ImpactPuff> _activeImpactPuffs = new(64);
+    private readonly List<PotionBurstRing> _activePotionRings = new(12);
     private SphereMesh? _impactPuffMesh;
+    private QuadMesh? _vfxQuadMesh;
+    private PlaneMesh? _vfxRingPlaneMesh;
+    private BoxMesh? _coinGlintMesh;
     private TorusMesh? _potionRingMesh;
     private TorusMesh? _soulStoneRingMesh;
     private CylinderMesh? _turretPedestalMesh;
     private StandardMaterial3D? _turretPedestalMaterial;
+    private Shader? _shockwaveShader;
+    private Shader? _impactSpriteShader;
+    private Shader? _smokePuffShader;
+    private uint _vfxCounter;
 
     private Texture2D? _impTurretTexture;
     private Texture2D? _soulVialTexture;
@@ -146,7 +158,18 @@ public partial class GameRoot : Node3D
     private sealed class ImpactPuff
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
+        public Vector3 Velocity { get; set; }
+        public Vector3 AngularVelocity { get; init; }
+        public float Gravity { get; init; }
+        public float Drag { get; init; }
+        public float FloorBounce { get; init; }
+        public bool UseOrbitHelix { get; init; }
+        public Vector2 OrbitCenter { get; init; }
+        public float OrbitRadius { get; init; }
+        public float OrbitAngle { get; set; }
+        public float OrbitAngularSpeed { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -179,7 +202,8 @@ public partial class GameRoot : Node3D
     private sealed class PotionBurstRing
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -209,6 +233,10 @@ public partial class GameRoot : Node3D
 
         _vfxContainer = new Node3D { Name = "CombatVfx" };
         AddChild(_vfxContainer);
+
+        _shockwaveShader = ResourceLoader.Load<Shader>(ShockwaveShaderPath);
+        _impactSpriteShader = ResourceLoader.Load<Shader>(ImpactSpriteShaderPath);
+        _smokePuffShader = ResourceLoader.Load<Shader>(SmokePuffShaderPath);
 
         _impTurretTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/heroes/malachar_imp.png");
         _soulVialTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_vial.png");
@@ -1892,15 +1920,15 @@ public partial class GameRoot : Node3D
                     break;
 
                 case SimEventKind.PickupCollected:
-                    SpawnImpactPuff(ev.Position, GetPickupCollectColor((FloorPickupKind)ev.SourceSlot), 0.20f, 0.72f);
+                    SpawnPickupGrabVfx((FloorPickupKind)ev.SourceSlot, ev.Position, isDestroyed: false, isDropped: false);
                     break;
 
                 case SimEventKind.PickupDestroyed:
-                    SpawnImpactPuff(ev.Position, GetPickupCollectColor((FloorPickupKind)ev.TargetSlot), 0.22f, 0.84f);
+                    SpawnPickupGrabVfx((FloorPickupKind)ev.TargetSlot, ev.Position, isDestroyed: true, isDropped: false);
                     break;
 
                 case SimEventKind.PickupDropped:
-                    SpawnImpactPuff(ev.Position, GetPickupCollectColor((FloorPickupKind)ev.SourceSlot), 0.14f, 0.46f);
+                    SpawnPickupGrabVfx((FloorPickupKind)ev.SourceSlot, ev.Position, isDestroyed: false, isDropped: true);
                     break;
 
                 case SimEventKind.CursedChestTriggered:
@@ -2052,37 +2080,63 @@ public partial class GameRoot : Node3D
         ProjectileVisuals.SyncProjectiles(Simulation.Projectiles.Projectiles, alpha, delta);
     }
 
-    private void SpawnImpactPuff(Vector2 position, Color color, float startScale, float endScale)
+    private void SpawnImpactPuff(Vector2 position, Color color, float startScale, float endScale, float heightY = ProjectileBaseHeightY, float duration = 0.20f)
     {
-        if (_vfxContainer == null)
+        if (_vfxContainer == null || _activeImpactPuffs.Count >= MaxActiveRootVfxParticles)
         {
             return;
         }
 
-        _impactPuffMesh ??= new SphereMesh
-        {
-            Radius = 0.45f,
-            Height = 0.90f,
-            RadialSegments = 10,
-            Rings = 6,
-        };
+        Mesh mesh;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
+        float sStart = startScale;
+        float sEnd = endScale;
 
-        var mat = new StandardMaterial3D
+        if (_impactSpriteShader != null)
         {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = color,
-            RenderPriority = 4,
-        };
+            _vfxQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+            mesh = _vfxQuadMesh;
+            shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+            shaderMat.SetShaderParameter("mode", 0.0f); // Crisp starburst flare
+            shaderMat.SetShaderParameter("tint_color", color);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.99f, 0.92f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.019f);
+            shaderMat.SetShaderParameter("spin", (_vfxCounter % 360U) * Mathf.Pi / 180.0f);
+            overrideMat = shaderMat;
+            sStart = startScale * 1.35f;
+            sEnd = endScale * 1.45f;
+        }
+        else
+        {
+            _impactPuffMesh ??= new SphereMesh
+            {
+                Radius = 0.45f,
+                Height = 0.90f,
+                RadialSegments = 10,
+                Rings = 6,
+            };
+            mesh = _impactPuffMesh;
+            stdMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                RenderPriority = 4,
+            };
+            overrideMat = stdMat;
+        }
 
         var meshInstance = new MeshInstance3D
         {
             Name = "ImpactPuff",
-            Mesh = _impactPuffMesh,
-            MaterialOverride = mat,
-            Position = new Vector3(position.X, ProjectileBaseHeightY, position.Y),
-            Scale = Vector3.One * startScale,
+            Mesh = mesh,
+            MaterialOverride = overrideMat,
+            Position = new Vector3(position.X, heightY, position.Y),
+            Scale = Vector3.One * sStart,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
         _vfxContainer.AddChild(meshInstance);
@@ -2090,10 +2144,417 @@ public partial class GameRoot : Node3D
         _activeImpactPuffs.Add(new ImpactPuff
         {
             Mesh = meshInstance,
-            Material = mat,
+            Material = stdMat,
+            ShaderMat = shaderMat,
             BaseColor = color,
             Elapsed = 0.0f,
-            Duration = 0.18f,
+            Duration = duration,
+            StartScale = sStart,
+            EndScale = sEnd,
+        });
+    }
+
+    private void SpawnPickupGrabVfx(FloorPickupKind kind, Vector2 position, bool isDestroyed, bool isDropped)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        Color primary = GetPickupCollectColor(kind);
+
+        if (isDropped)
+        {
+            // Subtle settling dust ring + a few soft settling motes
+            SpawnGroundWaveRing(position, new Color(primary.R, primary.G, primary.B, 0.55f), 0.16f, 0.72f, 0.24f, ringThickness: 0.10f, noiseStrength: 0.35f);
+            SpawnPickupSparkles(position, 0.45f, primary, Colors.White.Lerp(primary, 0.4f), count: 4, riseSpeed: 1.1f, spread: 0.45f, duration: 0.32f, helix: false);
+            return;
+        }
+
+        if (isDestroyed)
+        {
+            // Shattered/destroyed pickup: soft smoke puff + scattered falling embers
+            SpawnImpactPuff(position, primary, 0.20f, 0.75f, heightY: 0.65f, duration: 0.16f);
+            SpawnPickupSmokePuffs(position, 0.55f, count: 3, smokeColor: new Color(0.22f, 0.20f, 0.22f, 0.70f), emberColor: primary, emberStrength: 0.55f, duration: 0.44f);
+            SpawnPickupSparkles(position, 0.60f, primary, new Color(1.0f, 0.85f, 0.55f, 0.92f), count: 6, riseSpeed: 1.8f, spread: 0.35f, duration: 0.36f, helix: false, gravity: 7.5f);
+            return;
+        }
+
+        // Collected! Category-tailored celebratory grab VFX
+        switch (kind)
+        {
+            case FloorPickupKind.RoastHaunch:
+            case FloorPickupKind.MeadFlask:
+            {
+                // Health / Food: crisp starburst + delicate healing ring + ascending spiral healing sparkles
+                Color secondary = kind == FloorPickupKind.RoastHaunch
+                    ? new Color(0.84f, 1.00f, 0.72f, 0.95f)
+                    : new Color(1.00f, 0.94f, 0.64f, 0.95f);
+                SpawnImpactPuff(position, primary, 0.24f, 0.88f, heightY: 0.85f, duration: 0.20f);
+                SpawnGroundWaveRing(position, new Color(primary.R, primary.G, primary.B, 0.78f), 0.22f, 1.15f, 0.30f, ringThickness: 0.11f, noiseStrength: 0.42f);
+                SpawnPickupSparkles(position, 0.35f, primary, secondary, count: 10, riseSpeed: 2.65f, spread: 0.52f, duration: 0.54f, helix: true);
+                break;
+            }
+
+            case FloorPickupKind.GoldHoard:
+            {
+                // Gold Hoard: radiant gold glint + bouncing metallic gold coin chips + rising gold shimmer
+                Color brightGold = new(1.00f, 0.96f, 0.62f, 0.98f);
+                SpawnImpactPuff(position, primary, 0.24f, 0.92f, heightY: 0.78f, duration: 0.18f);
+                SpawnGroundWaveRing(position, new Color(1.00f, 0.88f, 0.28f, 0.72f), 0.20f, 1.05f, 0.26f, ringThickness: 0.10f, noiseStrength: 0.38f);
+                SpawnCoinGlintChips(position, 0.55f, count: 7);
+                SpawnPickupSparkles(position, 0.50f, primary, brightGold, count: 6, riseSpeed: 2.3f, spread: 0.48f, duration: 0.44f, helix: true);
+                break;
+            }
+
+            case FloorPickupKind.SoulVial:
+            {
+                // Soul Vial: arcane violet flare + thin energy wave + ascending spirit wisps
+                Color coreViolet = new(0.88f, 0.74f, 1.00f, 0.96f);
+                SpawnImpactPuff(position, primary, 0.26f, 0.96f, heightY: 0.88f, duration: 0.22f);
+                SpawnGroundWaveRing(position, new Color(0.72f, 0.44f, 1.00f, 0.82f), 0.22f, 1.25f, 0.32f, ringThickness: 0.12f, noiseStrength: 0.52f);
+                SpawnPickupSparkles(position, 0.38f, primary, coreViolet, count: 10, riseSpeed: 2.9f, spread: 0.56f, duration: 0.56f, helix: true);
+                break;
+            }
+
+            case FloorPickupKind.BoneKey:
+            {
+                // Bone Key: ivory-gold chime starburst + crisp glint ring + rising chime sparkles
+                Color goldAccent = new(1.00f, 0.92f, 0.56f, 0.96f);
+                SpawnImpactPuff(position, goldAccent, 0.24f, 0.90f, heightY: 0.85f, duration: 0.20f);
+                SpawnGroundWaveRing(position, new Color(0.98f, 0.92f, 0.68f, 0.78f), 0.20f, 1.08f, 0.28f, ringThickness: 0.10f, noiseStrength: 0.36f);
+                SpawnPickupSparkles(position, 0.42f, primary, goldAccent, count: 8, riseSpeed: 2.5f, spread: 0.46f, duration: 0.48f, helix: true);
+                break;
+            }
+
+            case FloorPickupKind.TaintedMead:
+            case FloorPickupKind.BlackVial:
+            case FloorPickupKind.CursedChest:
+            {
+                // Tainted / Cursed: ominous starburst + swirling dark toxic/cursed smoke + erratic motes
+                SpawnImpactPuff(position, primary, 0.26f, 0.95f, heightY: 0.82f, duration: 0.20f);
+                SpawnGroundWaveRing(position, new Color(primary.R, primary.G, primary.B, 0.75f), 0.24f, 1.25f, 0.30f, ringThickness: 0.13f, noiseStrength: 0.68f);
+                SpawnPickupSmokePuffs(position, 0.60f, count: 4, smokeColor: new Color(0.12f, 0.14f, 0.12f, 0.76f), emberColor: primary, emberStrength: 0.65f, duration: 0.56f);
+                SpawnPickupSparkles(position, 0.45f, primary, new Color(0.75f, 1.00f, 0.45f, 0.90f), count: 8, riseSpeed: 2.2f, spread: 0.58f, duration: 0.48f, helix: true);
+                break;
+            }
+
+            default:
+            {
+                // Permanent Upgrades, Amulets, and Soul Ankh: grand celebratory loot grab!
+                bool isAnkh = kind == FloorPickupKind.SoulAnkh;
+                Color goldSpark = new(1.00f, 0.96f, 0.64f, 0.98f);
+                SpawnImpactPuff(position, primary, 0.32f, isAnkh ? 1.45f : 1.18f, heightY: 0.92f, duration: 0.26f);
+                SpawnGroundWaveRing(position, new Color(primary.R, primary.G, primary.B, 0.88f), 0.26f, isAnkh ? 2.15f : 1.65f, 0.38f, ringThickness: 0.13f, noiseStrength: 0.50f);
+                SpawnPickupSparkles(position, 0.32f, primary, goldSpark, count: isAnkh ? 16 : 12, riseSpeed: 3.1f, spread: 0.64f, duration: 0.64f, helix: true);
+                break;
+            }
+        }
+    }
+
+    private void SpawnPickupSparkles(
+        Vector2 position,
+        float heightY,
+        Color colorA,
+        Color colorB,
+        int count,
+        float riseSpeed,
+        float spread,
+        float duration,
+        bool helix,
+        float gravity = -0.8f)
+    {
+        if (_vfxContainer == null || count <= 0)
+        {
+            return;
+        }
+
+        int spawnCount = Math.Min(count, MaxActiveRootVfxParticles - _activeImpactPuffs.Count);
+        if (spawnCount <= 0)
+        {
+            return;
+        }
+
+        uint seedBase = ++_vfxCounter * 2654435761U;
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 3571U) % 100U) * 0.008f;
+            float radius = spread * (0.45f + ((seedBase + (uint)i * 1993U) % 100U) * 0.006f);
+            float vy = riseSpeed * (0.72f + ((seedBase + (uint)i * 4099U) % 100U) * 0.006f);
+            Color col = (i & 1) == 0 ? colorA : colorB;
+
+            Mesh mesh;
+            StandardMaterial3D? stdMat = null;
+            ShaderMaterial? shaderMat = null;
+            Material overrideMat;
+            float sStart;
+            float sEnd;
+
+            if (_impactSpriteShader != null)
+            {
+                _vfxQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+                mesh = _vfxQuadMesh;
+                shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+                shaderMat.SetShaderParameter("mode", 2.0f); // Pinpoint glowing sparkle / wisp
+                shaderMat.SetShaderParameter("tint_color", col);
+                shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.99f, 0.92f, 1.0f));
+                shaderMat.SetShaderParameter("progress", 0.0f);
+                shaderMat.SetShaderParameter("seed", ((seedBase + (uint)i * 173U) % 1000U) * 0.017f);
+                shaderMat.SetShaderParameter("spin", 0.0f);
+                overrideMat = shaderMat;
+                sStart = 0.24f + (i % 3) * 0.05f;
+                sEnd = 0.04f;
+            }
+            else
+            {
+                _impactPuffMesh ??= new SphereMesh { Radius = 0.45f, Height = 0.90f, RadialSegments = 10, Rings = 6 };
+                mesh = _impactPuffMesh;
+                stdMat = new StandardMaterial3D
+                {
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    AlbedoColor = col,
+                    RenderPriority = 5,
+                };
+                overrideMat = stdMat;
+                sStart = 0.14f;
+                sEnd = 0.03f;
+            }
+
+            Vector3 spawnPos = new(
+                position.X + MathF.Cos(angle) * radius,
+                heightY + (i % 3) * 0.14f,
+                position.Y + MathF.Sin(angle) * radius);
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "PickupSparkle",
+                Mesh = mesh,
+                MaterialOverride = overrideMat,
+                Position = spawnPos,
+                Scale = Vector3.One * sStart,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            float outSpeed = helix ? 0.0f : (1.6f + ((seedBase + (uint)i * 2203U) % 100U) * 0.024f);
+            float orbitDir = (i & 1) == 0 ? 1.0f : -1.0f;
+
+            _activeImpactPuffs.Add(new ImpactPuff
+            {
+                Mesh = meshInst,
+                Material = stdMat,
+                ShaderMat = shaderMat,
+                Velocity = new Vector3(MathF.Cos(angle) * outSpeed, vy, MathF.Sin(angle) * outSpeed),
+                Gravity = gravity,
+                Drag = helix ? 0.0f : 3.4f,
+                FloorBounce = gravity > 0.0f ? 0.35f : 0.0f,
+                UseOrbitHelix = helix,
+                OrbitCenter = position,
+                OrbitRadius = radius,
+                OrbitAngle = angle,
+                OrbitAngularSpeed = orbitDir * (3.6f + (i % 3) * 0.9f),
+                BaseColor = col,
+                Elapsed = 0.0f,
+                Duration = duration * (0.82f + (i % 3) * 0.14f),
+                StartScale = sStart,
+                EndScale = sEnd,
+            });
+        }
+    }
+
+    private void SpawnCoinGlintChips(Vector2 position, float heightY, int count)
+    {
+        if (_vfxContainer == null || count <= 0)
+        {
+            return;
+        }
+
+        _coinGlintMesh ??= new BoxMesh { Size = new Vector3(0.11f, 0.035f, 0.11f) };
+        int spawnCount = Math.Min(count, MaxActiveRootVfxParticles - _activeImpactPuffs.Count);
+        uint seedBase = ++_vfxCounter * 2246822519U;
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 5113U) % 100U) * 0.01f;
+            float speed = 1.8f + ((seedBase + (uint)i * 2719U) % 100U) * 0.022f;
+            float vy = 3.2f + ((seedBase + (uint)i * 1559U) % 100U) * 0.025f;
+
+            Color goldCol = new(1.00f, 0.88f, 0.22f, 1.0f);
+            var mat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                AlbedoColor = goldCol,
+                EmissionEnabled = true,
+                Emission = new Color(1.00f, 0.80f, 0.16f),
+                EmissionEnergyMultiplier = 1.45f,
+                Roughness = 0.22f,
+                Metallic = 0.88f,
+            };
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "PickupCoinGlint",
+                Mesh = _coinGlintMesh,
+                MaterialOverride = mat,
+                Position = new Vector3(position.X, heightY, position.Y),
+                Scale = Vector3.One * 0.95f,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _activeImpactPuffs.Add(new ImpactPuff
+            {
+                Mesh = meshInst,
+                Material = mat,
+                Velocity = new Vector3(MathF.Cos(angle) * speed, vy, MathF.Sin(angle) * speed),
+                AngularVelocity = new Vector3(12.0f + i * 2.1f, 9.0f + i * 1.7f, 10.0f),
+                Gravity = 13.5f,
+                FloorBounce = 0.48f,
+                BaseColor = goldCol,
+                Elapsed = 0.0f,
+                Duration = 0.48f + (i % 3) * 0.08f,
+                StartScale = 0.95f,
+                EndScale = 0.30f,
+            });
+        }
+    }
+
+    private void SpawnPickupSmokePuffs(
+        Vector2 position,
+        float heightY,
+        int count,
+        Color smokeColor,
+        Color emberColor,
+        float emberStrength,
+        float duration)
+    {
+        if (_vfxContainer == null || _smokePuffShader == null || count <= 0)
+        {
+            return;
+        }
+
+        _vfxQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+        int spawnCount = Math.Min(count, MaxActiveRootVfxParticles - _activeImpactPuffs.Count);
+        uint seedBase = ++_vfxCounter * 1664525U;
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 4099U) % 100U) * 0.01f;
+            float speed = 0.75f + ((seedBase + (uint)i * 2203U) % 100U) * 0.010f;
+            float upSpeed = 1.25f + ((seedBase + (uint)i * 997U) % 100U) * 0.010f;
+
+            var shaderMat = new ShaderMaterial { Shader = _smokePuffShader };
+            shaderMat.SetShaderParameter("smoke_color", smokeColor);
+            shaderMat.SetShaderParameter("ember_color", emberColor);
+            shaderMat.SetShaderParameter("ember_strength", emberStrength);
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("seed", ((seedBase + (uint)i * 197U) % 1000U) * 0.017f);
+            shaderMat.SetShaderParameter("spin", angle * 0.75f);
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "PickupSmokePuff",
+                Mesh = _vfxQuadMesh,
+                MaterialOverride = shaderMat,
+                Position = new Vector3(position.X + MathF.Cos(angle) * 0.16f, heightY + (i % 2) * 0.10f, position.Y + MathF.Sin(angle) * 0.16f),
+                Scale = Vector3.One * 0.42f,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _activeImpactPuffs.Add(new ImpactPuff
+            {
+                Mesh = meshInst,
+                ShaderMat = shaderMat,
+                Velocity = new Vector3(MathF.Cos(angle) * speed, upSpeed, MathF.Sin(angle) * speed),
+                Gravity = -0.8f,
+                Drag = 2.8f,
+                BaseColor = smokeColor,
+                Elapsed = 0.0f,
+                Duration = duration * (0.85f + (i % 3) * 0.12f),
+                StartScale = 0.42f,
+                EndScale = 1.15f,
+            });
+        }
+    }
+
+    private void SpawnGroundWaveRing(
+        Vector2 position,
+        Color color,
+        float startScale,
+        float endScale,
+        float duration,
+        float ringThickness = 0.12f,
+        float noiseStrength = 0.48f)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        Mesh mesh;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
+
+        if (_shockwaveShader != null)
+        {
+            _vfxRingPlaneMesh ??= new PlaneMesh { Size = new Vector2(2.0f, 2.0f) };
+            mesh = _vfxRingPlaneMesh;
+            shaderMat = new ShaderMaterial { Shader = _shockwaveShader };
+            shaderMat.SetShaderParameter("ring_color", color);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.98f, 0.90f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("ring_thickness", ringThickness);
+            shaderMat.SetShaderParameter("noise_strength", noiseStrength);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.023f);
+            overrideMat = shaderMat;
+        }
+        else
+        {
+            _potionRingMesh ??= new TorusMesh
+            {
+                InnerRadius = 0.82f,
+                OuterRadius = 1.0f,
+                Rings = 28,
+                RingSegments = 8,
+            };
+            mesh = _potionRingMesh;
+            stdMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                EmissionEnabled = true,
+                Emission = new Color(color.R, color.G, color.B),
+                EmissionEnergyMultiplier = 1.8f,
+                RenderPriority = 5,
+            };
+            overrideMat = stdMat;
+        }
+
+        var meshInstance = new MeshInstance3D
+        {
+            Name = "GroundWaveRing",
+            Mesh = mesh,
+            MaterialOverride = overrideMat,
+            Position = new Vector3(position.X, 0.08f, position.Y),
+            Scale = shaderMat != null ? new Vector3(startScale, 1.0f, startScale) : new Vector3(startScale, 0.18f, startScale),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _vfxContainer.AddChild(meshInstance);
+
+        _activePotionRings.Add(new PotionBurstRing
+        {
+            Mesh = meshInstance,
+            Material = stdMat,
+            ShaderMat = shaderMat,
+            BaseColor = color,
+            Elapsed = 0.0f,
+            Duration = duration,
             StartScale = startScale,
             EndScale = endScale,
         });
@@ -2405,55 +2866,10 @@ public partial class GameRoot : Node3D
 
     private void SpawnPotionBurstRing(Vector2 position, Color color, bool isShotVial)
     {
-        if (_vfxContainer == null)
-        {
-            return;
-        }
-
-        _potionRingMesh ??= new TorusMesh
-        {
-            InnerRadius = 0.82f,
-            OuterRadius = 1.0f,
-            Rings = 28,
-            RingSegments = 8,
-        };
-
-        var mat = new StandardMaterial3D
-        {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = color,
-            EmissionEnabled = true,
-            Emission = new Color(color.R, color.G, color.B),
-            EmissionEnergyMultiplier = isShotVial ? 1.6f : 2.3f,
-            RenderPriority = 5,
-        };
-
         float startScale = 0.7f;
         float endScale = isShotVial ? 8.5f : 14.0f;
-
-        var meshInstance = new MeshInstance3D
-        {
-            Name = "PotionBurstRing",
-            Mesh = _potionRingMesh,
-            MaterialOverride = mat,
-            Position = new Vector3(position.X, 0.16f, position.Y),
-            Scale = new Vector3(startScale, 0.18f, startScale),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        _vfxContainer.AddChild(meshInstance);
-
-        _activePotionRings.Add(new PotionBurstRing
-        {
-            Mesh = meshInstance,
-            Material = mat,
-            BaseColor = color,
-            Elapsed = 0.0f,
-            Duration = isShotVial ? 0.36f : 0.48f,
-            StartScale = startScale,
-            EndScale = endScale,
-        });
+        float duration = isShotVial ? 0.36f : 0.48f;
+        SpawnGroundWaveRing(position, color, startScale, endScale, duration, ringThickness: 0.14f, noiseStrength: 0.58f);
     }
 
     private void UpdatePotionBurstRings(float delta)
@@ -2470,12 +2886,22 @@ public partial class GameRoot : Node3D
                 continue;
             }
 
-            float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+            float easeOut = 1.0f - MathF.Pow(1.0f - t, 2.5f);
             float scale = Mathf.Lerp(ring.StartScale, ring.EndScale, easeOut);
-            ring.Mesh.Scale = new Vector3(scale, 0.18f, scale);
-
-            Color c = ring.BaseColor;
-            ring.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (ring.ShaderMat != null)
+            {
+                ring.Mesh.Scale = new Vector3(scale, 1.0f, scale);
+                ring.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else
+            {
+                ring.Mesh.Scale = new Vector3(scale, 0.18f, scale);
+                if (ring.Material != null)
+                {
+                    Color c = ring.BaseColor;
+                    ring.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+                }
+            }
         }
     }
 
@@ -2493,10 +2919,57 @@ public partial class GameRoot : Node3D
                 continue;
             }
 
-            float scale = Mathf.Lerp(puff.StartScale, puff.EndScale, t);
+            if (puff.UseOrbitHelix)
+            {
+                puff.OrbitAngle += puff.OrbitAngularSpeed * delta;
+                float radius = puff.OrbitRadius * (1.0f - t * 0.25f);
+                float nextY = puff.Mesh.Position.Y + puff.Velocity.Y * delta;
+                puff.Mesh.Position = new Vector3(
+                    puff.OrbitCenter.X + MathF.Cos(puff.OrbitAngle) * radius,
+                    nextY,
+                    puff.OrbitCenter.Y + MathF.Sin(puff.OrbitAngle) * radius);
+            }
+            else if (puff.Velocity != Vector3.Zero || puff.Gravity != 0.0f)
+            {
+                Vector3 vel = puff.Velocity;
+                if (puff.Drag > 0.0f)
+                {
+                    vel *= MathF.Exp(-puff.Drag * delta);
+                }
+
+                vel.Y -= puff.Gravity * delta;
+                puff.Velocity = vel;
+
+                Vector3 nextPos = puff.Mesh.Position + vel * delta;
+                if (nextPos.Y < 0.06f && vel.Y < 0.0f)
+                {
+                    nextPos.Y = 0.06f;
+                    if (puff.FloorBounce > 0.0f)
+                    {
+                        puff.Velocity = new Vector3(vel.X * 0.60f, -vel.Y * puff.FloorBounce, vel.Z * 0.60f);
+                    }
+                }
+
+                puff.Mesh.Position = nextPos;
+            }
+
+            if (puff.AngularVelocity != Vector3.Zero)
+            {
+                puff.Mesh.Rotation += puff.AngularVelocity * delta;
+            }
+
+            float ease = puff.UseOrbitHelix ? t : (1.0f - (1.0f - t) * (1.0f - t));
+            float scale = Mathf.Lerp(puff.StartScale, puff.EndScale, ease);
             puff.Mesh.Scale = Vector3.One * scale;
-            Color c = puff.BaseColor;
-            puff.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (puff.ShaderMat != null)
+            {
+                puff.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else if (puff.Material != null)
+            {
+                Color c = puff.BaseColor;
+                puff.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            }
         }
     }
 

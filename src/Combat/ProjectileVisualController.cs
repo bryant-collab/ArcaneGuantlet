@@ -17,8 +17,11 @@ public partial class ProjectileVisualController : Node3D
     private const string FireballShaderPath = "res://assets/shaders/projectile_fireball.gdshader";
     private const string StoneShaderPath = "res://assets/shaders/projectile_stone.gdshader";
     private const string TrailShaderPath = "res://assets/shaders/projectile_trail.gdshader";
+    private const string ShockwaveShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
+    private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
+    private const string SmokePuffShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
 
-    private const int MaxActiveParticles = 140;
+    private const int MaxActiveParticles = 180;
     private const int MaxActiveProjectileLights = 12;
     private const float TrailSampleMinDistSq = 0.015f;
 
@@ -29,6 +32,9 @@ public partial class ProjectileVisualController : Node3D
     private Shader? _fireballShader;
     private Shader? _stoneShader;
     private Shader? _trailShader;
+    private Shader? _shockwaveShader;
+    private Shader? _impactSpriteShader;
+    private Shader? _smokePuffShader;
 
     private readonly Dictionary<uint, ProjectileVisualEntry> _projectileVisuals = new(64);
     private readonly HashSet<uint> _activeProjectileIds = new(64);
@@ -44,6 +50,8 @@ public partial class ProjectileVisualController : Node3D
 
     private SphereMesh? _moteSphereMesh;
     private ArrayMesh? _rockChipMesh;
+    private QuadMesh? _billboardQuadMesh;
+    private PlaneMesh? _ringPlaneMesh;
     private SphereMesh? _impactFlashMesh;
     private TorusMesh? _splashRingMesh;
     private ArrayMesh? _tuskSpearheadMesh;
@@ -108,10 +116,12 @@ public partial class ProjectileVisualController : Node3D
     private sealed class VfxParticle
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
         public Vector3 Velocity { get; set; }
         public Vector3 AngularVelocity { get; init; }
         public float Gravity { get; init; }
+        public float Drag { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -122,7 +132,8 @@ public partial class ProjectileVisualController : Node3D
     private sealed class ImpactFlash
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -133,7 +144,8 @@ public partial class ProjectileVisualController : Node3D
     private sealed class SplashRing
     {
         public required MeshInstance3D Mesh { get; init; }
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? Material { get; init; }
+        public ShaderMaterial? ShaderMat { get; init; }
         public Color BaseColor { get; init; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
@@ -155,6 +167,9 @@ public partial class ProjectileVisualController : Node3D
         _fireballShader = ResourceLoader.Load<Shader>(FireballShaderPath);
         _stoneShader = ResourceLoader.Load<Shader>(StoneShaderPath);
         _trailShader = ResourceLoader.Load<Shader>(TrailShaderPath);
+        _shockwaveShader = ResourceLoader.Load<Shader>(ShockwaveShaderPath);
+        _impactSpriteShader = ResourceLoader.Load<Shader>(ImpactSpriteShaderPath);
+        _smokePuffShader = ResourceLoader.Load<Shader>(SmokePuffShaderPath);
 
         InitTrailStyles();
     }
@@ -314,105 +329,105 @@ public partial class ProjectileVisualController : Node3D
         switch (kind)
         {
             case ProjectileKind.TuskSpear:
-                SpawnFlash(impactPos, impactColor, 0.20f, 0.72f, 0.16f);
+                SpawnFlash(impactPos, impactColor, 0.35f, 0.95f, 0.13f);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 7,
+                    count: 6,
                     colorA: new Color(0.95f, 0.88f, 0.72f, 0.95f),
-                    colorB: new Color(1.00f, 0.36f, 0.14f, 0.92f),
-                    minSpeed: 2.2f,
-                    maxSpeed: 5.2f,
-                    upBias: 2.2f,
-                    gravity: 9.0f,
-                    duration: 0.30f,
-                    startScale: 0.90f,
+                    colorB: new Color(1.00f, 0.42f, 0.16f, 0.92f),
+                    minSpeed: 2.6f,
+                    maxSpeed: 5.8f,
+                    upBias: 2.0f,
+                    gravity: 9.5f,
+                    duration: 0.26f,
+                    startScale: 0.72f,
                     endScale: 0.12f,
                     useChips: true);
                 break;
 
             case ProjectileKind.StoneShard:
-                // Heavy crunchy rock shatter: dusty shockwave + arcane fissure ring + bouncing granite chunks
-                SpawnFlash(impactPos, new Color(0.68f, 0.84f, 0.98f, 0.86f), 0.22f, 0.74f, 0.15f);
-                SpawnSplashRing(position, new Color(0.62f, 0.66f, 0.74f, 0.76f), 0.96f, 0.26f);
-                SpawnSplashRing(position, new Color(0.34f, 0.72f, 1.00f, 0.88f), 0.58f, 0.18f);
+                // Crisp rock shatter: starburst glint + single thin arcane-dust shockwave + tumbling granite chips + soft stone dust
+                SpawnFlash(impactPos, new Color(0.68f, 0.86f, 1.00f, 0.92f), 0.36f, 0.96f, 0.13f);
+                SpawnSplashRing(position, new Color(0.46f, 0.78f, 1.00f, 0.78f), 0.88f, 0.22f, ringThickness: 0.11f, noiseStrength: 0.50f);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 10,
-                    colorA: new Color(0.36f, 0.38f, 0.42f, 1.00f),
-                    colorB: new Color(0.56f, 0.58f, 0.62f, 1.00f),
-                    minSpeed: 2.2f,
+                    count: 8,
+                    colorA: new Color(0.38f, 0.40f, 0.44f, 1.00f),
+                    colorB: new Color(0.58f, 0.60f, 0.64f, 1.00f),
+                    minSpeed: 2.4f,
                     maxSpeed: 5.6f,
-                    upBias: 3.2f,
+                    upBias: 3.0f,
                     gravity: 14.5f,
-                    duration: 0.44f,
-                    startScale: 1.25f,
-                    endScale: 0.32f,
+                    duration: 0.38f,
+                    startScale: 0.92f,
+                    endScale: 0.24f,
                     useChips: true);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 5,
-                    colorA: new Color(0.64f, 0.68f, 0.74f, 0.72f),
+                    count: 6,
+                    colorA: new Color(0.76f, 0.90f, 1.00f, 0.92f),
                     colorB: new Color(0.34f, 0.76f, 1.00f, 0.90f),
-                    minSpeed: 1.2f,
-                    maxSpeed: 3.2f,
-                    upBias: 2.1f,
-                    gravity: 2.4f,
-                    duration: 0.30f,
-                    startScale: 0.85f,
-                    endScale: 0.10f,
+                    minSpeed: 1.8f,
+                    maxSpeed: 4.4f,
+                    upBias: 2.0f,
+                    gravity: 2.0f,
+                    duration: 0.26f,
+                    startScale: 0.26f,
+                    endScale: 0.04f,
                     useChips: false);
+                SpawnSmokePuffs(impactPos, count: 2, smokeColor: new Color(0.54f, 0.56f, 0.60f, 0.48f), emberColor: new Color(0.36f, 0.72f, 1.00f, 1.0f), emberStrength: 0.25f, duration: 0.36f);
                 break;
 
             case ProjectileKind.Fireball:
-                SpawnFlash(impactPos, new Color(1.00f, 0.92f, 0.56f, 0.98f), 0.32f, 1.35f, 0.22f);
-                SpawnSplashRing(position, impactColor, HeroData.Malachar.ShotSplashRadius, 0.32f);
-                SpawnSplashRing(position, new Color(1.00f, 0.82f, 0.26f, 0.92f), HeroData.Malachar.ShotSplashRadius * 0.62f, 0.22f);
+                SpawnFlash(impactPos, new Color(1.00f, 0.86f, 0.42f, 0.98f), 0.55f, 1.55f, 0.16f);
+                SpawnSplashRing(position, impactColor, HeroData.Malachar.ShotSplashRadius, 0.28f, ringThickness: 0.14f, noiseStrength: 0.62f);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 12,
-                    colorA: new Color(1.00f, 0.88f, 0.32f, 0.96f),
-                    colorB: new Color(1.00f, 0.36f, 0.06f, 0.92f),
-                    minSpeed: 2.8f,
-                    maxSpeed: 6.8f,
-                    upBias: 2.6f,
-                    gravity: 7.5f,
-                    duration: 0.38f,
-                    startScale: 1.15f,
-                    endScale: 0.08f,
+                    count: 14,
+                    colorA: new Color(1.00f, 0.92f, 0.44f, 0.96f),
+                    colorB: new Color(1.00f, 0.38f, 0.08f, 0.92f),
+                    minSpeed: 3.2f,
+                    maxSpeed: 7.4f,
+                    upBias: 2.4f,
+                    gravity: 6.5f,
+                    duration: 0.34f,
+                    startScale: 0.30f,
+                    endScale: 0.04f,
                     useChips: false);
+                SpawnSmokePuffs(impactPos, count: 3, smokeColor: new Color(0.14f, 0.12f, 0.12f, 0.68f), emberColor: new Color(0.95f, 0.36f, 0.08f, 1.0f), emberStrength: 0.55f, duration: 0.44f);
                 break;
 
             case ProjectileKind.ImpTurretBolt:
-                SpawnFlash(impactPos, impactColor, 0.20f, 0.82f, 0.17f);
+                SpawnFlash(impactPos, impactColor, 0.32f, 0.92f, 0.13f);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 6,
-                    colorA: new Color(1.00f, 0.84f, 0.28f, 0.94f),
+                    count: 7,
+                    colorA: new Color(1.00f, 0.88f, 0.34f, 0.95f),
                     colorB: new Color(1.00f, 0.42f, 0.08f, 0.90f),
-                    minSpeed: 1.8f,
-                    maxSpeed: 4.5f,
-                    upBias: 2.0f,
-                    gravity: 6.5f,
-                    duration: 0.28f,
-                    startScale: 0.85f,
-                    endScale: 0.08f,
+                    minSpeed: 2.2f,
+                    maxSpeed: 5.0f,
+                    upBias: 1.8f,
+                    gravity: 6.0f,
+                    duration: 0.24f,
+                    startScale: 0.24f,
+                    endScale: 0.04f,
                     useChips: false);
                 break;
 
             case ProjectileKind.PoisonedDagger:
-                SpawnFlash(impactPos, impactColor, 0.18f, 0.68f, 0.16f);
+                SpawnFlash(impactPos, impactColor, 0.30f, 0.84f, 0.12f);
                 SpawnBurstParticles(
                     impactPos,
-                    count: 7,
-                    colorA: new Color(0.42f, 1.00f, 0.48f, 0.95f),
-                    colorB: new Color(0.14f, 0.72f, 0.24f, 0.86f),
-                    minSpeed: 1.4f,
-                    maxSpeed: 3.6f,
-                    upBias: 2.4f,
-                    gravity: 3.2f,
-                    duration: 0.34f,
-                    startScale: 0.85f,
-                    endScale: 0.12f,
+                    count: 8,
+                    colorA: new Color(0.46f, 1.00f, 0.52f, 0.95f),
+                    colorB: new Color(0.16f, 0.78f, 0.26f, 0.88f),
+                    minSpeed: 1.8f,
+                    maxSpeed: 4.4f,
+                    upBias: 2.2f,
+                    gravity: 2.4f,
+                    duration: 0.30f,
+                    startScale: 0.24f,
+                    endScale: 0.04f,
                     useChips: false);
                 break;
 
@@ -421,7 +436,7 @@ public partial class ProjectileVisualController : Node3D
                 break;
 
             default:
-                SpawnFlash(impactPos, impactColor, 0.18f, 0.65f, 0.18f);
+                SpawnFlash(impactPos, impactColor, 0.28f, 0.78f, 0.13f);
                 break;
         }
     }
@@ -1133,12 +1148,15 @@ public partial class ProjectileVisualController : Node3D
         }
 
         Mesh mesh;
-        StandardMaterial3D mat;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
+        float drag = 0.0f;
         if (useChip)
         {
             _rockChipMesh ??= BuildRockChipMesh();
             mesh = _rockChipMesh;
-            mat = new StandardMaterial3D
+            stdMat = new StandardMaterial3D
             {
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                 AlbedoColor = color,
@@ -1148,6 +1166,21 @@ public partial class ProjectileVisualController : Node3D
                 Roughness = 0.90f,
                 Metallic = 0.04f,
             };
+            overrideMat = stdMat;
+        }
+        else if (_impactSpriteShader != null)
+        {
+            _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+            mesh = _billboardQuadMesh;
+            shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+            shaderMat.SetShaderParameter("mode", 2.0f); // Pinpoint glowing ember / wisp
+            shaderMat.SetShaderParameter("tint_color", color);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.98f, 0.90f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.013f);
+            shaderMat.SetShaderParameter("spin", 0.0f);
+            overrideMat = shaderMat;
+            drag = 4.2f;
         }
         else
         {
@@ -1159,7 +1192,7 @@ public partial class ProjectileVisualController : Node3D
                 Rings = 4,
             };
             mesh = _moteSphereMesh;
-            mat = new StandardMaterial3D
+            stdMat = new StandardMaterial3D
             {
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                 BlendMode = BaseMaterial3D.BlendModeEnum.Add,
@@ -1167,13 +1200,14 @@ public partial class ProjectileVisualController : Node3D
                 AlbedoColor = color,
                 RenderPriority = 4,
             };
+            overrideMat = stdMat;
         }
 
         var meshInst = new MeshInstance3D
         {
             Name = "ProjMote",
             Mesh = mesh,
-            MaterialOverride = mat,
+            MaterialOverride = overrideMat,
             Position = position,
             Scale = Vector3.One * startScale,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -1183,16 +1217,78 @@ public partial class ProjectileVisualController : Node3D
         _particles.Add(new VfxParticle
         {
             Mesh = meshInst,
-            Material = mat,
+            Material = stdMat,
+            ShaderMat = shaderMat,
             Velocity = velocity,
             AngularVelocity = angularVelocity,
             Gravity = gravity,
+            Drag = drag,
             BaseColor = color,
             Elapsed = 0.0f,
             Duration = MathF.Max(0.05f, duration),
             StartScale = startScale,
             EndScale = endScale,
         });
+    }
+
+    private void SpawnSmokePuffs(
+        Vector3 position,
+        int count,
+        Color smokeColor,
+        Color emberColor,
+        float emberStrength,
+        float duration)
+    {
+        if (_vfxContainer == null || _smokePuffShader == null || count <= 0)
+        {
+            return;
+        }
+
+        _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+        int spawnCount = Math.Min(count, MaxActiveParticles - _particles.Count);
+        uint seedBase = ++_vfxCounter * 2654435761U;
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angle = ((float)i / spawnCount) * Mathf.Tau + ((seedBase + (uint)i * 4099U) % 100U) * 0.01f;
+            float speed = 0.9f + ((seedBase + (uint)i * 2203U) % 100U) * 0.012f;
+            float upSpeed = 1.25f + ((seedBase + (uint)i * 997U) % 100U) * 0.010f;
+
+            var shaderMat = new ShaderMaterial { Shader = _smokePuffShader };
+            shaderMat.SetShaderParameter("smoke_color", smokeColor);
+            shaderMat.SetShaderParameter("ember_color", emberColor);
+            shaderMat.SetShaderParameter("ember_strength", emberStrength);
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("seed", ((seedBase + (uint)i * 173U) % 1000U) * 0.017f);
+            shaderMat.SetShaderParameter("spin", (angle * 0.7f));
+
+            var meshInst = new MeshInstance3D
+            {
+                Name = "ProjSmokePuff",
+                Mesh = _billboardQuadMesh,
+                MaterialOverride = shaderMat,
+                Position = position + new Vector3(MathF.Cos(angle) * 0.16f, -0.05f + (i % 2) * 0.10f, MathF.Sin(angle) * 0.16f),
+                Scale = Vector3.One * 0.42f,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            _vfxContainer.AddChild(meshInst);
+
+            _particles.Add(new VfxParticle
+            {
+                Mesh = meshInst,
+                Material = null,
+                ShaderMat = shaderMat,
+                Velocity = new Vector3(MathF.Cos(angle) * speed, upSpeed, MathF.Sin(angle) * speed),
+                AngularVelocity = Vector3.Zero,
+                Gravity = -0.8f,
+                Drag = 3.2f,
+                BaseColor = smokeColor,
+                Elapsed = 0.0f,
+                Duration = duration * (0.85f + (i % 3) * 0.12f),
+                StartScale = 0.42f,
+                EndScale = 1.15f,
+            });
+        }
     }
 
     private void SpawnFlash(Vector3 position, Color color, float startScale, float endScale, float duration)
@@ -1202,28 +1298,50 @@ public partial class ProjectileVisualController : Node3D
             return;
         }
 
-        _impactFlashMesh ??= new SphereMesh
-        {
-            Radius = 0.45f,
-            Height = 0.90f,
-            RadialSegments = 10,
-            Rings = 6,
-        };
+        Mesh mesh;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
 
-        var mat = new StandardMaterial3D
+        if (_impactSpriteShader != null)
         {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = color,
-            RenderPriority = 4,
-        };
+            _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
+            mesh = _billboardQuadMesh;
+            shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
+            shaderMat.SetShaderParameter("mode", 0.0f); // Crisp starburst impact flare
+            shaderMat.SetShaderParameter("tint_color", color);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.99f, 0.92f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.019f);
+            shaderMat.SetShaderParameter("spin", (_vfxCounter % 360U) * Mathf.Pi / 180.0f);
+            overrideMat = shaderMat;
+        }
+        else
+        {
+            _impactFlashMesh ??= new SphereMesh
+            {
+                Radius = 0.45f,
+                Height = 0.90f,
+                RadialSegments = 10,
+                Rings = 6,
+            };
+            mesh = _impactFlashMesh;
+            stdMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                RenderPriority = 4,
+            };
+            overrideMat = stdMat;
+        }
 
         var meshInst = new MeshInstance3D
         {
             Name = "ProjImpactFlash",
-            Mesh = _impactFlashMesh,
-            MaterialOverride = mat,
+            Mesh = mesh,
+            MaterialOverride = overrideMat,
             Position = position,
             Scale = Vector3.One * startScale,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -1233,7 +1351,8 @@ public partial class ProjectileVisualController : Node3D
         _flashes.Add(new ImpactFlash
         {
             Mesh = meshInst,
-            Material = mat,
+            Material = stdMat,
+            ShaderMat = shaderMat,
             BaseColor = color,
             Elapsed = 0.0f,
             Duration = duration,
@@ -1242,38 +1361,66 @@ public partial class ProjectileVisualController : Node3D
         });
     }
 
-    private void SpawnSplashRing(Vector2 position, Color color, float splashRadius, float duration)
+    private void SpawnSplashRing(
+        Vector2 position,
+        Color color,
+        float splashRadius,
+        float duration,
+        float ringThickness = 0.13f,
+        float noiseStrength = 0.52f)
     {
         if (_vfxContainer == null)
         {
             return;
         }
 
-        _splashRingMesh ??= new TorusMesh
-        {
-            InnerRadius = 0.78f,
-            OuterRadius = 1.00f,
-            Rings = 24,
-            RingSegments = 10,
-        };
+        Mesh mesh;
+        StandardMaterial3D? stdMat = null;
+        ShaderMaterial? shaderMat = null;
+        Material overrideMat;
 
-        var mat = new StandardMaterial3D
+        if (_shockwaveShader != null)
         {
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = color,
-            RenderPriority = 3,
-        };
+            _ringPlaneMesh ??= new PlaneMesh { Size = new Vector2(2.0f, 2.0f) };
+            mesh = _ringPlaneMesh;
+            shaderMat = new ShaderMaterial { Shader = _shockwaveShader };
+            shaderMat.SetShaderParameter("ring_color", color);
+            shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.97f, 0.88f, 1.0f));
+            shaderMat.SetShaderParameter("progress", 0.0f);
+            shaderMat.SetShaderParameter("ring_thickness", ringThickness);
+            shaderMat.SetShaderParameter("noise_strength", noiseStrength);
+            shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.023f);
+            overrideMat = shaderMat;
+        }
+        else
+        {
+            _splashRingMesh ??= new TorusMesh
+            {
+                InnerRadius = 0.78f,
+                OuterRadius = 1.00f,
+                Rings = 24,
+                RingSegments = 10,
+            };
+            mesh = _splashRingMesh;
+            stdMat = new StandardMaterial3D
+            {
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                AlbedoColor = color,
+                RenderPriority = 3,
+            };
+            overrideMat = stdMat;
+        }
 
-        float endScale = MathF.Max(0.6f, splashRadius);
+        float endScale = MathF.Max(0.55f, splashRadius);
         var meshInst = new MeshInstance3D
         {
             Name = "ProjSplashRing",
-            Mesh = _splashRingMesh,
-            MaterialOverride = mat,
-            Position = new Vector3(position.X, 0.14f, position.Y),
-            Scale = new Vector3(0.28f, 0.18f, 0.28f),
+            Mesh = mesh,
+            MaterialOverride = overrideMat,
+            Position = new Vector3(position.X, 0.08f, position.Y),
+            Scale = new Vector3(0.24f, 1.0f, 0.24f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
         _vfxContainer.AddChild(meshInst);
@@ -1281,11 +1428,12 @@ public partial class ProjectileVisualController : Node3D
         _splashRings.Add(new SplashRing
         {
             Mesh = meshInst,
-            Material = mat,
+            Material = stdMat,
+            ShaderMat = shaderMat,
             BaseColor = color,
             Elapsed = 0.0f,
             Duration = duration,
-            StartScale = 0.28f,
+            StartScale = 0.24f,
             EndScale = endScale,
         });
     }
@@ -1308,7 +1456,14 @@ public partial class ProjectileVisualController : Node3D
                 continue;
             }
 
-            p.Velocity = new Vector3(p.Velocity.X, p.Velocity.Y - p.Gravity * dt, p.Velocity.Z);
+            Vector3 vel = p.Velocity;
+            if (p.Drag > 0.0f)
+            {
+                vel *= MathF.Exp(-p.Drag * dt);
+            }
+
+            vel.Y -= p.Gravity * dt;
+            p.Velocity = vel;
             Vector3 nextPos = p.Mesh.Position + p.Velocity * dt;
             if (nextPos.Y < 0.06f && p.Velocity.Y < 0.0f)
             {
@@ -1324,8 +1479,15 @@ public partial class ProjectileVisualController : Node3D
 
             float scale = Mathf.Lerp(p.StartScale, p.EndScale, t);
             p.Mesh.Scale = Vector3.One * scale;
-            Color c = p.BaseColor;
-            p.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (p.ShaderMat != null)
+            {
+                p.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else if (p.Material != null)
+            {
+                Color c = p.BaseColor;
+                p.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            }
         }
     }
 
@@ -1347,10 +1509,18 @@ public partial class ProjectileVisualController : Node3D
                 continue;
             }
 
-            float scale = Mathf.Lerp(f.StartScale, f.EndScale, t);
+            float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+            float scale = Mathf.Lerp(f.StartScale, f.EndScale, easeOut);
             f.Mesh.Scale = Vector3.One * scale;
-            Color c = f.BaseColor;
-            f.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (f.ShaderMat != null)
+            {
+                f.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else if (f.Material != null)
+            {
+                Color c = f.BaseColor;
+                f.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            }
         }
     }
 
@@ -1372,11 +1542,22 @@ public partial class ProjectileVisualController : Node3D
                 continue;
             }
 
-            float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+            float easeOut = 1.0f - MathF.Pow(1.0f - t, 2.5f);
             float scale = Mathf.Lerp(ring.StartScale, ring.EndScale, easeOut);
-            ring.Mesh.Scale = new Vector3(scale, 0.18f, scale);
-            Color c = ring.BaseColor;
-            ring.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+            if (ring.ShaderMat != null)
+            {
+                ring.Mesh.Scale = new Vector3(scale, 1.0f, scale);
+                ring.ShaderMat.SetShaderParameter("progress", t);
+            }
+            else
+            {
+                ring.Mesh.Scale = new Vector3(scale, 0.18f, scale);
+                if (ring.Material != null)
+                {
+                    Color c = ring.BaseColor;
+                    ring.Material.AlbedoColor = new Color(c.R, c.G, c.B, c.A * (1.0f - t));
+                }
+            }
         }
     }
 
