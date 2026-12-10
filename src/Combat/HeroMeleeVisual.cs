@@ -136,7 +136,7 @@ public partial class HeroMeleeVisual : Node3D
                 break;
 
             case HeroClass.Nyx:
-                BuildNyxTwinDaggerSlash(profile);
+                BuildNyxShadowDash(profile);
                 break;
         }
 
@@ -214,11 +214,13 @@ public partial class HeroMeleeVisual : Node3D
 
         float progress = 1.0f - Mathf.Clamp(state.MeleeSwingTimer / state.MeleeSwingDuration, 0.0f, 1.0f);
         float sweepSign = _comboFlip ? -1.0f : 1.0f;
-        float sweepOffset = _profile.HeroClass == HeroClass.Malachar
+        float sweepOffset = (_profile.HeroClass == HeroClass.Malachar || _profile.IsMeleeDash)
             ? 0.0f
             : Mathf.Lerp(-HeroData.MeleeArcSweepHalfRadians, HeroData.MeleeArcSweepHalfRadians, progress) * sweepSign;
 
-        float scale = _profile.MeleeRange * Mathf.Lerp(HeroData.MeleeArcStartScale, HeroData.MeleeArcEndScale, progress);
+        float scale = _profile.IsMeleeDash
+            ? 1.45f * Mathf.Lerp(0.85f, 1.12f, progress)
+            : _profile.MeleeRange * Mathf.Lerp(HeroData.MeleeArcStartScale, HeroData.MeleeArcEndScale, progress);
 
         _swingPivot.Visible = true;
         _swingPivot.Rotation = new Vector3(0.0f, baseYaw + sweepOffset, 0.0f);
@@ -299,7 +301,8 @@ public partial class HeroMeleeVisual : Node3D
 
             _swingLight.Visible = lightFade > 0.02f;
             _swingLight.LightEnergy = peakEnergy * lightFade;
-            _swingLight.Position = new Vector3(dir.X * (_profile.MeleeRange * 0.65f), BaseHeightY + 0.12f, dir.Y * (_profile.MeleeRange * 0.65f));
+            float lightDist = _profile.IsMeleeDash ? 0.45f : _profile.MeleeRange * 0.65f;
+            _swingLight.Position = new Vector3(dir.X * lightDist, BaseHeightY + 0.12f, dir.Y * lightDist);
         }
     }
 
@@ -493,44 +496,58 @@ public partial class HeroMeleeVisual : Node3D
         _swingPivot?.AddChild(_thrustRingMesh);
     }
 
-    private void BuildNyxTwinDaggerSlash(HeroProfile profile)
+    private void BuildNyxShadowDash(HeroProfile profile)
     {
-        // Fast twin intersecting diagonal venom-blade X-slash
-        AddArcLayer(
-            name: "NyxSlashPrimary",
-            halfAngle: profile.MeleeArcHalfAngleRadians,
-            innerRMin: 0.60f,
-            innerRMax: 0.96f,
-            outerR: 1.02f,
-            edgeColor: new Color(0.78f, 1.00f, 0.82f, 1.0f),
+        // Sleek twin crossed shadow-venom dash streaks trailing behind and cutting ahead of Nyx
+        ArrayMesh dashMesh = BuildDashStreakMesh();
+
+        AddCustomLayer(
+            name: "NyxDashStreakPrimary",
+            mesh: dashMesh,
+            edgeColor: new Color(0.80f, 1.00f, 0.84f, 1.0f),
             midColor: new Color(0.24f, 0.98f, 0.42f, 1.0f),
-            tailColor: new Color(0.24f, 0.12f, 0.48f, 0.0f),
-            intensity: 2.40f,
+            tailColor: new Color(0.26f, 0.10f, 0.54f, 0.0f),
+            intensity: 2.55f,
             streakFreq: 14.0f,
             edgeSharpness: 0.16f,
             heightOffsetY: 0.08f,
-            baseRotation: new Vector3(0.32f, 0.0f, 0.06f),
+            baseRotation: new Vector3(0.38f, 0.0f, 0.0f),
             delay: 0.0f,
-            radialScale: 1.02f,
-            invertSweep: false);
+            radialScale: 1.04f,
+            invertSweep: false,
+            thrustMode: true);
 
-        AddArcLayer(
-            name: "NyxSlashCross",
-            halfAngle: profile.MeleeArcHalfAngleRadians * 0.96f,
-            innerRMin: 0.64f,
-            innerRMax: 0.96f,
-            outerR: 1.00f,
+        AddCustomLayer(
+            name: "NyxDashStreakCross",
+            mesh: dashMesh,
             edgeColor: new Color(0.74f, 1.00f, 0.80f, 1.0f),
             midColor: new Color(0.18f, 0.92f, 0.38f, 1.0f),
-            tailColor: new Color(0.28f, 0.10f, 0.54f, 0.0f),
-            intensity: 2.25f,
-            streakFreq: 15.0f,
+            tailColor: new Color(0.30f, 0.08f, 0.58f, 0.0f),
+            intensity: 2.35f,
+            streakFreq: 16.0f,
             edgeSharpness: 0.15f,
             heightOffsetY: -0.06f,
-            baseRotation: new Vector3(-0.32f, 0.0f, -0.06f),
-            delay: 0.09f,
+            baseRotation: new Vector3(-0.38f, 0.0f, 0.0f),
+            delay: 0.04f,
             radialScale: 0.98f,
-            invertSweep: true);
+            invertSweep: false,
+            thrustMode: true);
+
+        AddCustomLayer(
+            name: "NyxDashGroundTrail",
+            mesh: dashMesh,
+            edgeColor: new Color(0.56f, 1.00f, 0.66f, 1.0f),
+            midColor: new Color(0.20f, 0.72f, 0.36f, 1.0f),
+            tailColor: new Color(0.18f, 0.06f, 0.36f, 0.0f),
+            intensity: 1.45f,
+            streakFreq: 10.0f,
+            edgeSharpness: 0.24f,
+            heightOffsetY: -BaseHeightY + 0.14f,
+            baseRotation: Vector3.Zero,
+            delay: 0.02f,
+            radialScale: 1.08f,
+            invertSweep: false,
+            thrustMode: true);
     }
 
     private void AddArcLayer(
@@ -661,7 +678,7 @@ public partial class HeroMeleeVisual : Node3D
             HeroClass.Grokk => bloodrageActive ? 10 : 7,
             HeroClass.Vesper => 6,
             HeroClass.Malachar => 5,
-            HeroClass.Nyx => 6,
+            HeroClass.Nyx => 8,
             _ => 5,
         };
 
@@ -677,18 +694,38 @@ public partial class HeroMeleeVisual : Node3D
 
             uint seed = ++_sparkSeed;
             float u = count > 1 ? (float)i / (count - 1) : 0.5f;
-            float arcAngle = _profile.HeroClass == HeroClass.Malachar
-                ? ((seed % 11) / 10.0f - 0.5f) * 0.45f
-                : Mathf.Lerp(-halfArc, halfArc, u);
 
-            float worldAngle = -baseYaw + arcAngle;
-            Vector3 radialDir = new(MathF.Cos(worldAngle), 0.0f, MathF.Sin(worldAngle));
-            float spawnDist = _profile.HeroClass == HeroClass.Malachar
-                ? reach * (0.55f + u * 0.42f)
-                : reach * (0.78f + ((seed % 5) * 0.05f));
-
+            Vector3 radialDir;
+            Vector3 spawnPos;
             float yOffset = ((seed * 17) % 100 / 100.0f - 0.5f) * 0.42f;
-            Vector3 spawnPos = new(radialDir.X * spawnDist, BaseHeightY + yOffset, radialDir.Z * spawnDist);
+            if (_profile.IsMeleeDash)
+            {
+                // Stream shadow-venom sparks backward along the dash line
+                float spread = ((seed % 11) / 10.0f - 0.5f) * 0.55f;
+                Vector3 fwd = new(dir.X, 0.0f, dir.Y);
+                Vector3 perp = new(-dir.Y, 0.0f, dir.X);
+                radialDir = (-fwd + perp * spread).Normalized();
+                float lateral = (u - 0.5f) * 0.65f;
+                float along = 0.25f - u * 0.55f;
+                spawnPos = new Vector3(
+                    fwd.X * along + perp.X * lateral,
+                    BaseHeightY + yOffset,
+                    fwd.Z * along + perp.Z * lateral);
+            }
+            else
+            {
+                float arcAngle = _profile.HeroClass == HeroClass.Malachar
+                    ? ((seed % 11) / 10.0f - 0.5f) * 0.45f
+                    : Mathf.Lerp(-halfArc, halfArc, u);
+
+                float worldAngle = -baseYaw + arcAngle;
+                radialDir = new Vector3(MathF.Cos(worldAngle), 0.0f, MathF.Sin(worldAngle));
+                float spawnDist = _profile.HeroClass == HeroClass.Malachar
+                    ? reach * (0.55f + u * 0.42f)
+                    : reach * (0.78f + ((seed % 5) * 0.05f));
+
+                spawnPos = new Vector3(radialDir.X * spawnDist, BaseHeightY + yOffset, radialDir.Z * spawnDist);
+            }
 
             bool useChip = _profile.HeroClass == HeroClass.Vesper
                 || (_profile.HeroClass == HeroClass.Grokk && (i & 1) == 0);
@@ -909,6 +946,60 @@ public partial class HeroMeleeVisual : Node3D
             float x = Mathf.Lerp(0.18f, 1.04f, u);
             // Tapered spearhead width profile: widens near mid-front, narrows to a sharp point at u=1
             float halfW = MathF.Sin(MathF.Pow(u, 0.72f) * Mathf.Pi) * 0.24f;
+
+            int baseIdx = i * 2;
+            vertices[baseIdx] = new Vector3(x, 0.0f, -halfW);
+            vertices[baseIdx + 1] = new Vector3(x, 0.0f, halfW);
+
+            uvs[baseIdx] = new Vector2(u, 0.0f);
+            uvs[baseIdx + 1] = new Vector2(u, 1.0f);
+        }
+
+        int idx = 0;
+        for (int i = 0; i < segments; i++)
+        {
+            int v0 = i * 2;
+            int v1 = v0 + 1;
+            int v2 = v0 + 2;
+            int v3 = v0 + 3;
+
+            indices[idx++] = v0;
+            indices[idx++] = v1;
+            indices[idx++] = v3;
+
+            indices[idx++] = v0;
+            indices[idx++] = v3;
+            indices[idx++] = v2;
+        }
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = vertices;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Index] = indices;
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
+    }
+
+    /// <summary>
+    /// Builds a sleek forward-cutting and trailing shadow-dash streak along +X for Nyx's melee dash.
+    /// UV.x = 0 at trailing tail behind Nyx to 1 at cutting tip ahead; UV.y = 0..1 across width.
+    /// </summary>
+    private static ArrayMesh BuildDashStreakMesh()
+    {
+        const int segments = 10;
+        int vertCount = (segments + 1) * 2;
+        var vertices = new Vector3[vertCount];
+        var uvs = new Vector2[vertCount];
+        var indices = new int[segments * 6];
+
+        for (int i = 0; i <= segments; i++)
+        {
+            float u = (float)i / segments;
+            float x = Mathf.Lerp(-1.15f, 0.55f, u);
+            float halfW = MathF.Sin(MathF.Pow(u, 0.78f) * Mathf.Pi) * 0.34f;
 
             int baseIdx = i * 2;
             vertices[baseIdx] = new Vector3(x, 0.0f, -halfW);

@@ -160,6 +160,8 @@ public sealed class SimHeroState
     public float MeleeSwingTimer { get; internal set; }
     public float MeleeSwingDuration { get; internal set; }
     public Vector2 MeleeSwingDirection { get; internal set; } = Vector2.Right;
+    public float MeleeDashRemainingDistance { get; internal set; }
+    public bool IsMeleeDashing => MeleeDashRemainingDistance > 0.0f;
     internal int ActiveMeleeDamage { get; set; }
     internal HashSet<uint> MeleeHitEnemyIds { get; } = new();
     internal HashSet<uint> MeleeHitGeneratorIds { get; } = new();
@@ -247,6 +249,7 @@ public sealed class SimHeroState
     internal void ClearMeleeSwingHits()
     {
         ActiveMeleeDamage = 0;
+        MeleeDashRemainingDistance = 0.0f;
         MeleeHitEnemyIds.Clear();
         MeleeHitGeneratorIds.Clear();
         MeleeHitTiles.Clear();
@@ -531,6 +534,8 @@ public sealed class GameSimulation
 
             hero.Position = spawnPos;
             hero.PrevPosition = spawnPos;
+            hero.MeleeSwingTimer = 0.0f;
+            hero.ClearMeleeSwingHits();
             hero.TeleporterCooldown = 0.0f;
             hero.IsOnTeleporterPad = false;
 
@@ -2363,75 +2368,27 @@ public sealed class GameSimulation
 
             PlayerInput rawInput = i < inputs.Length ? inputs[i] : PlayerInput.Empty;
             PlayerInput input = rawInput.Sanitize();
+            HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
 
             float moveLenSq = input.Move.LengthSquared();
-            hero.IsMoving = moveLenSq > MotionEpsilonSq;
-            hero.MoveDirection = hero.IsMoving ? input.Move : Vector2.Zero;
-            if (hero.IsMoving)
+            if (hero.IsMeleeDashing)
             {
-                Vector2 nextPosition = hero.Position + input.Move * (hero.MoveSpeed * FixedDelta);
-                if (!hero.IgnoresInteriorWalls)
-                {
-                    nextPosition = ResolveHeroGeneratorPushout(nextPosition, hero.CollisionRadius);
-                }
-
-                if (CurrentMap != null)
-                {
-                    nextPosition = CurrentMap.ResolveCircleCollision(
-                        nextPosition,
-                        hero.CollisionRadius,
-                        hero.IgnoresInteriorWalls,
-                        out Vector2I? touchedDoor,
-                        out Vector2I? touchedSecret);
-
-                    if (touchedDoor.HasValue)
-                    {
-                        DungeonTile doorTile = CurrentMap.GetTile(touchedDoor.Value.X, touchedDoor.Value.Y);
-                        if (!doorTile.IsOpen && doorTile.DoorGroupId > 0 && TryConsumeKey(hero.SlotIndex))
-                        {
-                            CurrentMap.UnlockDoorGroup(doorTile.DoorGroupId);
-                            DungeonMutationVersion++;
-                            _events.Add(new SimEvent(
-                                SimEventKind.DoorUnlocked,
-                                SourceSlot: hero.SlotIndex,
-                                TargetSlot: -1,
-                                Position: CurrentMap.GridToWorld(touchedDoor.Value.X, touchedDoor.Value.Y),
-                                Direction: Vector2.Zero,
-                                Value: doorTile.DoorGroupId,
-                                HeroClass: hero.HeroClass));
-                        }
-                    }
-
-                    if (touchedSecret.HasValue)
-                    {
-                        if (CurrentMap.RevealSecretWall(touchedSecret.Value.X, touchedSecret.Value.Y))
-                        {
-                            DungeonMutationVersion++;
-                            _events.Add(new SimEvent(
-                                SimEventKind.SecretWallRevealed,
-                                SourceSlot: hero.SlotIndex,
-                                TargetSlot: -1,
-                                Position: CurrentMap.GridToWorld(touchedSecret.Value.X, touchedSecret.Value.Y),
-                                Direction: Vector2.Zero,
-                                Value: 0,
-                                HeroClass: hero.HeroClass));
-                        }
-                    }
-                }
-
-                nextPosition = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
-                if (sharedScreenBounds.HasValue)
-                {
-                    nextPosition = ClampToRectBounds(nextPosition, sharedScreenBounds.Value, hero.CollisionRadius);
-                }
-
-                hero.Position = nextPosition;
+                StepHeroMeleeDash(hero, profile, sharedScreenBounds);
+            }
+            else if (moveLenSq > MotionEpsilonSq)
+            {
+                hero.IsMoving = true;
+                hero.MoveDirection = input.Move;
+                Vector2 desiredPosition = hero.Position + input.Move * (hero.MoveSpeed * FixedDelta);
+                hero.Position = ResolveHeroMovementPosition(hero, desiredPosition, sharedScreenBounds);
                 hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
             }
             else
             {
+                hero.IsMoving = false;
+                hero.MoveDirection = Vector2.Zero;
                 hero.WalkTime = (hero.WalkTime + FixedDelta * 3.0f) % Mathf.Tau;
                 if (hero.HeroClass == HeroClass.Vesper)
                 {
@@ -2457,8 +2414,6 @@ public sealed class GameSimulation
             {
                 hero.AimDirection = input.Aim;
             }
-
-            HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
 
             // Regenerate Magic & Stamina after their brief post-attack pause.
             if (hero.MagicRegenDelay > 0.0f)
@@ -2497,11 +2452,11 @@ public sealed class GameSimulation
                 ExecuteHeroFire(hero, profile);
             }
 
-            if (input.IsMelee && hero.MeleeCooldown <= 0.0f && hero.Stamina >= profile.MeleeStaminaCost)
+            if (input.IsMelee && hero.MeleeCooldown <= 0.0f && !hero.IsMeleeDashing && hero.Stamina >= profile.MeleeStaminaCost)
             {
-                ExecuteHeroMelee(hero, profile);
+                ExecuteHeroMelee(hero, profile, sharedScreenBounds);
             }
-            else if (hero.MeleeSwingTimer > 0.0f && hero.ActiveMeleeDamage > 0)
+            else if (!profile.IsMeleeDash && hero.MeleeSwingTimer > 0.0f && hero.ActiveMeleeDamage > 0)
             {
                 ApplyHeroMeleeHits(hero, profile);
             }
@@ -2644,7 +2599,71 @@ public sealed class GameSimulation
             ProjectileKind: profile.ProjectileKind));
     }
 
-    private void ExecuteHeroMelee(SimHeroState hero, HeroProfile profile)
+    private Vector2 ResolveHeroMovementPosition(
+        SimHeroState hero,
+        Vector2 desiredPosition,
+        Rect2? sharedScreenBounds)
+    {
+        Vector2 nextPosition = desiredPosition;
+        if (!hero.IgnoresInteriorWalls)
+        {
+            nextPosition = ResolveHeroGeneratorPushout(nextPosition, hero.CollisionRadius);
+        }
+
+        if (CurrentMap != null)
+        {
+            nextPosition = CurrentMap.ResolveCircleCollision(
+                nextPosition,
+                hero.CollisionRadius,
+                hero.IgnoresInteriorWalls,
+                out Vector2I? touchedDoor,
+                out Vector2I? touchedSecret);
+
+            if (touchedDoor.HasValue)
+            {
+                DungeonTile doorTile = CurrentMap.GetTile(touchedDoor.Value.X, touchedDoor.Value.Y);
+                if (!doorTile.IsOpen && doorTile.DoorGroupId > 0 && TryConsumeKey(hero.SlotIndex))
+                {
+                    CurrentMap.UnlockDoorGroup(doorTile.DoorGroupId);
+                    DungeonMutationVersion++;
+                    _events.Add(new SimEvent(
+                        SimEventKind.DoorUnlocked,
+                        SourceSlot: hero.SlotIndex,
+                        TargetSlot: -1,
+                        Position: CurrentMap.GridToWorld(touchedDoor.Value.X, touchedDoor.Value.Y),
+                        Direction: Vector2.Zero,
+                        Value: doorTile.DoorGroupId,
+                        HeroClass: hero.HeroClass));
+                }
+            }
+
+            if (touchedSecret.HasValue)
+            {
+                if (CurrentMap.RevealSecretWall(touchedSecret.Value.X, touchedSecret.Value.Y))
+                {
+                    DungeonMutationVersion++;
+                    _events.Add(new SimEvent(
+                        SimEventKind.SecretWallRevealed,
+                        SourceSlot: hero.SlotIndex,
+                        TargetSlot: -1,
+                        Position: CurrentMap.GridToWorld(touchedSecret.Value.X, touchedSecret.Value.Y),
+                        Direction: Vector2.Zero,
+                        Value: 0,
+                        HeroClass: hero.HeroClass));
+                }
+            }
+        }
+
+        nextPosition = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
+        if (sharedScreenBounds.HasValue)
+        {
+            nextPosition = ClampToRectBounds(nextPosition, sharedScreenBounds.Value, hero.CollisionRadius);
+        }
+
+        return nextPosition;
+    }
+
+    private void ExecuteHeroMelee(SimHeroState hero, HeroProfile profile, Rect2? sharedScreenBounds)
     {
         Vector2 swingDir = NormalizeSafe(hero.AimDirection);
         int meleeDamage = GetHeroMeleeDamage(hero, profile);
@@ -2668,7 +2687,183 @@ public sealed class GameSimulation
             Value: meleeDamage,
             HeroClass: hero.HeroClass));
 
-        ApplyHeroMeleeHits(hero, profile);
+        if (profile.IsMeleeDash)
+        {
+            hero.MeleeDashRemainingDistance = profile.MeleeDashDistance;
+            StepHeroMeleeDash(hero, profile, sharedScreenBounds);
+            if (CurrentMap != null)
+            {
+                TryTriggerHeroTeleporter(hero);
+            }
+        }
+        else
+        {
+            ApplyHeroMeleeHits(hero, profile);
+        }
+    }
+
+    private void StepHeroMeleeDash(SimHeroState hero, HeroProfile profile, Rect2? sharedScreenBounds)
+    {
+        Vector2 dashDir = NormalizeSafe(hero.MeleeSwingDirection);
+        float dashSpeed = profile.MeleeDashDistance / MathF.Max(FixedDelta, profile.MeleeSwingDuration);
+        float desiredStep = hero.MeleeSwingTimer <= FixedDelta + 0.0005f
+            ? hero.MeleeDashRemainingDistance
+            : MathF.Min(hero.MeleeDashRemainingDistance, dashSpeed * FixedDelta);
+
+        Vector2 segmentStart = hero.Position;
+        Vector2 desiredPosition = segmentStart + dashDir * desiredStep;
+        Vector2 resolvedPosition = ResolveHeroMovementPosition(hero, desiredPosition, sharedScreenBounds);
+
+        hero.Position = resolvedPosition;
+        hero.IsMoving = true;
+        hero.MoveDirection = dashDir;
+        hero.StandStillTimer = 0.0f;
+        hero.IsStoneForm = false;
+
+        hero.MeleeDashRemainingDistance = MathF.Max(0.0f, hero.MeleeDashRemainingDistance - desiredStep);
+        float forwardProgress = (resolvedPosition - segmentStart).Dot(dashDir);
+        if (hero.MeleeDashRemainingDistance <= 0.001f || forwardProgress < desiredStep * 0.25f)
+        {
+            hero.MeleeDashRemainingDistance = 0.0f;
+        }
+
+        ApplyHeroDashHits(hero, profile, segmentStart, resolvedPosition, dashDir);
+    }
+
+    private void ApplyHeroDashHits(
+        SimHeroState hero,
+        HeroProfile profile,
+        Vector2 segmentStart,
+        Vector2 segmentEnd,
+        Vector2 dashDir)
+    {
+        int meleeDamage = hero.ActiveMeleeDamage;
+        if (meleeDamage <= 0)
+        {
+            return;
+        }
+
+        float entityHitRadius = hero.CollisionRadius + 0.15f;
+        float obstacleHitRadius = hero.CollisionRadius + 0.25f;
+
+        // Hero melee dash vs enemies (Wraith & Reaper remain melee-immune).
+        IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
+        for (int e = 0; e < enemies.Count; e++)
+        {
+            SimEnemyState enemy = enemies[e];
+            if (!enemy.IsAlive || hero.MeleeHitEnemyIds.Contains(enemy.Id))
+            {
+                continue;
+            }
+
+            if (IsInsideDashPath(segmentStart, segmentEnd, dashDir, entityHitRadius, enemy.Position, enemy.CollisionRadius))
+            {
+                hero.MeleeHitEnemyIds.Add(enemy.Id);
+                int dealt = Enemies.ApplyDamage(
+                    enemy,
+                    meleeDamage,
+                    isMelee: true,
+                    isPotion: false,
+                    appliesVenom: hero.HeroClass == HeroClass.Nyx,
+                    sourceSlot: hero.SlotIndex,
+                    out bool wasKilled,
+                    out int scoreReward);
+
+                if (dealt > 0)
+                {
+                    OnEnemyDamagedInternal(enemy, hero.SlotIndex, dealt, wasKilled, scoreReward);
+                }
+            }
+        }
+
+        // Hero melee dash vs generators.
+        IReadOnlyList<SimGeneratorState> generators = Generators.Generators;
+        for (int g = 0; g < generators.Count; g++)
+        {
+            SimGeneratorState gen = generators[g];
+            if (!gen.IsAlive || hero.MeleeHitGeneratorIds.Contains(gen.Id))
+            {
+                continue;
+            }
+
+            if (IsInsideDashPath(segmentStart, segmentEnd, dashDir, obstacleHitRadius, gen.Position, gen.CollisionRadius))
+            {
+                hero.MeleeHitGeneratorIds.Add(gen.Id);
+                ApplyGeneratorHitInternal(gen, meleeDamage, hero.SlotIndex);
+            }
+        }
+
+        // Hero melee dash vs breakable Cracked Walls and hidden Secret Walls.
+        if (CurrentMap != null)
+        {
+            float reach = obstacleHitRadius + DungeonMap.TileSize * 0.5f;
+            float minX = MathF.Min(segmentStart.X, segmentEnd.X) - reach;
+            float maxX = MathF.Max(segmentStart.X, segmentEnd.X) + reach;
+            float minZ = MathF.Min(segmentStart.Y, segmentEnd.Y) - reach;
+            float maxZ = MathF.Max(segmentStart.Y, segmentEnd.Y) + reach;
+            Vector2I minCell = CurrentMap.WorldToGrid(new Vector2(minX, minZ));
+            Vector2I maxCell = CurrentMap.WorldToGrid(new Vector2(maxX, maxZ));
+            for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+            {
+                for (int gx = minCell.X; gx <= maxCell.X; gx++)
+                {
+                    if (!CurrentMap.InBounds(gx, gz))
+                    {
+                        continue;
+                    }
+
+                    Vector2I cell = new(gx, gz);
+                    if (hero.MeleeHitTiles.Contains(cell))
+                    {
+                        continue;
+                    }
+
+                    DungeonTile tile = CurrentMap.GetTile(gx, gz);
+                    if (tile.IsOpen || (tile.Kind != DungeonTileKind.CrackedWall && tile.Kind != DungeonTileKind.SecretWall))
+                    {
+                        continue;
+                    }
+
+                    Vector2 tileWorldPos = CurrentMap.GridToWorld(gx, gz);
+                    if (IsInsideDashPath(segmentStart, segmentEnd, dashDir, obstacleHitRadius, tileWorldPos, DungeonMap.TileSize * 0.5f))
+                    {
+                        hero.MeleeHitTiles.Add(cell);
+                        ApplyDungeonTileDamage(cell, meleeDamage, hero.SlotIndex);
+                    }
+                }
+            }
+        }
+
+        if (!FriendlyFireEnabled)
+        {
+            return;
+        }
+
+        for (int targetSlot = 0; targetSlot < MaxPlayers; targetSlot++)
+        {
+            if (targetSlot == hero.SlotIndex)
+            {
+                continue;
+            }
+
+            int slotBit = 1 << targetSlot;
+            if ((hero.MeleeHitHeroMask & slotBit) != 0)
+            {
+                continue;
+            }
+
+            SimHeroState target = _heroes[targetSlot];
+            if (!target.IsActive || !target.IsAlive)
+            {
+                continue;
+            }
+
+            if (IsInsideDashPath(segmentStart, segmentEnd, dashDir, entityHitRadius, target.Position, target.CollisionRadius))
+            {
+                hero.MeleeHitHeroMask |= slotBit;
+                ApplyDamageToHero(targetSlot, profile.MeleeDamage, ignoreArmor: false, sourceSlot: hero.SlotIndex);
+            }
+        }
     }
 
     private void ApplyHeroMeleeHits(SimHeroState hero, HeroProfile profile)
@@ -2702,7 +2897,7 @@ public sealed class GameSimulation
                     meleeDamage,
                     isMelee: true,
                     isPotion: false,
-                    appliesVenom: false,
+                    appliesVenom: hero.HeroClass == HeroClass.Nyx,
                     sourceSlot: hero.SlotIndex,
                     out bool wasKilled,
                     out int scoreReward);
@@ -3624,6 +3819,7 @@ public sealed class GameSimulation
         Vector2 travelDir = NormalizeSafe(destPos - hero.Position);
         hero.Position = destPos;
         hero.PrevPosition = destPos;
+        hero.MeleeDashRemainingDistance = 0.0f;
         hero.TeleporterCooldown = 1.0f;
         hero.IsOnTeleporterPad = true;
 
@@ -4331,6 +4527,36 @@ public sealed class GameSimulation
         float halfAngle = MathF.Acos(Math.Clamp(arcCosThreshold, -1.0f, 1.0f));
         float angularSlack = MathF.Asin(Math.Clamp(safeRadius / dist, 0.0f, 1.0f));
         return MathF.Acos(dot) <= halfAngle + angularSlack;
+    }
+
+    /// <summary>
+    /// Deterministic capsule test along a hero's melee dash segment [segmentStart, segmentEnd].
+    /// Excludes targets strictly behind the dash start when dashing away from them.
+    /// </summary>
+    public static bool IsInsideDashPath(
+        Vector2 segmentStart,
+        Vector2 segmentEnd,
+        Vector2 dashDir,
+        float dashHitRadius,
+        Vector2 targetPosition,
+        float targetRadius)
+    {
+        float safeHitRadius = MathF.Max(0.0f, dashHitRadius) + MathF.Max(0.0f, targetRadius);
+        Vector2 fromStart = targetPosition - segmentStart;
+
+        // Avoid hitting targets strictly behind the hero if they dash away from an adjacent enemy.
+        if (fromStart.Dot(dashDir) < -MathF.Max(0.0f, targetRadius) * 0.5f)
+        {
+            return false;
+        }
+
+        Vector2 seg = segmentEnd - segmentStart;
+        float segLenSq = seg.LengthSquared();
+        float t = segLenSq > 0.000001f
+            ? Math.Clamp(fromStart.Dot(seg) / segLenSq, 0.0f, 1.0f)
+            : 0.0f;
+        Vector2 closest = segmentStart + seg * t;
+        return closest.DistanceSquaredTo(targetPosition) <= safeHitRadius * safeHitRadius;
     }
 
     private Vector2 ClampToPlayableBounds(Vector2 position, float radius)

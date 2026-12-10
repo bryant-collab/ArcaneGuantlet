@@ -334,7 +334,10 @@ public partial class HeroController : Node3D
         bool isAttacking = state.AttackPoseTimer > 0.0f || state.MeleeSwingTimer > 0.0f;
         if (isAttacking)
         {
-            _facing = BillboardActor.ResolveCardinalDirection(state.AimDirection, _facing);
+            Vector2 faceDir = state.MeleeSwingTimer > 0.0f && state.MeleeSwingDirection.LengthSquared() > 0.0001f
+                ? state.MeleeSwingDirection
+                : state.AimDirection;
+            _facing = BillboardActor.ResolveCardinalDirection(faceDir, _facing);
             _lastAimDirection = state.AimDirection;
             return;
         }

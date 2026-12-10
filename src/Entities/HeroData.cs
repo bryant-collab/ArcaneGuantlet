@@ -59,6 +59,8 @@ public sealed class HeroProfile
     public float MeleeEffectiveArcCos { get; }
     public float MeleeCooldown { get; }
     public float MeleeSwingDuration { get; }
+    public float MeleeDashDistance { get; }
+    public bool IsMeleeDash => MeleeDashDistance > 0.0f;
     public int MagicBaseDamage { get; }
     public float MaxMagic { get; }
     public float ShotMagicCost { get; }
@@ -130,6 +132,7 @@ public sealed class HeroProfile
         float shotDamageMultiplier = 1.0f,
         float shotSplashRadius = 0.0f,
         float shotSplashDamageFraction = 0.0f,
+        float meleeDashDistance = 0.0f,
         string? idleBackSpritePath = null,
         string? idleSideSpritePath = null,
         string? walk1SpritePath = null,
@@ -181,6 +184,7 @@ public sealed class HeroProfile
         MeleeEffectiveArcCos = MathF.Cos(MeleeEffectiveArcHalfAngleRadians);
         MeleeCooldown = meleeCooldown;
         MeleeSwingDuration = meleeSwingDuration;
+        MeleeDashDistance = MathF.Max(0.0f, meleeDashDistance);
 
         // Scaled so Grokk (1) deals low damage, Vesper/Nyx (3) deal medium damage that leaves
         // healthy enemies alive for Petrify/Shadowstep, and Malachar (5) delivers the strongest blast.
@@ -403,7 +407,7 @@ public static class HeroData
         shotLifetime: 1.15f,
         meleeArcHalfAngleDegrees: 52.0f,
         meleeCooldown: 0.24f,
-        meleeSwingDuration: 0.14f,
+        meleeSwingDuration: 0.15f,
         collisionRadius: 0.50f,
         visualHeightUnits: 2.15f,
         shadowRadius: 0.68f,
@@ -418,6 +422,7 @@ public static class HeroData
         maxStamina: 100.0f,
         meleeStaminaCost: 10.0f,
         staminaRegenPerSecond: 22.0f,
+        meleeDashDistance: DungeonMap.TileSize * 2.0f,
         idleBackSpritePath: "res://assets/sprites/heroes/nyx_back.png",
         idleSideSpritePath: "res://assets/sprites/heroes/nyx_side.png",
         walk1SpritePath: "res://assets/sprites/heroes/nyx_walk_1.png",

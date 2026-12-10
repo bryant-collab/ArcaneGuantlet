@@ -1535,6 +1535,7 @@ public sealed class EnemySystem
 
         if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= strikeDist * strikeDist
             && enemy.AttackCooldown <= 0.0f
+            && !targetHero.IsMeleeDashing
             && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
@@ -1584,9 +1585,12 @@ public sealed class EnemySystem
         float currentDist = enemy.Position.DistanceTo(targetHero.Position);
         if (currentDist <= biteDist)
         {
-            simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
-            enemy.AttackCooldown = profile.AttackCooldown;
-            enemy.AttackPoseTimer = 0.24f;
+            if (!targetHero.IsMeleeDashing)
+            {
+                simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
+                enemy.AttackCooldown = profile.AttackCooldown;
+                enemy.AttackPoseTimer = 0.24f;
+            }
         }
         else if (currentDist >= HellhoundPreferredMinRange
             && currentDist <= profile.RangedRange
@@ -1761,6 +1765,7 @@ public sealed class EnemySystem
 
         if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= drainDist * drainDist
             && enemy.AttackCooldown <= 0.0f
+            && !targetHero.IsMeleeDashing
             && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             int remainingCap = Math.Max(0, enemy.DrainCap - enemy.DrainedTotal);
@@ -1857,6 +1862,7 @@ public sealed class EnemySystem
 
         float stealDist = enemy.CollisionRadius + targetHero.CollisionRadius + 0.15f;
         if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= stealDist * stealDist
+            && !targetHero.IsMeleeDashing
             && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
             if (targetHero.Potions > 0)
@@ -2005,6 +2011,7 @@ public sealed class EnemySystem
 
         float latchDist = enemy.CollisionRadius + targetHero.CollisionRadius + 0.15f;
         if (enemy.LatchBounceCooldown <= 0.0f
+            && !targetHero.IsMeleeDashing
             && enemy.Position.DistanceSquaredTo(targetHero.Position) <= latchDist * latchDist
             && IsOnScreen(enemy.Position, hasCameraFocus, cameraFocus))
         {
@@ -2113,7 +2120,8 @@ public sealed class EnemySystem
         }
 
         float markDist = enemy.CollisionRadius + targetHero.CollisionRadius + 0.15f;
-        if (enemy.Position.DistanceSquaredTo(targetHero.Position) <= markDist * markDist)
+        if (!targetHero.IsMeleeDashing
+            && enemy.Position.DistanceSquaredTo(targetHero.Position) <= markDist * markDist)
         {
             enemy.AttachedHeroSlot = targetHero.SlotIndex;
             enemy.HexTransferCooldown = HexTransferCooldownDuration;
@@ -2285,7 +2293,7 @@ public sealed class EnemySystem
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
             {
                 SimHeroState hero = simulation.Heroes[h];
-                if (!hero.IsActive || !hero.IsAlive)
+                if (!hero.IsActive || !hero.IsAlive || hero.IsMeleeDashing)
                 {
                     continue;
                 }
@@ -2377,7 +2385,7 @@ public sealed class EnemySystem
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
             {
                 SimHeroState hero = simulation.Heroes[h];
-                if (!hero.IsActive || !hero.IsAlive)
+                if (!hero.IsActive || !hero.IsAlive || hero.IsMeleeDashing)
                 {
                     continue;
                 }
@@ -2437,7 +2445,7 @@ public sealed class EnemySystem
 
         // Heavy close-range claw/bite melee damage.
         float currentDist = enemy.Position.DistanceTo(targetHero.Position);
-        if (currentDist <= meleeDist && enemy.AttackCooldown <= 0.0f && isOnScreen)
+        if (currentDist <= meleeDist && enemy.AttackCooldown <= 0.0f && !targetHero.IsMeleeDashing && isOnScreen)
         {
             simulation.ApplyDamageToHero(targetHero.SlotIndex, enemy.ContactDamage, ignoreArmor: false, sourceSlot: -1);
             enemy.AttackCooldown = profile.AttackCooldown;
