@@ -32,10 +32,15 @@ public static class PotionConstants
     public const float RegenShimmerDuration = 0.85f;
     public const float DefaultAmuletDuration = 15.0f;
 
-    /// <summary>Malachar's Imp Fetch range: 1 dungeon tile = 2.0 world units.</summary>
-    public const float ImpFetchRange = 2.0f;
+    /// <summary>Malachar's Imp Fetch acquisition range: 3 dungeon tiles = 6.0 world units.</summary>
+    public const float ImpFetchRange = 6.0f;
+    /// <summary>Maximum distance from Malachar before a mid-flight imp abandons its current target and retargets/returns.</summary>
+    public const float ImpFetchLeashRange = 7.5f;
 
-    /// <summary>Malachar's passive shoulder imp auto-fires smaller green fel bolts at a random on-screen enemy.</summary>
+    /// <summary>Malachar's passive shoulder imp flies to fetch gold and auto-fires smaller green fel bolts at a random on-screen enemy.</summary>
+    public const float ShoulderImpMoveSpeed = 11.0f;
+    public const float ShoulderImpPickupRadius = 0.45f;
+    public const float ShoulderImpPerchSnapRadius = 0.20f;
     public const float ShoulderImpFireInterval = 0.65f;
     public const float ShoulderImpDamageFraction = 0.30f;
     public const float ShoulderImpShotRadius = 0.16f;
@@ -361,11 +366,14 @@ public sealed class PotionSystem
     }
 
     /// <summary>
-    /// Imp Fetch strictly collects Gold Hoards only — never Soul Vials, Food, Keys, or Cursed Chests.
+    /// Imp Fetch collects any beneficial lootable floor pickup, while skipping traps/hazards
+    /// (Tainted Mead, Black Vial, and Cursed Chests).
     /// </summary>
     public static bool CanImpFetch(FloorPickupKind kind)
     {
-        return kind == FloorPickupKind.GoldHoard;
+        return kind != FloorPickupKind.TaintedMead
+            && kind != FloorPickupKind.BlackVial
+            && kind != FloorPickupKind.CursedChest;
     }
 
     /// <summary>

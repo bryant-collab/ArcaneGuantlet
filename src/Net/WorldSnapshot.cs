@@ -38,6 +38,7 @@ public enum HeroSnapshotFlags : byte
     StoneForm = 1 << 4,
     HasSoulAnkh = 1 << 5,
     Hexed = 1 << 6,
+    ShoulderImpDetached = 1 << 7,
 }
 
 /// <summary>
@@ -116,6 +117,8 @@ public struct HeroSnapshot
     public byte BerserkersStacks;
     public byte MulesSatchelStacks;
 
+    public Vector2 ShoulderImpPosition;
+
     public readonly bool IsOccupied => (Flags & HeroSnapshotFlags.Occupied) != 0;
     public readonly bool IsAlive => (Flags & HeroSnapshotFlags.Alive) != 0;
     public readonly bool IsConnected => (Flags & HeroSnapshotFlags.Connected) != 0;
@@ -123,6 +126,7 @@ public struct HeroSnapshot
     public readonly bool IsStoneForm => (Flags & HeroSnapshotFlags.StoneForm) != 0;
     public readonly bool HasSoulAnkh => (Flags & HeroSnapshotFlags.HasSoulAnkh) != 0;
     public readonly bool IsHexed => (Flags & HeroSnapshotFlags.Hexed) != 0;
+    public readonly bool IsShoulderImpDetached => (Flags & HeroSnapshotFlags.ShoulderImpDetached) != 0;
 }
 
 /// <summary>
@@ -362,6 +366,10 @@ public sealed class WorldSnapshot
             if (h.IsStoneForm) hFlags |= HeroSnapshotFlags.StoneForm;
             if (h.HasSoulAnkh) hFlags |= HeroSnapshotFlags.HasSoulAnkh;
             if (simulation.HexedHeroSlot == i) hFlags |= HeroSnapshotFlags.Hexed;
+            if (h.HeroClass == HeroClass.Malachar && h.IsAlive && h.IsShoulderImpDetached)
+            {
+                hFlags |= HeroSnapshotFlags.ShoulderImpDetached;
+            }
 
             Heroes[i] = new HeroSnapshot
             {
@@ -402,6 +410,7 @@ public sealed class WorldSnapshot
                 QuicksilverStacks = (byte)Math.Clamp(h.QuicksilverStacks, 0, byte.MaxValue),
                 BerserkersStacks = (byte)Math.Clamp(h.BerserkersStacks, 0, byte.MaxValue),
                 MulesSatchelStacks = (byte)Math.Clamp(h.MulesSatchelStacks, 0, byte.MaxValue),
+                ShoulderImpPosition = h.ShoulderImpPosition,
             };
         }
 
@@ -665,6 +674,11 @@ public sealed class WorldSnapshot
             w.WriteByte(h.QuicksilverStacks);
             w.WriteByte(h.BerserkersStacks);
             w.WriteByte(h.MulesSatchelStacks);
+
+            if (h.IsShoulderImpDetached)
+            {
+                w.WriteVector2(h.ShoulderImpPosition);
+            }
         }
 
         // Enemies (quantized compact packing to stay well under ENet MTU even in heavy hordes)
@@ -879,6 +893,12 @@ public sealed class WorldSnapshot
                     return false;
                 }
 
+                Vector2 impPos = pos;
+                if (h.IsShoulderImpDetached && !r.TryReadVector2(out impPos))
+                {
+                    return false;
+                }
+
                 h.HeroClass = NetProtocol.SanitizeHeroClass(heroClassByte);
                 h.DisconnectHoldSeconds = SanitizeNonNeg(holdSec);
                 h.Position = SanitizeVec(pos);
@@ -914,6 +934,7 @@ public sealed class WorldSnapshot
                 h.QuicksilverStacks = quicksilver;
                 h.BerserkersStacks = berserkers;
                 h.MulesSatchelStacks = satchel;
+                h.ShoulderImpPosition = SanitizeVec(impPos);
             }
 
             snapshot.Heroes[i] = h;

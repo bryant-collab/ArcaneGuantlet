@@ -155,6 +155,14 @@ public sealed class SimHeroState
 
     public float FireCooldown { get; internal set; }
     public float ShoulderImpCooldown { get; internal set; }
+    /// <summary>Current world-space XZ position of Malachar's shoulder imp familiar.</summary>
+    public Vector2 ShoulderImpPosition { get; internal set; }
+    /// <summary>Previous tick's world-space XZ position of Malachar's shoulder imp for render interpolation.</summary>
+    public Vector2 PrevShoulderImpPosition { get; internal set; }
+    /// <summary>True while Malachar's imp is flying off-shoulder to fetch loot or returning to perch.</summary>
+    public bool IsShoulderImpDetached { get; internal set; }
+    /// <summary>Floor pickup ID currently targeted by Malachar's imp (0 when returning or perched).</summary>
+    public uint ShoulderImpTargetPickupId { get; internal set; }
     public float MeleeCooldown { get; internal set; }
     public float AttackPoseTimer { get; internal set; }
     public float MeleeSwingTimer { get; internal set; }
@@ -534,6 +542,7 @@ public sealed class GameSimulation
 
             hero.Position = spawnPos;
             hero.PrevPosition = spawnPos;
+            ResetShoulderImpToPerch(hero);
             hero.MeleeSwingTimer = 0.0f;
             hero.ClearMeleeSwingHits();
             hero.TeleporterCooldown = 0.0f;
@@ -667,6 +676,7 @@ public sealed class GameSimulation
         hero.Position = clampedPos;
         hero.PrevPosition = clampedPos;
         hero.AimDirection = Vector2.Right;
+        ResetShoulderImpToPerch(hero);
         hero.WalkTime = 0.0f;
         hero.IsMoving = false;
         hero.LastButtons = InputButtons.None;
@@ -710,6 +720,7 @@ public sealed class GameSimulation
         hero.RegenShimmerTimer = 0.0f;
         hero.Position = ClampToPlayableBounds(hero.Position, hero.CollisionRadius);
         hero.PrevPosition = hero.Position;
+        ResetShoulderImpToPerch(hero);
 
         return hero;
     }
@@ -739,6 +750,7 @@ public sealed class GameSimulation
         hero.IsOnTeleporterPad = false;
         hero.FireCooldown = 0.0f;
         hero.ShoulderImpCooldown = 0.0f;
+        ResetShoulderImpToPerch(hero);
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
@@ -940,6 +952,7 @@ public sealed class GameSimulation
             hero.RefillResources();
             hero.Position = restorePos;
             hero.PrevPosition = restorePos;
+            ResetShoulderImpToPerch(hero);
             stone.Clear();
 
             _events.Add(new SimEvent(
@@ -1061,6 +1074,7 @@ public sealed class GameSimulation
 
             hero.Position = spawnPos;
             hero.PrevPosition = spawnPos;
+            ResetShoulderImpToPerch(hero);
         }
     }
 
@@ -1280,6 +1294,19 @@ public sealed class GameSimulation
                 hero.AimDirection = hs.AimDirection;
                 hero.WalkTime = hs.WalkTime;
                 hero.IsMoving = hs.IsMoving;
+            }
+
+            if (hs.IsShoulderImpDetached && hs.HeroClass == HeroClass.Malachar && hs.IsAlive)
+            {
+                hero.PrevShoulderImpPosition = hero.IsShoulderImpDetached
+                    ? hero.ShoulderImpPosition
+                    : hs.ShoulderImpPosition;
+                hero.ShoulderImpPosition = hs.ShoulderImpPosition;
+                hero.IsShoulderImpDetached = true;
+            }
+            else
+            {
+                ResetShoulderImpToPerch(hero);
             }
         }
 
@@ -1792,6 +1819,7 @@ public sealed class GameSimulation
         hero.RefillResources();
         hero.Position = safeRevivePos;
         hero.PrevPosition = safeRevivePos;
+        ResetShoulderImpToPerch(hero);
         hero.TeleporterCooldown = 0.0f;
         hero.IsOnTeleporterPad = false;
         SpillExcessInventoryInternal(hero);
@@ -1912,6 +1940,7 @@ public sealed class GameSimulation
         hero.StaminaRegenDelay = 0.0f;
         hero.FireCooldown = 0.0f;
         hero.ShoulderImpCooldown = 0.0f;
+        ResetShoulderImpToPerch(hero);
         hero.MeleeCooldown = 0.0f;
         hero.AttackPoseTimer = 0.0f;
         hero.MeleeSwingTimer = 0.0f;
@@ -2005,6 +2034,7 @@ public sealed class GameSimulation
                 hero.CollisionRadius);
             hero.Position = safeRevivePos;
             hero.PrevPosition = safeRevivePos;
+            ResetShoulderImpToPerch(hero);
             SpillExcessInventoryInternal(hero);
             hero.IsAlive = true;
             hero.Health = Math.Min(hero.MaxHealth, ReviveHealth);
@@ -2228,6 +2258,7 @@ public sealed class GameSimulation
         fallenHero.RefillResources();
         fallenHero.Position = revivePos;
         fallenHero.PrevPosition = revivePos;
+        ResetShoulderImpToPerch(fallenHero);
         fallenHero.TeleporterCooldown = 0.0f;
         fallenHero.IsOnTeleporterPad = false;
         fallenHero.FireCooldown = 0.0f;
@@ -2275,6 +2306,7 @@ public sealed class GameSimulation
                 if (_heroes[i].IsActive)
                 {
                     _heroes[i].PrevPosition = _heroes[i].Position;
+                    _heroes[i].PrevShoulderImpPosition = _heroes[i].ShoulderImpPosition;
                 }
             }
 
@@ -2303,6 +2335,7 @@ public sealed class GameSimulation
             }
 
             hero.PrevPosition = hero.Position;
+            hero.PrevShoulderImpPosition = hero.ShoulderImpPosition;
             bool wasBlinkStoneActive = hero.IsBlinkStoneActive;
 
             hero.FireCooldown = MathF.Max(0.0f, hero.FireCooldown - FixedDelta);
@@ -3030,7 +3063,6 @@ public sealed class GameSimulation
     private void ResolveFloorPickups()
     {
         IReadOnlyList<SimFloorPickup> pickups = Potions.FloorPickups;
-        float impFetchRangeSq = PotionConstants.ImpFetchRange * PotionConstants.ImpFetchRange;
 
         for (int i = 0; i < pickups.Count; i++)
         {
@@ -3040,39 +3072,8 @@ public sealed class GameSimulation
                 continue;
             }
 
-            // Malachar's Imp Fetch: auto-collects Gold Hoards only within 1 tile (2.0 units).
-            // Explicitly NEVER grabs Soul Vials, Food, or non-gold pickups.
-            if (PotionSystem.CanImpFetch(pickup.Kind))
-            {
-                int fetchSlot = -1;
-                float bestDistSq = impFetchRangeSq;
-                for (int h = 0; h < MaxPlayers; h++)
-                {
-                    SimHeroState hero = _heroes[h];
-                    if (!hero.IsActive || !hero.IsAlive || hero.HeroClass != HeroClass.Malachar)
-                    {
-                        continue;
-                    }
-
-                    float distSq = hero.Position.DistanceSquaredTo(pickup.Position);
-                    if (distSq <= bestDistSq)
-                    {
-                        if (fetchSlot < 0 || distSq < bestDistSq)
-                        {
-                            bestDistSq = distSq;
-                            fetchSlot = h;
-                        }
-                    }
-                }
-
-                if (fetchSlot >= 0)
-                {
-                    CollectFloorPickup(_heroes[fetchSlot], pickup);
-                    continue;
-                }
-            }
-
             // Standard walk-over collection in deterministic slot order.
+            // (Malachar's Imp Fetch physically flies to lootable pickups in StepMalacharShoulderImp.)
             bool requiresInventorySpace = pickup.Kind == FloorPickupKind.SoulVial
                 || pickup.Kind == FloorPickupKind.BoneKey;
             for (int h = 0; h < MaxPlayers; h++)
@@ -3850,6 +3851,7 @@ public sealed class GameSimulation
         Vector2 travelDir = NormalizeSafe(destPos - hero.Position);
         hero.Position = destPos;
         hero.PrevPosition = destPos;
+        ResetShoulderImpToPerch(hero);
         hero.MeleeDashRemainingDistance = 0.0f;
         hero.TeleporterCooldown = 1.0f;
         hero.IsOnTeleporterPad = true;
@@ -3888,6 +3890,7 @@ public sealed class GameSimulation
                 Vector2 otherDir = NormalizeSafe(pulledPos - other.Position);
                 other.Position = pulledPos;
                 other.PrevPosition = pulledPos;
+                ResetShoulderImpToPerch(other);
                 other.TeleporterCooldown = 1.0f;
                 Vector2I pulledTile = CurrentMap.WorldToGrid(pulledPos);
                 other.IsOnTeleporterPad = CurrentMap.GetTile(pulledTile.X, pulledTile.Y).Kind == DungeonTileKind.Teleporter;
@@ -4367,6 +4370,8 @@ public sealed class GameSimulation
 
     private void StepMalacharShoulderImp()
     {
+        float leashRangeSq = PotionConstants.ImpFetchLeashRange * PotionConstants.ImpFetchLeashRange;
+
         for (int i = 0; i < MaxPlayers; i++)
         {
             SimHeroState hero = _heroes[i];
@@ -4375,12 +4380,95 @@ public sealed class GameSimulation
                 continue;
             }
 
+            Vector2 perchPos = ComputeShoulderImpPerchPosition(hero);
+
+            // Validate current loot target (handles another hero looting it first, full inventory, wall/door obstruction, or hero moving too far away).
+            SimFloorPickup? targetPickup = null;
+            if (hero.ShoulderImpTargetPickupId != 0)
+            {
+                SimFloorPickup? candidate = FindActiveImpFetchPickupById(hero, hero.ShoulderImpTargetPickupId);
+                if (candidate != null
+                    && hero.Position.DistanceSquaredTo(candidate.Position) <= leashRangeSq
+                    && HasImpFetchLineOfSight(hero.Position, candidate.Position)
+                    && (!hero.IsShoulderImpDetached || HasImpFetchLineOfSight(hero.ShoulderImpPosition, candidate.Position)))
+                {
+                    targetPickup = candidate;
+                }
+                else
+                {
+                    hero.ShoulderImpTargetPickupId = 0;
+                }
+            }
+
+            // If idle, returning, or previous target was looted by someone else, check for a loot target within 3 tiles.
+            if (targetPickup == null && TryFindImpFetchTarget(hero, out SimFloorPickup? nextTarget))
+            {
+                targetPickup = nextTarget;
+                hero.ShoulderImpTargetPickupId = targetPickup!.Id;
+            }
+
+            // Move the imp: fly toward target loot, return to Malachar's shoulder perch, or stay perched.
+            if (targetPickup != null)
+            {
+                hero.IsShoulderImpDetached = true;
+                Vector2 toLoot = targetPickup.Position - hero.ShoulderImpPosition;
+                float dist = toLoot.Length();
+                float stepDist = PotionConstants.ShoulderImpMoveSpeed * FixedDelta;
+
+                if (dist <= stepDist + PotionConstants.ShoulderImpPickupRadius)
+                {
+                    if (dist <= stepDist)
+                    {
+                        hero.ShoulderImpPosition = targetPickup.Position;
+                    }
+                    else if (dist > 0.0001f)
+                    {
+                        hero.ShoulderImpPosition += (toLoot / dist) * stepDist;
+                    }
+
+                    CollectFloorPickup(hero, targetPickup);
+                    hero.ShoulderImpTargetPickupId = 0;
+
+                    // Chain immediately to the next loot target in range if one exists.
+                    if (TryFindImpFetchTarget(hero, out SimFloorPickup? chainedTarget))
+                    {
+                        hero.ShoulderImpTargetPickupId = chainedTarget!.Id;
+                    }
+                }
+                else if (dist > 0.0001f)
+                {
+                    hero.ShoulderImpPosition += (toLoot / dist) * stepDist;
+                }
+            }
+            else if (hero.IsShoulderImpDetached)
+            {
+                Vector2 toPerch = perchPos - hero.ShoulderImpPosition;
+                float dist = toPerch.Length();
+                float returnSpeed = MathF.Max(PotionConstants.ShoulderImpMoveSpeed, hero.MoveSpeed * 1.6f);
+                float stepDist = returnSpeed * FixedDelta;
+
+                if (dist <= stepDist + PotionConstants.ShoulderImpPerchSnapRadius)
+                {
+                    hero.ShoulderImpPosition = perchPos;
+                    hero.IsShoulderImpDetached = false;
+                }
+                else if (dist > 0.0001f)
+                {
+                    hero.ShoulderImpPosition += (toPerch / dist) * stepDist;
+                }
+            }
+            else
+            {
+                hero.ShoulderImpPosition = perchPos;
+            }
+
+            // Fire green fel bolts from the imp's live world position even while moving.
             if (hero.ShoulderImpCooldown > 0.0f)
             {
                 continue;
             }
 
-            Vector2 impOrigin = ComputeShoulderImpOrigin(hero);
+            Vector2 impOrigin = ComputeShoulderImpFireOrigin(hero);
             if (!TryFindRandomOnScreenShoulderImpTarget(impOrigin, out Vector2 targetPos))
             {
                 continue;
@@ -4436,14 +4524,152 @@ public sealed class GameSimulation
         }
     }
 
-    private Vector2 ComputeShoulderImpOrigin(SimHeroState hero)
+    private SimFloorPickup? FindActiveImpFetchPickupById(SimHeroState hero, uint pickupId)
+    {
+        IReadOnlyList<SimFloorPickup> pickups = Potions.FloorPickups;
+        for (int i = 0; i < pickups.Count; i++)
+        {
+            SimFloorPickup pickup = pickups[i];
+            if (pickup.Id == pickupId && CanHeroImpFetchPickup(hero, pickup))
+            {
+                return pickup;
+            }
+        }
+
+        return null;
+    }
+
+    private bool CanHeroImpFetchPickup(SimHeroState hero, SimFloorPickup pickup)
+    {
+        if (!pickup.IsActive || !PotionSystem.CanImpFetch(pickup.Kind))
+        {
+            return false;
+        }
+
+        if (pickup.DropperGraceTimer > 0.0f && pickup.DropperSlot == hero.SlotIndex)
+        {
+            return false;
+        }
+
+        bool requiresInventorySpace = pickup.Kind == FloorPickupKind.SoulVial
+            || pickup.Kind == FloorPickupKind.BoneKey;
+        if (requiresInventorySpace && !hero.HasInventorySpace)
+        {
+            return false;
+        }
+
+        if (pickup.Kind == FloorPickupKind.SoulAnkh && hero.HasSoulAnkh)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool HasImpFetchLineOfSight(Vector2 from, Vector2 to)
+    {
+        if (CurrentMap == null)
+        {
+            return true;
+        }
+
+        return CurrentMap.HasProjectileLineOfSight(from, to, radius: 0.12f);
+    }
+
+    private bool TryFindImpFetchTarget(SimHeroState hero, out SimFloorPickup? bestPickup)
+    {
+        bestPickup = null;
+        IReadOnlyList<SimFloorPickup> pickups = Potions.FloorPickups;
+        float fetchRangeSq = PotionConstants.ImpFetchRange * PotionConstants.ImpFetchRange;
+        Vector2 impPos = hero.ShoulderImpPosition;
+
+        SimFloorPickup? bestUnclaimed = null;
+        float bestUnclaimedDistSq = float.MaxValue;
+        SimFloorPickup? bestAny = null;
+        float bestAnyDistSq = float.MaxValue;
+
+        for (int i = 0; i < pickups.Count; i++)
+        {
+            SimFloorPickup pickup = pickups[i];
+            if (!CanHeroImpFetchPickup(hero, pickup))
+            {
+                continue;
+            }
+
+            if (hero.Position.DistanceSquaredTo(pickup.Position) > fetchRangeSq)
+            {
+                continue;
+            }
+
+            // Never target or loot through walls, pillars, closed locked doors, or unbroken secret/cracked walls.
+            if (!HasImpFetchLineOfSight(hero.Position, pickup.Position)
+                || (hero.IsShoulderImpDetached && !HasImpFetchLineOfSight(impPos, pickup.Position)))
+            {
+                continue;
+            }
+
+            float impDistSq = impPos.DistanceSquaredTo(pickup.Position);
+            bool claimedByOther = IsPickupClaimedByOtherImp(hero.SlotIndex, pickup.Id);
+
+            if (!claimedByOther && (bestUnclaimed == null || impDistSq < bestUnclaimedDistSq))
+            {
+                bestUnclaimed = pickup;
+                bestUnclaimedDistSq = impDistSq;
+            }
+
+            if (bestAny == null || impDistSq < bestAnyDistSq)
+            {
+                bestAny = pickup;
+                bestAnyDistSq = impDistSq;
+            }
+        }
+
+        bestPickup = bestUnclaimed ?? bestAny;
+        return bestPickup != null;
+    }
+
+    private bool IsPickupClaimedByOtherImp(int excludeSlot, uint pickupId)
+    {
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            if (i == excludeSlot)
+            {
+                continue;
+            }
+
+            SimHeroState other = _heroes[i];
+            if (other.IsActive && other.IsAlive && other.HeroClass == HeroClass.Malachar
+                && other.ShoulderImpTargetPickupId == pickupId)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private Vector2 ComputeShoulderImpPerchPosition(SimHeroState hero)
     {
         float sideX = hero.AimDirection.X < -0.1f ? 0.56f : -0.56f;
-        Vector2 candidate = hero.Position + new Vector2(sideX, -0.10f);
-        float clampMargin = MathF.Max(0.10f, PotionConstants.ShoulderImpShotRadius + 0.01f);
-        candidate = ClampToPlayableBounds(candidate, clampMargin);
+        return hero.Position + new Vector2(sideX, -0.10f);
+    }
 
-        if (CurrentMap != null
+    private void ResetShoulderImpToPerch(SimHeroState hero)
+    {
+        Vector2 perch = ComputeShoulderImpPerchPosition(hero);
+        hero.ShoulderImpPosition = perch;
+        hero.PrevShoulderImpPosition = perch;
+        hero.IsShoulderImpDetached = false;
+        hero.ShoulderImpTargetPickupId = 0;
+    }
+
+    private Vector2 ComputeShoulderImpFireOrigin(SimHeroState hero)
+    {
+        float clampMargin = MathF.Max(0.10f, PotionConstants.ShoulderImpShotRadius + 0.01f);
+        Vector2 candidate = ClampToPlayableBounds(hero.ShoulderImpPosition, clampMargin);
+
+        if (!hero.IsShoulderImpDetached
+            && CurrentMap != null
             && !CurrentMap.IsWalkableWorldPosition(candidate, PotionConstants.ShoulderImpShotRadius, ignoresInteriorWalls: false))
         {
             return ClampToPlayableBounds(hero.Position, clampMargin);

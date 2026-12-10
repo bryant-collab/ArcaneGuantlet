@@ -15,6 +15,7 @@ namespace ArcaneGuantlet.Entities;
 public partial class HeroController : Node3D
 {
     private const float ImpHoverBaseY = 1.62f;
+    private const float ImpFetchHoverBaseY = 1.05f;
 
     public int SlotIndex { get; private set; }
     public HeroClass HeroClass { get; private set; } = HeroClass.Grokk;
@@ -47,6 +48,7 @@ public partial class HeroController : Node3D
     private CardinalDirection _facing = CardinalDirection.East;
     private Vector2 _lastAimDirection = Vector2.Right;
     private float _impBobTime;
+    private float _impCurrentY = ImpHoverBaseY;
     private float _statusPulseTime;
 
     private readonly List<StonePebbleParticle> _pebbles = new(16);
@@ -167,7 +169,7 @@ public partial class HeroController : Node3D
 
         UpdateStatusShaders(state, delta);
         UpdatePoseAndSquash(state);
-        UpdateImpFamiliar(state, delta);
+        UpdateImpFamiliar(state, interpPos, alpha, delta);
         _meleeVisual?.SyncFromSimulation(state, delta);
         UpdateStonePebbles(delta);
     }
@@ -610,14 +612,45 @@ public partial class HeroController : Node3D
             playerRingColor: null);
     }
 
-    private void UpdateImpFamiliar(SimHeroState state, float delta)
+    private void UpdateImpFamiliar(SimHeroState state, Vector2 interpHeroPos, float alpha, float delta)
     {
         if (ImpActor == null || !ImpActor.Visible || BodyActor == null)
         {
             return;
         }
 
-        _impBobTime = (_impBobTime + MathF.Max(0.0f, delta) * 4.5f) % Mathf.Tau;
+        float safeDelta = MathF.Max(0.0f, delta);
+        float bobRate = state.IsShoulderImpDetached ? 8.5f : 4.5f;
+        _impBobTime = (_impBobTime + safeDelta * bobRate) % Mathf.Tau;
+        float bobY = Mathf.Sin(_impBobTime) * 0.12f;
+
+        float targetY = state.IsShoulderImpDetached ? ImpFetchHoverBaseY : ImpHoverBaseY;
+        float lerpWeight = safeDelta > 0.0f ? 1.0f - MathF.Exp(-12.0f * safeDelta) : 1.0f;
+        _impCurrentY = Mathf.Lerp(_impCurrentY, targetY, lerpWeight);
+
+        if (state.IsShoulderImpDetached)
+        {
+            Vector2 interpImpWorld = state.PrevShoulderImpPosition.Lerp(state.ShoulderImpPosition, alpha);
+            Vector2 localOffset = interpImpWorld - interpHeroPos;
+
+            ImpActor.Position = new Vector3(
+                localOffset.X,
+                _impCurrentY + bobY,
+                localOffset.Y);
+
+            Vector2 moveDelta = state.ShoulderImpPosition - state.PrevShoulderImpPosition;
+            if (MathF.Abs(moveDelta.X) > 0.005f)
+            {
+                ImpActor.SetFacingFromX(moveDelta.X);
+            }
+            else
+            {
+                ImpActor.SetFacingFromX(state.AimDirection.X);
+            }
+
+            return;
+        }
+
         (float sideX, float offsetZ) = _facing switch
         {
             CardinalDirection.West => (0.58f, -0.08f),
@@ -625,7 +658,6 @@ public partial class HeroController : Node3D
             CardinalDirection.South => (-0.56f, -0.14f),
             _ => (-0.58f, -0.08f),
         };
-        float bobY = Mathf.Sin(_impBobTime) * 0.12f;
 
         Vector2 lungeOffset = Vector2.Zero;
         if (state.AttackPoseTimer > 0.0f)
@@ -636,7 +668,7 @@ public partial class HeroController : Node3D
 
         ImpActor.Position = new Vector3(
             sideX + lungeOffset.X,
-            ImpHoverBaseY + bobY,
+            _impCurrentY + bobY,
             offsetZ + lungeOffset.Y);
         ImpActor.SetFacingFromX(state.AimDirection.X);
     }

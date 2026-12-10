@@ -1196,7 +1196,7 @@ public partial class MainMenu : Control
         {
             HeroClass.Grokk => ("Bloodrage (+50% dmg & speed 6s)", "Troll Hide (+25% food heal)"),
             HeroClass.Vesper => ("Petrify (freeze foes 3s)", "Stone Form (-50% dmg, +30% regen idle)"),
-            HeroClass.Malachar => ("Summon Pit (8s Imp Turret)", "Imp Fetch (auto-grab nearby gold)"),
+            HeroClass.Malachar => ("Summon Pit (8s Imp Turret)", "Imp Fetch (auto-grab nearby loot)"),
             HeroClass.Nyx => ("Shadowstep (invisible 3s)", "Venom Blades (+10 poison after 1s)"),
             _ => ("Soul Blast", "None"),
         };
