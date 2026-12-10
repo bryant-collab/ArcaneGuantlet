@@ -1129,7 +1129,7 @@ public partial class LobbyScreen : Control
     {
         return heroClass switch
         {
-            HeroClass.Grokk => ("Bloodrage", "+50% melee & shot dmg for 6s", "Troll Hide", "Food heals +25% more HP"),
+            HeroClass.Grokk => ("Bloodrage", "+50% melee, shot dmg & move speed for 6s", "Troll Hide", "Food heals +25% more HP"),
             HeroClass.Vesper => ("Petrify", "Freezes surviving enemies for 3s", "Stone Form", "-50% dmg after standing still 0.5s"),
             HeroClass.Malachar => ("Summon Pit", "Strongest blast + 8s Imp Turret", "Imp Fetch", "Imp auto-grabs nearby gold"),
             HeroClass.Nyx => ("Shadowstep", "Invisible 3s (aggro shifts to allies)", "Venom Blades", "+10 delayed poison dmg after 1s"),

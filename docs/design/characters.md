@@ -33,7 +33,7 @@
 
 | Hero | Potion Damage | Potion Side Effect | Passive |
 |---|---|---|---|
-| Troll Berserker | Low | **Bloodrage:** +50% melee & shot damage for 6s | **Troll Hide:** food restores +25% more health |
+| Troll Berserker | Low | **Bloodrage:** +50% melee & shot damage, +50% move speed for 6s | **Troll Hide:** food restores +25% more health |
 | Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 0.5s, take 50% less damage |
 | Demonologist | Very High | **Summon Pit:** an imp turret remains for 8s | **Imp Fetch:** imp auto-collects treasure within 1 tile |
 | Shadow Elf | Medium | **Shadowstep:** invisible to enemies for 3s | **Venom Blades:** surviving dagger targets take +10 damage after 1s |
@@ -44,7 +44,7 @@
 - **Look:** Hulking moss-green troll with red war paint, tusks, and bone trophies.
 - **Projectile:** Thrown tusk-spear. Slow and heavy, with solid impact.
 - **Melee:** Massive fist or club swings. The best in the game.
-- **Potion — Bloodrage:** A screen-wide roar does low damage (like the original Warrior's magic). The Troll then glows red and deals **+50% melee and shot damage for 6 seconds**.
+- **Potion — Bloodrage:** A screen-wide roar does low damage (like the original Warrior's magic). The Troll then glows red and gains **+50% melee and shot damage and +50% movement speed for 6 seconds**.
 - **Passive — Troll Hide:** Food restores **+25% more health**, with a green regeneration shimmer.
 - **Announcer:** "Troll needs food, badly!"
 

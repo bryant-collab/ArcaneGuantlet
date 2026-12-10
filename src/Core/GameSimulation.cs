@@ -169,7 +169,7 @@ public sealed class SimHeroState
     internal int MeleeHitHeroMask { get; set; }
     public float HitFlashTimer { get; internal set; }
 
-    /// <summary>Remaining duration of Grokk's Bloodrage (+50% melee &amp; shot damage).</summary>
+    /// <summary>Remaining duration of Grokk's Bloodrage (+50% melee &amp; shot damage, +50% movement speed).</summary>
     public float BloodrageTimer { get; internal set; }
     public bool IsBloodrageActive => BloodrageTimer > 0.0f;
 
@@ -1660,6 +1660,17 @@ public sealed class GameSimulation
     }
 
     /// <summary>
+    /// Computes a hero's deterministic movement speed in world units/sec
+    /// (including Grokk's +50% Bloodrage bonus when active).
+    /// </summary>
+    public static float GetHeroMoveSpeed(SimHeroState hero)
+    {
+        return hero.IsBloodrageActive
+            ? hero.MoveSpeed * PotionConstants.BloodrageMoveSpeedMultiplier
+            : hero.MoveSpeed;
+    }
+
+    /// <summary>
     /// Applies deterministic damage to an active living hero with Aegis Ward immunity,
     /// armor + Ironbark Draught mitigation (unless ignored), Stone Form mitigation,
     /// Soul Stone revive interruption, hit-flash, and simulation events.
@@ -2379,9 +2390,11 @@ public sealed class GameSimulation
             {
                 hero.IsMoving = true;
                 hero.MoveDirection = input.Move;
-                Vector2 desiredPosition = hero.Position + input.Move * (hero.MoveSpeed * FixedDelta);
+                float effectiveMoveSpeed = GetHeroMoveSpeed(hero);
+                Vector2 desiredPosition = hero.Position + input.Move * (effectiveMoveSpeed * FixedDelta);
                 hero.Position = ResolveHeroMovementPosition(hero, desiredPosition, sharedScreenBounds);
-                hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
+                float walkSpeedScale = hero.IsBloodrageActive ? PotionConstants.BloodrageMoveSpeedMultiplier : 1.0f;
+                hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * walkSpeedScale * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
             }

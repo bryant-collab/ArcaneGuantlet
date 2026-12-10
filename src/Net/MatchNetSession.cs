@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Core;
 using ArcaneGuantlet.Entities;
 using Godot;
@@ -374,7 +375,7 @@ public sealed class MatchNetSession : IDisposable
             rawInput: effectiveInput,
             map: _simulation.CurrentMap,
             playableBounds: _simulation.PlayableBounds,
-            moveSpeed: localHero.MoveSpeed,
+            moveSpeed: GameSimulation.GetHeroMoveSpeed(localHero),
             collisionRadius: localHero.CollisionRadius,
             ignoresInteriorWalls: localHero.IgnoresInteriorWalls,
             generators: latest?.Generators,
@@ -960,13 +961,16 @@ public sealed class MatchNetSession : IDisposable
         }
 
         HeroProfile profile = HeroData.GetProfile(localSnap.HeroClass);
+        float moveSpeed = localSnap.BloodrageTimer > 0.0f
+            ? profile.MoveSpeedUnits * PotionConstants.BloodrageMoveSpeedMultiplier
+            : profile.MoveSpeedUnits;
         Rect2? sharedBounds = GameSimulation.ComputeSharedScreenBounds(_simulation.Heroes);
         Predictor.Reconcile(
             authoritativePosition: localSnap.Position,
             lastAckedInputSeq: snap.LastProcessedInputSeq[LocalSlot],
             map: _simulation.CurrentMap,
             playableBounds: _simulation.PlayableBounds,
-            moveSpeed: profile.MoveSpeedUnits,
+            moveSpeed: moveSpeed,
             collisionRadius: profile.CollisionRadius,
             ignoresInteriorWalls: localSnap.BlinkStoneTimer > 0.0f,
             generators: snap.Generators,
