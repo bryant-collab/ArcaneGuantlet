@@ -12,10 +12,17 @@ namespace ArcaneGuantlet.Entities;
 /// </summary>
 public partial class EnemyVisualController : Node3D
 {
-    private const int MaxActiveParticles = 280;
+    private const int MaxActiveParticles = 160;
     private const int MaxActiveDyingEnemies = 48;
     private const int MaxActiveExplosionLights = 4;
     private const int MaxActiveScorchMarks = 12;
+
+    private static readonly StringName ParamProgress = new("progress");
+    private static readonly StringName ParamAlphaClip = new("alpha_clip");
+    private static readonly StringName ParamBaseAlpha = new("base_alpha");
+    private static readonly StringName ParamEmissionStrength = new("emission_strength");
+    private static readonly StringName ParamEmberHeat = new("ember_heat");
+    private static readonly StringName ParamFadeAlpha = new("fade_alpha");
     private const string FireballShaderPath = "res://assets/shaders/projectile_fireball.gdshader";
     private const string ScorchShaderPath = "res://assets/shaders/bomb_scorch.gdshader";
     private const string ShockwaveShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
@@ -33,6 +40,7 @@ public partial class EnemyVisualController : Node3D
     private readonly Dictionary<uint, EnemyVisualEntry> _enemyVisuals = new(64);
     private readonly HashSet<uint> _activeEnemyIds = new(64);
     private readonly List<uint> _staleEnemyIds = new(32);
+    private readonly Stack<BillboardActor> _enemyActorPool = new(64);
 
     private readonly Dictionary<uint, GeneratorVisualEntry> _generatorVisuals = new(24);
     private readonly HashSet<uint> _activeGeneratorIds = new(24);
@@ -232,6 +240,15 @@ public partial class EnemyVisualController : Node3D
         _activeEnemyIds.Clear();
         _staleEnemyIds.Clear();
 
+        while (_enemyActorPool.Count > 0)
+        {
+            BillboardActor pooled = _enemyActorPool.Pop();
+            if (GodotObject.IsInstanceValid(pooled))
+            {
+                pooled.QueueFree();
+            }
+        }
+
         foreach (GeneratorVisualEntry entry in _generatorVisuals.Values)
         {
             entry.Root.QueueFree();
@@ -421,7 +438,6 @@ public partial class EnemyVisualController : Node3D
             if (!_enemyVisuals.TryGetValue(enemy.Id, out EnemyVisualEntry? entry))
             {
                 entry = CreateEnemyVisual(enemy);
-                _enemyContainer.AddChild(entry.Actor);
                 _enemyVisuals[enemy.Id] = entry;
             }
 
@@ -538,26 +554,69 @@ public partial class EnemyVisualController : Node3D
             uint staleId = _staleEnemyIds[i];
             if (_enemyVisuals.TryGetValue(staleId, out EnemyVisualEntry? entry))
             {
-                entry.Actor.QueueFree();
+                ReleaseEnemyActor(entry.Actor);
                 _enemyVisuals.Remove(staleId);
             }
+        }
+    }
+
+    private void ReleaseEnemyActor(BillboardActor actor)
+    {
+        if (!GodotObject.IsInstanceValid(actor))
+        {
+            return;
+        }
+
+        actor.Visible = false;
+        if (_enemyActorPool.Count < 64)
+        {
+            _enemyActorPool.Push(actor);
+        }
+        else
+        {
+            actor.QueueFree();
         }
     }
 
     private EnemyVisualEntry CreateEnemyVisual(SimEnemyState enemy)
     {
         EnemyProfile profile = EnemyData.GetProfile(enemy.Kind);
-        var actor = new BillboardActor
+        BillboardActor? actor = null;
+        while (_enemyActorPool.Count > 0)
         {
-            Name = $"Enemy_{enemy.Kind}_{enemy.Id}",
-            Position = new Vector3(enemy.Position.X, 0.0f, enemy.Position.Y),
-        };
+            BillboardActor candidate = _enemyActorPool.Pop();
+            if (GodotObject.IsInstanceValid(candidate))
+            {
+                actor = candidate;
+                break;
+            }
+        }
 
-        actor.Initialize(
-            texture: GetBaseEnemyTexture(enemy.Kind),
-            heightUnits: profile.VisualHeightUnits,
-            shadowRadius: profile.ShadowRadius,
-            playerRingColor: null);
+        if (actor != null)
+        {
+            actor.Position = new Vector3(enemy.Position.X, 0.0f, enemy.Position.Y);
+            actor.Visible = true;
+            actor.ResetForPool(
+                texture: GetBaseEnemyTexture(enemy.Kind),
+                heightUnits: profile.VisualHeightUnits,
+                shadowRadius: profile.ShadowRadius,
+                playerRingColor: null);
+        }
+        else
+        {
+            actor = new BillboardActor
+            {
+                Name = $"Enemy_{enemy.Kind}_{enemy.Id}",
+                Position = new Vector3(enemy.Position.X, 0.0f, enemy.Position.Y),
+            };
+
+            actor.Initialize(
+                texture: GetBaseEnemyTexture(enemy.Kind),
+                heightUnits: profile.VisualHeightUnits,
+                shadowRadius: profile.ShadowRadius,
+                playerRingColor: null);
+            _enemyContainer?.AddChild(actor);
+        }
 
         ApplyEnemyTierVisuals(actor, enemy.Tier);
 
@@ -1535,7 +1594,7 @@ public partial class EnemyVisualController : Node3D
             {
                 if (GodotObject.IsInstanceValid(d.Actor))
                 {
-                    d.Actor.QueueFree();
+                    ReleaseEnemyActor(d.Actor);
                 }
 
                 _dyingEnemies.RemoveAt(i);
@@ -2165,7 +2224,7 @@ public partial class EnemyVisualController : Node3D
 
             if (p.ShaderMat != null)
             {
-                p.ShaderMat.SetShaderParameter("progress", t);
+                p.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else if (p.Material != null)
             {
@@ -2656,8 +2715,8 @@ public partial class EnemyVisualController : Node3D
 
             if (scorch.ShaderMat != null)
             {
-                scorch.ShaderMat.SetShaderParameter("ember_heat", emberHeat * emberHeat);
-                scorch.ShaderMat.SetShaderParameter("fade_alpha", fadeAlpha);
+                scorch.ShaderMat.SetShaderParameter(ParamEmberHeat, emberHeat * emberHeat);
+                scorch.ShaderMat.SetShaderParameter(ParamFadeAlpha, fadeAlpha);
             }
             else if (scorch.FallbackMat != null)
             {
@@ -2685,7 +2744,7 @@ public partial class EnemyVisualController : Node3D
             if (ring.ShaderMat != null)
             {
                 ring.Mesh.Scale = new Vector3(scale, 1.0f, scale);
-                ring.ShaderMat.SetShaderParameter("progress", t);
+                ring.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else
             {

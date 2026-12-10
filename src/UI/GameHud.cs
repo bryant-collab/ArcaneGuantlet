@@ -335,10 +335,25 @@ public partial class GameHud : CanvasLayer
     private TextureRect? _localPortraitTexture;
     private TextureRect? _localLowHealthIcon;
     private TextureRect? _localFlaskAlertIcon;
+    private static readonly StringName ThemeFontColor = new("font_color");
+
     private Label? _localNameLabel;
     private Label? _localClassLabel;
     private Label? _localScoreLabel;
     private HeroClass? _lastLocalPortraitClass;
+    private string? _lastLocalClassTitle;
+    private Color _lastLocalClassColor = new(float.NaN, float.NaN, float.NaN, float.NaN);
+    private int _lastLocalScore = int.MinValue;
+    private int _lastLocalKeys = int.MinValue;
+    private int _lastLocalPotions = int.MinValue;
+    private int _lastLocalCarriedCount = int.MinValue;
+    private int _lastLocalCarryCap = int.MinValue;
+    private bool _lastLocalHasInvSpace;
+    private bool _lastLocalCarryCapInit;
+    private int _lastFloorPlaqueNumber = int.MinValue;
+    private bool _lastFloorPlaqueBoss;
+    private bool _lastFloorPlaqueEndless;
+    private bool _lastFloorPlaqueTreasure;
 
     // Keys & Potions panel (immediately to the left of Health orb)
     private readonly CarriedItemSlotWidgets[] _carriedItemSlots = new CarriedItemSlotWidgets[CarriedItemDescriptors.Length];
@@ -2377,12 +2392,22 @@ public partial class GameHud : CanvasLayer
 
         if (_localClassLabel != null)
         {
-            _localClassLabel.Text = profile.Title;
-            _localClassLabel.AddThemeColorOverride("font_color", slotColor);
+            if (!string.Equals(_lastLocalClassTitle, profile.Title, StringComparison.Ordinal))
+            {
+                _lastLocalClassTitle = profile.Title;
+                _localClassLabel.Text = profile.Title;
+            }
+
+            if (!_lastLocalClassColor.IsEqualApprox(slotColor))
+            {
+                _lastLocalClassColor = slotColor;
+                _localClassLabel.AddThemeColorOverride(ThemeFontColor, slotColor);
+            }
         }
 
-        if (_localScoreLabel != null)
+        if (_localScoreLabel != null && hero.Score != _lastLocalScore)
         {
+            _lastLocalScore = hero.Score;
             _localScoreLabel.Text = $"{hero.Score:N0}";
         }
 
@@ -2391,14 +2416,16 @@ public partial class GameHud : CanvasLayer
         _cachedCarriedItemCounts[1] = hero.Potions;
         _cachedCarryCapacity = hero.CarryCapacity;
 
-        if (_localKeyCountLabel != null)
+        if (_localKeyCountLabel != null && hero.Keys != _lastLocalKeys)
         {
-            _localKeyCountLabel.Text = $"{hero.Keys}";
+            _lastLocalKeys = hero.Keys;
+            _localKeyCountLabel.Text = hero.Keys.ToString();
         }
 
-        if (_localVialCountLabel != null)
+        if (_localVialCountLabel != null && hero.Potions != _lastLocalPotions)
         {
-            _localVialCountLabel.Text = $"{hero.Potions}";
+            _lastLocalPotions = hero.Potions;
+            _localVialCountLabel.Text = hero.Potions.ToString();
         }
 
         for (int i = 0; i < _carriedItemSlots.Length; i++)
@@ -2411,20 +2438,40 @@ public partial class GameHud : CanvasLayer
 
             bool hovered = _hoveredCarriedItemIndex == i;
             bool owned = _cachedCarriedItemCounts[i] > 0;
-            carriedSlot.RowStyle.BorderColor = hovered
+            Color targetBorder = hovered
                 ? (owned ? GoldBright : GoldTrim)
                 : new Color(0.0f, 0.0f, 0.0f, 0.0f);
-            carriedSlot.RowStyle.BgColor = hovered
+            Color targetBg = hovered
                 ? new Color(0.14f, 0.125f, 0.18f, 0.85f)
                 : new Color(0.0f, 0.0f, 0.0f, 0.0f);
+            if (!carriedSlot.RowStyle.BorderColor.IsEqualApprox(targetBorder))
+            {
+                carriedSlot.RowStyle.BorderColor = targetBorder;
+            }
+
+            if (!carriedSlot.RowStyle.BgColor.IsEqualApprox(targetBg))
+            {
+                carriedSlot.RowStyle.BgColor = targetBg;
+            }
         }
 
         if (_localCarryCapLabel != null)
         {
-            _localCarryCapLabel.Text = $"{hero.CarriedItemCount} / {hero.CarryCapacity}";
-            _localCarryCapLabel.AddThemeColorOverride(
-                "font_color",
-                hero.HasInventorySpace ? TextMuted : HpCautionColor);
+            if (hero.CarriedItemCount != _lastLocalCarriedCount || hero.CarryCapacity != _lastLocalCarryCap)
+            {
+                _lastLocalCarriedCount = hero.CarriedItemCount;
+                _lastLocalCarryCap = hero.CarryCapacity;
+                _localCarryCapLabel.Text = $"{hero.CarriedItemCount} / {hero.CarryCapacity}";
+            }
+
+            if (!_lastLocalCarryCapInit || _lastLocalHasInvSpace != hero.HasInventorySpace)
+            {
+                _lastLocalCarryCapInit = true;
+                _lastLocalHasInvSpace = hero.HasInventorySpace;
+                _localCarryCapLabel.AddThemeColorOverride(
+                    ThemeFontColor,
+                    hero.HasInventorySpace ? TextMuted : HpCautionColor);
+            }
         }
 
         // Health Crystal Orb (Red) + unmistakable visual low-health warning
@@ -2436,7 +2483,7 @@ public partial class GameHud : CanvasLayer
         if (_healthOrb != null)
         {
             _healthOrb.SetInactive(!hero.IsAlive);
-            _healthOrb.SetValue(currentHp, Math.Max(maxHp, currentHp), $"{currentHp}", snapOrbs);
+            _healthOrb.SetValue(currentHp, Math.Max(maxHp, currentHp), null, snapOrbs);
 
             if (!hero.IsAlive)
             {
@@ -2819,36 +2866,49 @@ public partial class GameHud : CanvasLayer
 
         if (simulation.IsInTreasureRoom)
         {
+            _lastFloorPlaqueTreasure = true;
+            _lastFloorPlaqueNumber = simulation.CurrentFloor;
             float remaining = MathF.Max(0.0f, simulation.TreasureRoomTimer);
             _floorLabel.Text = $"TREASURE ROOM — {remaining:0.0}s";
             bool urgent = remaining <= 5.0f;
             float pulse = urgent ? ComputePulse(9.0f) : 1.0f;
             _floorLabel.AddThemeColorOverride(
-                "font_color",
+                ThemeFontColor,
                 urgent ? GoldBright.Lerp(HpCriticalColor, 0.55f * (1.0f - pulse)) : GoldBright);
             _floorPlaqueStyle.BorderColor = urgent
                 ? GoldBright.Lerp(HpCriticalColor, 0.65f * (1.0f - pulse))
                 : GoldBright;
         }
-        else if (simulation.IsEndlessLoop)
+        else if (_lastFloorPlaqueTreasure
+            || _lastFloorPlaqueNumber != simulation.CurrentFloor
+            || _lastFloorPlaqueBoss != isBossFloor
+            || _lastFloorPlaqueEndless != simulation.IsEndlessLoop)
         {
-            _floorLabel.Text = isBossFloor
-                ? $"ENDLESS FLOOR {simulation.CurrentFloor} — BOSS"
-                : $"ENDLESS FLOOR {simulation.CurrentFloor}";
-            _floorLabel.AddThemeColorOverride("font_color", isBossFloor ? new Color(1.0f, 0.62f, 0.36f, 1.0f) : GoldBright);
-            _floorPlaqueStyle.BorderColor = isBossFloor ? new Color(0.86f, 0.34f, 0.28f, 0.95f) : GoldTrim;
-        }
-        else if (isBossFloor)
-        {
-            _floorLabel.Text = $"FLOOR {simulation.CurrentFloor} — BOSS";
-            _floorLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.62f, 0.36f, 1.0f));
-            _floorPlaqueStyle.BorderColor = new Color(0.86f, 0.34f, 0.28f, 0.95f);
-        }
-        else
-        {
-            _floorLabel.Text = $"FLOOR {simulation.CurrentFloor}";
-            _floorLabel.AddThemeColorOverride("font_color", GoldBright);
-            _floorPlaqueStyle.BorderColor = GoldTrim;
+            _lastFloorPlaqueTreasure = false;
+            _lastFloorPlaqueNumber = simulation.CurrentFloor;
+            _lastFloorPlaqueBoss = isBossFloor;
+            _lastFloorPlaqueEndless = simulation.IsEndlessLoop;
+
+            if (simulation.IsEndlessLoop)
+            {
+                _floorLabel.Text = isBossFloor
+                    ? $"ENDLESS FLOOR {simulation.CurrentFloor} — BOSS"
+                    : $"ENDLESS FLOOR {simulation.CurrentFloor}";
+                _floorLabel.AddThemeColorOverride(ThemeFontColor, isBossFloor ? new Color(1.0f, 0.62f, 0.36f, 1.0f) : GoldBright);
+                _floorPlaqueStyle.BorderColor = isBossFloor ? new Color(0.86f, 0.34f, 0.28f, 0.95f) : GoldTrim;
+            }
+            else if (isBossFloor)
+            {
+                _floorLabel.Text = $"FLOOR {simulation.CurrentFloor} — BOSS";
+                _floorLabel.AddThemeColorOverride(ThemeFontColor, new Color(1.0f, 0.62f, 0.36f, 1.0f));
+                _floorPlaqueStyle.BorderColor = new Color(0.86f, 0.34f, 0.28f, 0.95f);
+            }
+            else
+            {
+                _floorLabel.Text = $"FLOOR {simulation.CurrentFloor}";
+                _floorLabel.AddThemeColorOverride(ThemeFontColor, GoldBright);
+                _floorPlaqueStyle.BorderColor = GoldTrim;
+            }
         }
 
         if (simulation.IsAwaitingSoloContinue)

@@ -146,6 +146,11 @@ public sealed class SimProjectile
         return _hitEnemyIds.Add(enemyId);
     }
 
+    internal void ClearHitEnemies()
+    {
+        _hitEnemyIds?.Clear();
+    }
+
     internal SimProjectile(uint id)
     {
         Id = id;
@@ -161,6 +166,7 @@ public sealed class ProjectileSystem
     private const float DirectionEpsilonSq = 0.000001f;
 
     private readonly List<SimProjectile> _projectiles = new(64);
+    private readonly Stack<SimProjectile> _projectilePool = new(64);
     private readonly List<ProjectileEvent> _tickEvents = new(32);
     private readonly List<ProjectileTileHit> _tickTileHits = new(16);
     private uint _nextId = 1;
@@ -243,29 +249,38 @@ public sealed class ProjectileSystem
             ? Math.Clamp(request.SplashDamageFraction, 0.0f, 1.0f)
             : 0.0f;
 
-        var projectile = new SimProjectile(_nextId++)
+        SimProjectile projectile;
+        if (_projectilePool.Count > 0)
         {
-            PrevPosition = origin,
-            Position = origin,
-            Velocity = dir * speed,
-            Radius = radius,
-            Damage = Math.Max(0, request.Damage),
-            RemainingLifetime = lifetime,
-            OwnerSlot = request.OwnerSlot,
-            OwnerKind = request.OwnerKind,
-            Kind = request.Kind,
-            IsActive = true,
-            AppliesVenom = request.AppliesVenom,
-            IsLobbed = request.IsLobbed,
-            PrevHeight = initialHeight,
-            Height = initialHeight,
-            VerticalVelocity = verticalVel,
-            Gravity = gravity,
-            RemainingBounces = Math.Max(0, request.RemainingBounces),
-            PiercesEnemies = request.PiercesEnemies,
-            SplashRadius = splashRadius,
-            SplashDamageFraction = splashFraction,
-        };
+            projectile = _projectilePool.Pop();
+            projectile.Id = _nextId++;
+            projectile.ClearHitEnemies();
+        }
+        else
+        {
+            projectile = new SimProjectile(_nextId++);
+        }
+
+        projectile.PrevPosition = origin;
+        projectile.Position = origin;
+        projectile.Velocity = dir * speed;
+        projectile.Radius = radius;
+        projectile.Damage = Math.Max(0, request.Damage);
+        projectile.RemainingLifetime = lifetime;
+        projectile.OwnerSlot = request.OwnerSlot;
+        projectile.OwnerKind = request.OwnerKind;
+        projectile.Kind = request.Kind;
+        projectile.IsActive = true;
+        projectile.AppliesVenom = request.AppliesVenom;
+        projectile.IsLobbed = request.IsLobbed;
+        projectile.PrevHeight = initialHeight;
+        projectile.Height = initialHeight;
+        projectile.VerticalVelocity = verticalVel;
+        projectile.Gravity = gravity;
+        projectile.RemainingBounces = Math.Max(0, request.RemainingBounces);
+        projectile.PiercesEnemies = request.PiercesEnemies;
+        projectile.SplashRadius = splashRadius;
+        projectile.SplashDamageFraction = splashFraction;
 
         _projectiles.Add(projectile);
         _tickEvents.Add(new ProjectileEvent(
@@ -428,6 +443,11 @@ public sealed class ProjectileSystem
             if (proj.IsActive)
             {
                 _projectiles[writeIndex++] = proj;
+            }
+            else if (_projectilePool.Count < 128)
+            {
+                proj.ClearHitEnemies();
+                _projectilePool.Push(proj);
             }
         }
 

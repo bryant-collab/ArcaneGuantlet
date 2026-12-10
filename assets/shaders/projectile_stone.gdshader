@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, cull_back;
+render_mode cull_back;
 
 uniform vec4 rock_dark : source_color = vec4(0.18, 0.19, 0.22, 1.0);
 uniform vec4 rock_mid : source_color = vec4(0.36, 0.38, 0.41, 1.0);
@@ -42,13 +42,8 @@ float value_noise(vec3 x) {
 }
 
 float fbm(vec3 p) {
-	float v = 0.0;
-	float amp = 0.55;
-	for (int i = 0; i < 3; i++) {
-		v += amp * value_noise(p);
-		p = p * 2.12 + vec3(1.9, -2.1, 1.3);
-		amp *= 0.5;
-	}
+	float v = 0.62 * value_noise(p);
+	v += 0.38 * value_noise(p * 2.12 + vec3(1.9, -2.1, 1.3));
 	return v;
 }
 
@@ -66,7 +61,7 @@ void fragment() {
 	// Layered granite mottling and high-frequency mineral grain
 	float macro_stone = fbm(p);
 	float fine_grain = value_noise(p * 4.4 + vec3(3.1, -1.7, 2.5));
-	float crevice = fbm(p * 1.65 + vec3(-4.2, 2.8, 1.1));
+	float crevice = value_noise(p * 1.85 + vec3(-4.2, 2.8, 1.1));
 
 	// Mix dark slate, weathered granite, and chipped light stone ridges
 	vec3 stone = mix(rock_dark.rgb, rock_mid.rgb, smoothstep(0.24, 0.68, macro_stone));
@@ -85,7 +80,7 @@ void fragment() {
 	float crack_dist = abs(crevice - 0.50);
 	float vein_mask = 1.0 - smoothstep(vein_width * 0.25, vein_width, crack_dist);
 	// Break veins into natural fractured segments rather than uniform stripes
-	float vein_break = smoothstep(0.32, 0.72, value_noise(p * 1.45 + vec3(7.3, 1.2, -3.4)));
+	float vein_break = smoothstep(0.32, 0.72, macro_stone);
 	vein_mask *= vein_break;
 
 	// Darken the stone immediately bordering the fissure for chiseled depth

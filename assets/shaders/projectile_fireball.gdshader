@@ -44,13 +44,8 @@ float value_noise(vec3 x) {
 }
 
 float fbm(vec3 p) {
-	float v = 0.0;
-	float amp = 0.55;
-	for (int i = 0; i < 3; i++) {
-		v += amp * value_noise(p);
-		p = p * 2.05 + vec3(1.7, -2.3, 0.9);
-		amp *= 0.5;
-	}
+	float v = 0.62 * value_noise(p);
+	v += 0.38 * value_noise(p * 2.05 + vec3(1.7, -2.3, 0.9));
 	return v;
 }
 
@@ -60,7 +55,7 @@ varying float vert_noise;
 void vertex() {
 	local_pos = VERTEX;
 	vec3 sample_p = VERTEX * noise_scale + vec3(TIME * scroll_speed, 0.0, TIME * scroll_speed * 0.45);
-	float n = fbm(sample_p);
+	float n = value_noise(sample_p);
 	vert_noise = n;
 	VERTEX += NORMAL * ((n - 0.45) * displace_amount);
 }

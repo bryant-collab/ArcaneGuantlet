@@ -21,9 +21,11 @@ public partial class ProjectileVisualController : Node3D
     private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
     private const string SmokePuffShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
 
-    private const int MaxActiveParticles = 180;
-    private const int MaxActiveProjectileLights = 12;
+    private const int MaxActiveParticles = 120;
+    private const int MaxActiveProjectileLights = 4;
     private const float TrailSampleMinDistSq = 0.015f;
+
+    private static readonly StringName ParamProgress = new("progress");
 
     private Node3D? _projectileContainer;
     private Node3D? _trailContainer;
@@ -42,6 +44,9 @@ public partial class ProjectileVisualController : Node3D
 
     private readonly Dictionary<ProjectileKind, ProjectileVisualPart[]> _partCache = new();
     private readonly Dictionary<ProjectileKind, TrailStyle> _trailStyles = new();
+    private readonly Dictionary<ProjectileKind, ShaderMaterial> _trailMaterialCache = new();
+    private readonly Dictionary<ProjectileKind, Stack<ProjectileVisualEntry>> _projectilePool = new();
+    private readonly Stack<PooledTrail> _trailPool = new(32);
 
     private readonly List<FadingTrail> _fadingTrails = new(32);
     private readonly List<VfxParticle> _particles = new(96);
@@ -83,14 +88,21 @@ public partial class ProjectileVisualController : Node3D
 
     private readonly record struct TrailPoint(Vector3 Position, float Age);
 
+    private sealed class PooledTrail
+    {
+        public required MeshInstance3D MeshInstance { get; init; }
+        public required ImmediateMesh ImmediateMesh { get; init; }
+        public required List<TrailPoint> Points { get; init; }
+    }
+
     private sealed class ProjectileVisualEntry
     {
         public required Node3D Root { get; init; }
         public required Node3D BodyPivot { get; init; }
         public Node3D? OrbitPivot { get; init; }
         public MeshInstance3D? OuterFlameMesh { get; init; }
-        public OmniLight3D? Light { get; init; }
-        public float BaseLightEnergy { get; init; }
+        public OmniLight3D? Light { get; set; }
+        public float BaseLightEnergy { get; set; }
         public required ProjectileKind Kind { get; init; }
         public float SpinPhase { get; set; }
         public float MoteTimer { get; set; }
@@ -198,6 +210,20 @@ public partial class ProjectileVisualController : Node3D
         }
 
         _projectileVisuals.Clear();
+
+        foreach (Stack<ProjectileVisualEntry> pool in _projectilePool.Values)
+        {
+            while (pool.Count > 0)
+            {
+                ProjectileVisualEntry pooled = pool.Pop();
+                if (GodotObject.IsInstanceValid(pooled.Root))
+                {
+                    pooled.Root.QueueFree();
+                }
+            }
+        }
+
+        _projectilePool.Clear();
         _activeLightCount = 0;
 
         for (int i = 0; i < _fadingTrails.Count; i++)
@@ -209,6 +235,15 @@ public partial class ProjectileVisualController : Node3D
         }
 
         _fadingTrails.Clear();
+
+        while (_trailPool.Count > 0)
+        {
+            PooledTrail pt = _trailPool.Pop();
+            if (GodotObject.IsInstanceValid(pt.MeshInstance))
+            {
+                pt.MeshInstance.QueueFree();
+            }
+        }
 
         for (int i = 0; i < _particles.Count; i++)
         {
@@ -271,8 +306,7 @@ public partial class ProjectileVisualController : Node3D
 
             if (!_projectileVisuals.TryGetValue(proj.Id, out ProjectileVisualEntry? entry))
             {
-                entry = CreateProjectileVisual(proj.Kind, worldPos);
-                _projectileContainer.AddChild(entry.Root);
+                entry = AcquireProjectileVisual(proj.Kind, worldPos);
                 _projectileVisuals[proj.Id] = entry;
             }
 
@@ -296,13 +330,7 @@ public partial class ProjectileVisualController : Node3D
             uint staleId = _staleProjectileIds[i];
             if (_projectileVisuals.TryGetValue(staleId, out ProjectileVisualEntry? entry))
             {
-                if (entry.Light != null)
-                {
-                    _activeLightCount = Math.Max(0, _activeLightCount - 1);
-                }
-
-                DetachTrailForFadeOut(entry);
-                entry.Root.QueueFree();
+                ReleaseProjectileVisual(entry);
                 _projectileVisuals.Remove(staleId);
             }
         }
@@ -545,6 +573,166 @@ public partial class ProjectileVisualController : Node3D
             StreakFreq: 8.5f);
     }
 
+    private ProjectileVisualEntry AcquireProjectileVisual(ProjectileKind kind, Vector3 initialPos)
+    {
+        if (_projectilePool.TryGetValue(kind, out Stack<ProjectileVisualEntry>? pool) && pool.Count > 0)
+        {
+            ProjectileVisualEntry reused = pool.Pop();
+            if (GodotObject.IsInstanceValid(reused.Root))
+            {
+                reused.Root.Position = initialPos;
+                reused.Root.Visible = true;
+                reused.SpinPhase = 0.0f;
+                reused.MoteTimer = 0.0f;
+                if (reused.Light != null)
+                {
+                    if (_activeLightCount < MaxActiveProjectileLights)
+                    {
+                        reused.Light.Visible = true;
+                        reused.Light.LightEnergy = reused.BaseLightEnergy;
+                        _activeLightCount++;
+                    }
+                    else
+                    {
+                        reused.Light.Visible = false;
+                    }
+                }
+
+                AttachTrailToEntry(reused, kind, initialPos);
+                return reused;
+            }
+        }
+
+        ProjectileVisualEntry created = CreateProjectileVisual(kind, initialPos);
+        _projectileContainer?.AddChild(created.Root);
+        return created;
+    }
+
+    private void ReleaseProjectileVisual(ProjectileVisualEntry entry)
+    {
+        if (entry.Light != null && entry.Light.Visible)
+        {
+            entry.Light.Visible = false;
+            _activeLightCount = Math.Max(0, _activeLightCount - 1);
+        }
+
+        DetachTrailForFadeOut(entry);
+
+        if (!GodotObject.IsInstanceValid(entry.Root))
+        {
+            return;
+        }
+
+        entry.Root.Visible = false;
+        if (!_projectilePool.TryGetValue(entry.Kind, out Stack<ProjectileVisualEntry>? pool))
+        {
+            pool = new Stack<ProjectileVisualEntry>(16);
+            _projectilePool[entry.Kind] = pool;
+        }
+
+        if (pool.Count < 32)
+        {
+            pool.Push(entry);
+        }
+        else
+        {
+            entry.Root.QueueFree();
+        }
+    }
+
+    private ShaderMaterial? GetOrCreateTrailMaterial(ProjectileKind kind, TrailStyle style)
+    {
+        if (_trailMaterialCache.TryGetValue(kind, out ShaderMaterial? cached))
+        {
+            return cached;
+        }
+
+        ShaderMaterial? mat = CreateTrailMaterial(style);
+        if (mat != null)
+        {
+            _trailMaterialCache[kind] = mat;
+        }
+
+        return mat;
+    }
+
+    private void AttachTrailToEntry(ProjectileVisualEntry entry, ProjectileKind kind, Vector3 initialPos)
+    {
+        TrailStyle trailStyle = _trailStyles.TryGetValue(kind, out TrailStyle style) ? style : default;
+        if (!trailStyle.Enabled || _trailContainer == null)
+        {
+            entry.TrailMeshInstance = null;
+            entry.TrailImmediateMesh = null;
+            entry.TrailMaterial = null;
+            entry.TrailPoints = null;
+            return;
+        }
+
+        ShaderMaterial? trailMat = GetOrCreateTrailMaterial(kind, trailStyle);
+        if (_trailPool.Count > 0)
+        {
+            PooledTrail reused = _trailPool.Pop();
+            if (GodotObject.IsInstanceValid(reused.MeshInstance))
+            {
+                reused.ImmediateMesh.ClearSurfaces();
+                reused.MeshInstance.MaterialOverride = trailMat;
+                reused.MeshInstance.Visible = true;
+                reused.Points.Clear();
+                reused.Points.Add(new TrailPoint(initialPos, 0.0f));
+                entry.TrailMeshInstance = reused.MeshInstance;
+                entry.TrailImmediateMesh = reused.ImmediateMesh;
+                entry.TrailMaterial = trailMat;
+                entry.TrailPoints = reused.Points;
+                return;
+            }
+        }
+
+        var trailImmediate = new ImmediateMesh();
+        var trailMeshInst = new MeshInstance3D
+        {
+            Name = $"Trail_{kind}",
+            Mesh = trailImmediate,
+            MaterialOverride = trailMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        _trailContainer.AddChild(trailMeshInst);
+
+        var trailPoints = new List<TrailPoint>(trailStyle.MaxPoints + 2)
+        {
+            new(initialPos, 0.0f),
+        };
+
+        entry.TrailMeshInstance = trailMeshInst;
+        entry.TrailImmediateMesh = trailImmediate;
+        entry.TrailMaterial = trailMat;
+        entry.TrailPoints = trailPoints;
+    }
+
+    private void ReleaseTrail(MeshInstance3D meshInst, ImmediateMesh immediateMesh, List<TrailPoint> points)
+    {
+        if (!GodotObject.IsInstanceValid(meshInst))
+        {
+            return;
+        }
+
+        immediateMesh.ClearSurfaces();
+        points.Clear();
+        meshInst.Visible = false;
+        if (_trailPool.Count < 48)
+        {
+            _trailPool.Push(new PooledTrail
+            {
+                MeshInstance = meshInst,
+                ImmediateMesh = immediateMesh,
+                Points = points,
+            });
+        }
+        else
+        {
+            meshInst.QueueFree();
+        }
+    }
+
     private ProjectileVisualEntry CreateProjectileVisual(ProjectileKind kind, Vector3 initialPos)
     {
         var root = new Node3D
@@ -600,31 +788,7 @@ public partial class ProjectileVisualController : Node3D
         }
 
         TrailStyle trailStyle = _trailStyles.TryGetValue(kind, out TrailStyle style) ? style : default;
-        MeshInstance3D? trailMeshInst = null;
-        ImmediateMesh? trailImmediate = null;
-        ShaderMaterial? trailMat = null;
-        List<TrailPoint>? trailPoints = null;
-
-        if (trailStyle.Enabled && _trailContainer != null)
-        {
-            trailImmediate = new ImmediateMesh();
-            trailMat = CreateTrailMaterial(trailStyle);
-            trailMeshInst = new MeshInstance3D
-            {
-                Name = $"Trail_{kind}",
-                Mesh = trailImmediate,
-                MaterialOverride = trailMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            };
-            _trailContainer.AddChild(trailMeshInst);
-
-            trailPoints = new List<TrailPoint>(trailStyle.MaxPoints + 2)
-            {
-                new(initialPos, 0.0f),
-            };
-        }
-
-        return new ProjectileVisualEntry
+        var entry = new ProjectileVisualEntry
         {
             Root = root,
             BodyPivot = bodyPivot,
@@ -633,12 +797,11 @@ public partial class ProjectileVisualController : Node3D
             Light = light,
             BaseLightEnergy = baseLightEnergy,
             Kind = kind,
-            TrailMeshInstance = trailMeshInst,
-            TrailImmediateMesh = trailImmediate,
-            TrailMaterial = trailMat,
-            TrailPoints = trailPoints,
             TrailStyle = trailStyle,
         };
+
+        AttachTrailToEntry(entry, kind, initialPos);
+        return entry;
     }
 
     private OmniLight3D? TryCreateProjectileLight(ProjectileKind kind, out float baseEnergy)
@@ -878,7 +1041,10 @@ public partial class ProjectileVisualController : Node3D
 
         if (entry.TrailPoints.Count < 2)
         {
-            entry.TrailMeshInstance.QueueFree();
+            ReleaseTrail(entry.TrailMeshInstance, entry.TrailImmediateMesh, entry.TrailPoints);
+            entry.TrailMeshInstance = null;
+            entry.TrailImmediateMesh = null;
+            entry.TrailPoints = null;
             return;
         }
 
@@ -906,11 +1072,7 @@ public partial class ProjectileVisualController : Node3D
             float t = ft.Elapsed / ft.Duration;
             if (t >= 1.0f)
             {
-                if (GodotObject.IsInstanceValid(ft.MeshInstance))
-                {
-                    ft.MeshInstance.QueueFree();
-                }
-
+                ReleaseTrail(ft.MeshInstance, ft.ImmediateMesh, ft.Points);
                 _fadingTrails.RemoveAt(i);
                 continue;
             }
@@ -1540,7 +1702,7 @@ public partial class ProjectileVisualController : Node3D
             p.Mesh.Scale = Vector3.One * scale;
             if (p.ShaderMat != null)
             {
-                p.ShaderMat.SetShaderParameter("progress", t);
+                p.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else if (p.Material != null)
             {
@@ -1573,7 +1735,7 @@ public partial class ProjectileVisualController : Node3D
             f.Mesh.Scale = Vector3.One * scale;
             if (f.ShaderMat != null)
             {
-                f.ShaderMat.SetShaderParameter("progress", t);
+                f.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else if (f.Material != null)
             {
@@ -1606,7 +1768,7 @@ public partial class ProjectileVisualController : Node3D
             if (ring.ShaderMat != null)
             {
                 ring.Mesh.Scale = new Vector3(scale, 1.0f, scale);
-                ring.ShaderMat.SetShaderParameter("progress", t);
+                ring.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else
             {

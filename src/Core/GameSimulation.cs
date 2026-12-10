@@ -4777,9 +4777,19 @@ public sealed class GameSimulation
 
         Vector2 dirToTarget = toTarget / dist;
         float dot = Math.Clamp(dirToTarget.Dot(safeForward), -1.0f, 1.0f);
-        float halfAngle = MathF.Acos(Math.Clamp(arcCosThreshold, -1.0f, 1.0f));
-        float angularSlack = MathF.Asin(Math.Clamp(safeRadius / dist, 0.0f, 1.0f));
-        return MathF.Acos(dot) <= halfAngle + angularSlack;
+        float cosHalf = Math.Clamp(arcCosThreshold, -1.0f, 1.0f);
+        if (dot >= cosHalf)
+        {
+            return true;
+        }
+
+        // Exact algebraic equivalent of Acos(dot) <= Acos(cosHalf) + Asin(safeRadius / dist),
+        // avoiding Acos/Asin transcendental calls in the hot melee loop.
+        float sinSlack = Math.Clamp(safeRadius / dist, 0.0f, 1.0f);
+        float cosSlack = MathF.Sqrt(MathF.Max(0.0f, 1.0f - sinSlack * sinSlack));
+        float sinHalf = MathF.Sqrt(MathF.Max(0.0f, 1.0f - cosHalf * cosHalf));
+        float cosThresholdWithSlack = cosHalf * cosSlack - sinHalf * sinSlack;
+        return dot >= cosThresholdWithSlack;
     }
 
     /// <summary>

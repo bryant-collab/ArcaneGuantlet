@@ -11,6 +11,11 @@ public partial class CrystalOrbControl : Control
 {
     private const string OrbShaderPath = "res://assets/shaders/crystal_orb.gdshader";
 
+    private static readonly StringName ParamFillRatio = new("fill_ratio");
+    private static readonly StringName ParamWarningPulse = new("warning_pulse");
+    private static readonly StringName ParamIsInactive = new("is_inactive");
+    private static readonly StringName ThemeFontColor = new("font_color");
+
     private static Shader? _cachedShader;
 
     private ColorRect? _orbSurface;
@@ -23,6 +28,9 @@ public partial class CrystalOrbControl : Control
     private float _warningPulse;
     private bool _isInactive;
     private bool _isBuilt;
+    private int _lastDisplayedInt = int.MinValue;
+    private string? _lastDisplayText;
+    private Color _lastLabelColor = new(float.NaN, float.NaN, float.NaN, float.NaN);
 
     private string _shortTag = "HP";
     private Color _liquidColor = new(0.84f, 0.14f, 0.18f, 1.0f);
@@ -50,7 +58,7 @@ public partial class CrystalOrbControl : Control
         {
             float blend = 1.0f - MathF.Exp(-10.0f * dt);
             _displayedFillRatio = Mathf.Lerp(_displayedFillRatio, _targetFillRatio, blend);
-            _orbMaterial?.SetShaderParameter("fill_ratio", _displayedFillRatio);
+            _orbMaterial?.SetShaderParameter(ParamFillRatio, _displayedFillRatio);
         }
     }
 
@@ -98,19 +106,43 @@ public partial class CrystalOrbControl : Control
         if (snap)
         {
             _displayedFillRatio = _targetFillRatio;
-            _orbMaterial?.SetShaderParameter("fill_ratio", _displayedFillRatio);
+            _orbMaterial?.SetShaderParameter(ParamFillRatio, _displayedFillRatio);
         }
 
         if (_valueLabel != null)
         {
-            _valueLabel.Text = displayText ?? $"{MathF.Round(clampedCurrent):0}";
+            if (displayText != null)
+            {
+                if (!string.Equals(_lastDisplayText, displayText, StringComparison.Ordinal))
+                {
+                    _lastDisplayText = displayText;
+                    _lastDisplayedInt = int.MinValue;
+                    _valueLabel.Text = displayText;
+                }
+            }
+            else
+            {
+                int rounded = (int)MathF.Round(clampedCurrent);
+                if (rounded != _lastDisplayedInt || _lastDisplayText != null)
+                {
+                    _lastDisplayedInt = rounded;
+                    _lastDisplayText = null;
+                    _valueLabel.Text = rounded.ToString();
+                }
+            }
         }
     }
 
     public void SetValueLabelColor(Color color)
     {
         EnsureBuilt();
-        _valueLabel?.AddThemeColorOverride("font_color", color);
+        if (_lastLabelColor.IsEqualApprox(color))
+        {
+            return;
+        }
+
+        _lastLabelColor = color;
+        _valueLabel?.AddThemeColorOverride(ThemeFontColor, color);
     }
 
     public void SetWarningPulse(float intensity)
@@ -120,7 +152,7 @@ public partial class CrystalOrbControl : Control
         if (MathF.Abs(clamped - _warningPulse) > 0.001f)
         {
             _warningPulse = clamped;
-            _orbMaterial?.SetShaderParameter("warning_pulse", _warningPulse);
+            _orbMaterial?.SetShaderParameter(ParamWarningPulse, _warningPulse);
         }
     }
 
@@ -130,7 +162,7 @@ public partial class CrystalOrbControl : Control
         if (_isInactive != inactive)
         {
             _isInactive = inactive;
-            _orbMaterial?.SetShaderParameter("is_inactive", inactive ? 1.0f : 0.0f);
+            _orbMaterial?.SetShaderParameter(ParamIsInactive, inactive ? 1.0f : 0.0f);
         }
     }
 

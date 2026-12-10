@@ -88,6 +88,9 @@ public partial class GameRoot : Node3D
     private readonly SoulStoneVisualEntry?[] _soulStoneVisuals = new SoulStoneVisualEntry?[GameSimulation.MaxPlayers];
 
     private const int MaxActiveRootVfxParticles = 140;
+    private static readonly StringName ParamProgress = new("progress");
+    private readonly List<int> _cachedJoypadIds = new(4);
+    private double _joypadCacheRefreshTimer;
     private const string ShockwaveShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
     private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
     private const string SmokePuffShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
@@ -416,6 +419,7 @@ public partial class GameRoot : Node3D
             return;
         }
 
+        RefreshJoypadCacheIfNeeded(delta);
         bool pauseActionDown = IsPauseActionDown();
         bool pauseActionJustPressed = pauseActionDown && !_prevPauseActionDown;
         _prevPauseActionDown = pauseActionDown;
@@ -941,6 +945,23 @@ public partial class GameRoot : Node3D
         ShowMainMenu();
     }
 
+    private void RefreshJoypadCacheIfNeeded(double delta)
+    {
+        _joypadCacheRefreshTimer -= delta;
+        if (_joypadCacheRefreshTimer > 0.0)
+        {
+            return;
+        }
+
+        _joypadCacheRefreshTimer = 1.0;
+        _cachedJoypadIds.Clear();
+        Godot.Collections.Array<int> joypads = Input.GetConnectedJoypads();
+        for (int i = 0; i < joypads.Count; i++)
+        {
+            _cachedJoypadIds.Add(joypads[i]);
+        }
+    }
+
     private bool IsPauseActionDown()
     {
         if (Keybinds.IsActionPressed(BindableAction.Pause))
@@ -948,10 +969,9 @@ public partial class GameRoot : Node3D
             return true;
         }
 
-        Godot.Collections.Array<int> joypads = Input.GetConnectedJoypads();
-        for (int i = 0; i < joypads.Count; i++)
+        for (int i = 0; i < _cachedJoypadIds.Count; i++)
         {
-            if (Input.IsJoyButtonPressed(joypads[i], JoyButton.Start))
+            if (Input.IsJoyButtonPressed(_cachedJoypadIds[i], JoyButton.Start))
             {
                 return true;
             }
@@ -967,10 +987,9 @@ public partial class GameRoot : Node3D
             return true;
         }
 
-        Godot.Collections.Array<int> joypads = Input.GetConnectedJoypads();
-        for (int i = 0; i < joypads.Count; i++)
+        for (int i = 0; i < _cachedJoypadIds.Count; i++)
         {
-            if (Input.IsJoyButtonPressed(joypads[i], JoyButton.A))
+            if (Input.IsJoyButtonPressed(_cachedJoypadIds[i], JoyButton.A))
             {
                 return true;
             }
@@ -2678,6 +2697,12 @@ public partial class GameRoot : Node3D
         _activePickupIds.Clear();
         IReadOnlyList<SimFloorPickup> pickups = Simulation.Potions.FloorPickups;
 
+        Vector2 camFocusXZ = Camera != null
+            ? new Vector2(Camera.CurrentFocus.X, Camera.CurrentFocus.Z)
+            : Vector2.Zero;
+        bool hasCamFocus = Camera != null;
+        float safeDelta = MathF.Max(0.0f, delta);
+
         for (int i = 0; i < pickups.Count; i++)
         {
             SimFloorPickup pickup = pickups[i];
@@ -2732,8 +2757,17 @@ public partial class GameRoot : Node3D
                 _pickupVisuals[pickup.Id] = entry;
             }
 
-            entry.Actor.Position = new Vector3(pickup.Position.X, 0.0f, pickup.Position.Y);
-            entry.BobTime = (entry.BobTime + MathF.Max(0.0f, delta) * 3.0f) % Mathf.Tau;
+            if (hasCamFocus)
+            {
+                float dx = pickup.Position.X - camFocusXZ.X;
+                float dz = pickup.Position.Y - camFocusXZ.Y;
+                if (dx * dx + dz * dz > 26.0f * 26.0f)
+                {
+                    continue;
+                }
+            }
+
+            entry.BobTime = (entry.BobTime + safeDelta * 3.0f) % Mathf.Tau;
             entry.Actor.UpdateWalkAnimation(entry.BobTime, isMoving: false, delta);
         }
 
@@ -2892,7 +2926,7 @@ public partial class GameRoot : Node3D
             if (ring.ShaderMat != null)
             {
                 ring.Mesh.Scale = new Vector3(scale, 1.0f, scale);
-                ring.ShaderMat.SetShaderParameter("progress", t);
+                ring.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else
             {
@@ -2964,7 +2998,7 @@ public partial class GameRoot : Node3D
             puff.Mesh.Scale = Vector3.One * scale;
             if (puff.ShaderMat != null)
             {
-                puff.ShaderMat.SetShaderParameter("progress", t);
+                puff.ShaderMat.SetShaderParameter(ParamProgress, t);
             }
             else if (puff.Material != null)
             {

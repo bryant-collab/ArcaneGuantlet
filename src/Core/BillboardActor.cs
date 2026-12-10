@@ -41,11 +41,22 @@ public partial class BillboardActor : Node3D
     private static readonly StringName ParamDissolveSeed = new("dissolve_seed");
     private static readonly StringName ParamDissolveStyle = new("dissolve_style");
 
+    private static Shader? _cachedCharacterShader;
+    private static CylinderMesh? _sharedShadowMesh;
+    private static StandardMaterial3D? _sharedShadowMaterial;
+    private static TorusMesh? _sharedPlayerRingMesh;
+
     private MeshInstance3D? _spriteMesh;
     private QuadMesh? _quadMesh;
     private ShaderMaterial? _shaderMaterial;
     private MeshInstance3D? _shadowDisc;
     private MeshInstance3D? _playerRing;
+    private float _shadowBaseRadius = 0.75f;
+    private bool _shadowUsingUniqueMat;
+    private Texture2D? _currentTexture;
+    private Vector3 _lastAppliedSpritePos = new(float.NaN, float.NaN, float.NaN);
+    private Vector3 _lastAppliedSpriteScale = new(float.NaN, float.NaN, float.NaN);
+    private float _lastAppliedFlash = -1.0f;
 
     private bool _initialized;
     private float _heightUnits = 2.25f;
@@ -87,7 +98,55 @@ public partial class BillboardActor : Node3D
         float normalized = _hitFlashDuration > 0.0001f
             ? Mathf.Clamp(_hitFlashRemaining / _hitFlashDuration, 0f, 1f)
             : 0f;
-        _shaderMaterial.SetShaderParameter(ParamFlashAmount, normalized);
+        if (Mathf.Abs(normalized - _lastAppliedFlash) > 0.001f)
+        {
+            _lastAppliedFlash = normalized;
+            _shaderMaterial.SetShaderParameter(ParamFlashAmount, normalized);
+        }
+    }
+
+    /// <summary>
+    /// Resets transient animation/status/death state when recycling a pooled <see cref="BillboardActor"/>.
+    /// </summary>
+    public void ResetForPool(
+        Texture2D? texture,
+        float heightUnits,
+        float shadowRadius,
+        Color? playerRingColor = null)
+    {
+        _tierScaleMultiplier = 1.0f;
+        _manualSquashStretch = Vector3.One;
+        _walkAnimScale = Vector3.One;
+        _walkOffsetY = 0f;
+        _deathOffsetY = 0f;
+        _hitFlashRemaining = 0f;
+        _hitFlashDuration = 0.12f;
+        _tintColor = Colors.White;
+        _tierRimColor = Colors.White;
+        _tierRimAmount = 0f;
+        _bloodrageAmount = 0f;
+        _petrifyAmount = 0f;
+        _venomAmount = 0f;
+        _shadowstepAmount = 0f;
+        _invisShimmer = 0f;
+        _deathTilt = 0f;
+        _dissolveAmount = 0f;
+        _dissolveEdgeColor = new Color(1.0f, 0.72f, 0.32f, 1.0f);
+        _dissolveSeed = 0f;
+        _dissolveStyle = 0f;
+        IsFlippedH = false;
+        _lastAppliedFlash = -1.0f;
+        _lastAppliedSpritePos = new Vector3(float.NaN, float.NaN, float.NaN);
+        _lastAppliedSpriteScale = new Vector3(float.NaN, float.NaN, float.NaN);
+        _currentTexture = null;
+
+        if (_shadowDisc != null && _shadowUsingUniqueMat && _sharedShadowMaterial != null)
+        {
+            _shadowDisc.MaterialOverride = _sharedShadowMaterial;
+            _shadowUsingUniqueMat = false;
+        }
+
+        Initialize(texture, heightUnits, shadowRadius, playerRingColor);
     }
 
     /// <summary>
@@ -106,6 +165,7 @@ public partial class BillboardActor : Node3D
 
         if (!_initialized)
         {
+            _shadowBaseRadius = safeShadowRadius;
             if (safeShadowRadius > 0.001f)
             {
                 _shadowDisc = CreateShadowDisc(safeShadowRadius);
@@ -134,6 +194,7 @@ public partial class BillboardActor : Node3D
         }
         else
         {
+            _shadowBaseRadius = safeShadowRadius;
             UpdateShadowDisc(safeShadowRadius);
             UpdatePlayerRing(ringRadius, playerRingColor);
         }
@@ -153,6 +214,12 @@ public partial class BillboardActor : Node3D
             return;
         }
 
+        if (ReferenceEquals(texture, _currentTexture) && texture != null)
+        {
+            return;
+        }
+
+        _currentTexture = texture;
         float aspect = 1.0f;
         if (texture != null)
         {
@@ -167,6 +234,11 @@ public partial class BillboardActor : Node3D
 
     public void SetFlipH(bool flipH)
     {
+        if (IsFlippedH == flipH)
+        {
+            return;
+        }
+
         IsFlippedH = flipH;
         _shaderMaterial?.SetShaderParameter(ParamFlipH, flipH ? 1.0f : 0.0f);
     }
@@ -217,6 +289,11 @@ public partial class BillboardActor : Node3D
     /// </summary>
     public void SetSquashStretch(Vector3 scale)
     {
+        if (_manualSquashStretch.IsEqualApprox(scale))
+        {
+            return;
+        }
+
         _manualSquashStretch = scale;
         ApplySpriteTransform();
     }
@@ -257,7 +334,11 @@ public partial class BillboardActor : Node3D
     {
         _hitFlashDuration = Mathf.Max(0.001f, duration);
         _hitFlashRemaining = _hitFlashDuration;
-        _shaderMaterial?.SetShaderParameter(ParamFlashAmount, 1.0f);
+        if (Mathf.Abs(1.0f - _lastAppliedFlash) > 0.001f)
+        {
+            _lastAppliedFlash = 1.0f;
+            _shaderMaterial?.SetShaderParameter(ParamFlashAmount, 1.0f);
+        }
     }
 
     /// <summary>
@@ -269,52 +350,106 @@ public partial class BillboardActor : Node3D
         Color? rimColor = null,
         float rimAmount = 0.0f)
     {
-        _tierScaleMultiplier = Mathf.Max(0.1f, scaleMultiplier);
-        _tintColor = tintColor;
-        if (rimColor.HasValue)
+        float nextScale = Mathf.Max(0.1f, scaleMultiplier);
+        Color nextRimColor = rimColor ?? _tierRimColor;
+        float nextRimAmount = Mathf.Clamp(rimAmount, 0f, 1f);
+
+        bool scaleChanged = Mathf.Abs(nextScale - _tierScaleMultiplier) > 0.0005f;
+        bool tintChanged = !tintColor.IsEqualApprox(_tintColor);
+        bool rimColorChanged = !nextRimColor.IsEqualApprox(_tierRimColor);
+        bool rimAmountChanged = Mathf.Abs(nextRimAmount - _tierRimAmount) > 0.0005f;
+
+        if (!scaleChanged && !tintChanged && !rimColorChanged && !rimAmountChanged)
         {
-            _tierRimColor = rimColor.Value;
+            return;
         }
 
-        _tierRimAmount = Mathf.Clamp(rimAmount, 0f, 1f);
+        _tierScaleMultiplier = nextScale;
+        _tintColor = tintColor;
+        _tierRimColor = nextRimColor;
+        _tierRimAmount = nextRimAmount;
 
         if (_shaderMaterial != null)
         {
-            _shaderMaterial.SetShaderParameter(ParamTintColor, _tintColor);
-            _shaderMaterial.SetShaderParameter(ParamTierRimColor, _tierRimColor);
-            _shaderMaterial.SetShaderParameter(ParamTierRimAmount, _tierRimAmount);
+            if (tintChanged)
+            {
+                _shaderMaterial.SetShaderParameter(ParamTintColor, _tintColor);
+            }
+
+            if (rimColorChanged)
+            {
+                _shaderMaterial.SetShaderParameter(ParamTierRimColor, _tierRimColor);
+            }
+
+            if (rimAmountChanged)
+            {
+                _shaderMaterial.SetShaderParameter(ParamTierRimAmount, _tierRimAmount);
+            }
         }
 
-        ApplySpriteTransform();
+        if (scaleChanged)
+        {
+            ApplySpriteTransform();
+        }
     }
 
     public void SetBloodrage(float amount)
     {
-        _bloodrageAmount = Mathf.Clamp(amount, 0f, 1f);
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        if (Mathf.Abs(clamped - _bloodrageAmount) < 0.0005f)
+        {
+            return;
+        }
+
+        _bloodrageAmount = clamped;
         _shaderMaterial?.SetShaderParameter(ParamBloodrageAmount, _bloodrageAmount);
     }
 
     public void SetPetrify(float amount)
     {
-        _petrifyAmount = Mathf.Clamp(amount, 0f, 1f);
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        if (Mathf.Abs(clamped - _petrifyAmount) < 0.0005f)
+        {
+            return;
+        }
+
+        _petrifyAmount = clamped;
         _shaderMaterial?.SetShaderParameter(ParamPetrifyAmount, _petrifyAmount);
     }
 
     public void SetVenom(float amount)
     {
-        _venomAmount = Mathf.Clamp(amount, 0f, 1f);
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        if (Mathf.Abs(clamped - _venomAmount) < 0.0005f)
+        {
+            return;
+        }
+
+        _venomAmount = clamped;
         _shaderMaterial?.SetShaderParameter(ParamVenomAmount, _venomAmount);
     }
 
     public void SetShadowstep(float amount)
     {
-        _shadowstepAmount = Mathf.Clamp(amount, 0f, 1f);
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        if (Mathf.Abs(clamped - _shadowstepAmount) < 0.0005f)
+        {
+            return;
+        }
+
+        _shadowstepAmount = clamped;
         _shaderMaterial?.SetShaderParameter(ParamShadowstepAmount, _shadowstepAmount);
     }
 
     public void SetInvisShimmer(float amount)
     {
-        _invisShimmer = Mathf.Clamp(amount, 0f, 1f);
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        if (Mathf.Abs(clamped - _invisShimmer) < 0.0005f)
+        {
+            return;
+        }
+
+        _invisShimmer = clamped;
         _shaderMaterial?.SetShaderParameter(ParamInvisShimmer, _invisShimmer);
     }
 
@@ -324,7 +459,14 @@ public partial class BillboardActor : Node3D
     public void SetFlashAmount(float amount)
     {
         _hitFlashRemaining = 0f;
-        _shaderMaterial?.SetShaderParameter(ParamFlashAmount, Mathf.Clamp(amount, 0f, 1f));
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        if (Mathf.Abs(clamped - _lastAppliedFlash) < 0.0005f)
+        {
+            return;
+        }
+
+        _lastAppliedFlash = clamped;
+        _shaderMaterial?.SetShaderParameter(ParamFlashAmount, clamped);
     }
 
     /// <summary>
@@ -332,6 +474,11 @@ public partial class BillboardActor : Node3D
     /// </summary>
     public void SetDeathTilt(float radians)
     {
+        if (Mathf.Abs(radians - _deathTilt) < 0.0005f)
+        {
+            return;
+        }
+
         _deathTilt = radians;
         _shaderMaterial?.SetShaderParameter(ParamDeathTilt, _deathTilt);
     }
@@ -341,6 +488,11 @@ public partial class BillboardActor : Node3D
     /// </summary>
     public void SetDeathOffsetY(float offsetY)
     {
+        if (Mathf.Abs(offsetY - _deathOffsetY) < 0.0005f)
+        {
+            return;
+        }
+
         _deathOffsetY = offsetY;
         ApplySpriteTransform();
     }
@@ -350,17 +502,28 @@ public partial class BillboardActor : Node3D
     /// </summary>
     public void SetDeathDissolve(float amount, Color edgeColor, float seed, int style = 0)
     {
-        _dissolveAmount = Mathf.Clamp(amount, 0f, 1f);
+        float clamped = Mathf.Clamp(amount, 0f, 1f);
+        bool amtChanged = Mathf.Abs(clamped - _dissolveAmount) > 0.0005f;
+        bool colorChanged = !edgeColor.IsEqualApprox(_dissolveEdgeColor);
+        bool seedChanged = Mathf.Abs(seed - _dissolveSeed) > 0.0005f;
+        bool styleChanged = Mathf.Abs(style - _dissolveStyle) > 0.0005f;
+
+        if (!amtChanged && !colorChanged && !seedChanged && !styleChanged)
+        {
+            return;
+        }
+
+        _dissolveAmount = clamped;
         _dissolveEdgeColor = edgeColor;
         _dissolveSeed = seed;
         _dissolveStyle = style;
 
         if (_shaderMaterial != null)
         {
-            _shaderMaterial.SetShaderParameter(ParamDissolveAmount, _dissolveAmount);
-            _shaderMaterial.SetShaderParameter(ParamDissolveEdgeColor, _dissolveEdgeColor);
-            _shaderMaterial.SetShaderParameter(ParamDissolveSeed, _dissolveSeed);
-            _shaderMaterial.SetShaderParameter(ParamDissolveStyle, _dissolveStyle);
+            if (amtChanged) _shaderMaterial.SetShaderParameter(ParamDissolveAmount, _dissolveAmount);
+            if (colorChanged) _shaderMaterial.SetShaderParameter(ParamDissolveEdgeColor, _dissolveEdgeColor);
+            if (seedChanged) _shaderMaterial.SetShaderParameter(ParamDissolveSeed, _dissolveSeed);
+            if (styleChanged) _shaderMaterial.SetShaderParameter(ParamDissolveStyle, _dissolveStyle);
         }
     }
 
@@ -377,10 +540,30 @@ public partial class BillboardActor : Node3D
         float clampedAlpha = Mathf.Clamp(alphaMultiplier, 0f, 1f);
         float clampedScale = Mathf.Max(0.01f, scaleMultiplier);
         _shadowDisc.Visible = clampedAlpha > 0.01f;
-        _shadowDisc.Scale = new Vector3(clampedScale, 1.0f, clampedScale);
-        if (_shadowDisc.MaterialOverride is StandardMaterial3D mat)
+        float finalRadius = _shadowBaseRadius * clampedScale;
+        _shadowDisc.Scale = new Vector3(finalRadius, 1.0f, finalRadius);
+        if (clampedAlpha < 0.99f)
         {
-            mat.AlbedoColor = new Color(0.0f, 0.0f, 0.0f, 0.52f * clampedAlpha);
+            if (!_shadowUsingUniqueMat)
+            {
+                _shadowDisc.MaterialOverride = new StandardMaterial3D
+                {
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    AlbedoColor = new Color(0.0f, 0.0f, 0.0f, 0.52f * clampedAlpha),
+                    RenderPriority = 0,
+                };
+                _shadowUsingUniqueMat = true;
+            }
+            else if (_shadowDisc.MaterialOverride is StandardMaterial3D mat)
+            {
+                mat.AlbedoColor = new Color(0.0f, 0.0f, 0.0f, 0.52f * clampedAlpha);
+            }
+        }
+        else if (_shadowUsingUniqueMat && _sharedShadowMaterial != null)
+        {
+            _shadowDisc.MaterialOverride = _sharedShadowMaterial;
+            _shadowUsingUniqueMat = false;
         }
     }
 
@@ -394,6 +577,7 @@ public partial class BillboardActor : Node3D
         float flashNorm = (_hitFlashRemaining > 0f && _hitFlashDuration > 0.0001f)
             ? Mathf.Clamp(_hitFlashRemaining / _hitFlashDuration, 0f, 1f)
             : 0f;
+        _lastAppliedFlash = flashNorm;
 
         _shaderMaterial.SetShaderParameter(ParamTintColor, _tintColor);
         _shaderMaterial.SetShaderParameter(ParamFlashAmount, flashNorm);
@@ -419,54 +603,53 @@ public partial class BillboardActor : Node3D
             return;
         }
 
-        _spriteMesh.Position = new Vector3(0f, _walkOffsetY + _deathOffsetY, 0f);
-        _spriteMesh.Scale = new Vector3(
+        Vector3 nextPos = new(0f, _walkOffsetY + _deathOffsetY, 0f);
+        Vector3 nextScale = new(
             _walkAnimScale.X * _manualSquashStretch.X * _tierScaleMultiplier,
             _walkAnimScale.Y * _manualSquashStretch.Y * _tierScaleMultiplier,
             _walkAnimScale.Z * _manualSquashStretch.Z * _tierScaleMultiplier);
+
+        if (!_lastAppliedSpritePos.IsEqualApprox(nextPos))
+        {
+            _lastAppliedSpritePos = nextPos;
+            _spriteMesh.Position = nextPos;
+        }
+
+        if (!_lastAppliedSpriteScale.IsEqualApprox(nextScale))
+        {
+            _lastAppliedSpriteScale = nextScale;
+            _spriteMesh.Scale = nextScale;
+        }
     }
 
     private static ShaderMaterial CreateCharacterShaderMaterial()
     {
-        Shader? shader = ResourceLoader.Load<Shader>(CharacterShaderPath);
-        if (shader == null)
+        if (_cachedCharacterShader == null)
         {
-            GD.PushWarning($"BillboardActor: Could not load shader at '{CharacterShaderPath}'.");
+            _cachedCharacterShader = ResourceLoader.Load<Shader>(CharacterShaderPath);
+            if (_cachedCharacterShader == null)
+            {
+                GD.PushWarning($"BillboardActor: Could not load shader at '{CharacterShaderPath}'.");
+            }
         }
 
-        var mat = new ShaderMaterial
+        return new ShaderMaterial
         {
-            Shader = shader,
+            Shader = _cachedCharacterShader,
         };
-        mat.SetShaderParameter(ParamTintColor, Colors.White);
-        mat.SetShaderParameter(ParamFlashAmount, 0.0f);
-        mat.SetShaderParameter(ParamPetrifyAmount, 0.0f);
-        mat.SetShaderParameter(ParamVenomAmount, 0.0f);
-        mat.SetShaderParameter(ParamBloodrageAmount, 0.0f);
-        mat.SetShaderParameter(ParamShadowstepAmount, 0.0f);
-        mat.SetShaderParameter(ParamInvisShimmer, 0.0f);
-        mat.SetShaderParameter(ParamTierRimColor, Colors.White);
-        mat.SetShaderParameter(ParamTierRimAmount, 0.0f);
-        mat.SetShaderParameter(ParamFlipH, 0.0f);
-        mat.SetShaderParameter(ParamDeathTilt, 0.0f);
-        mat.SetShaderParameter(ParamDissolveAmount, 0.0f);
-        mat.SetShaderParameter(ParamDissolveEdgeColor, new Color(1.0f, 0.72f, 0.32f, 1.0f));
-        mat.SetShaderParameter(ParamDissolveSeed, 0.0f);
-        mat.SetShaderParameter(ParamDissolveStyle, 0.0f);
-        return mat;
     }
 
     private static MeshInstance3D CreateShadowDisc(float radius)
     {
-        var disc = new CylinderMesh
+        _sharedShadowMesh ??= new CylinderMesh
         {
-            TopRadius = radius,
-            BottomRadius = radius,
+            TopRadius = 1.0f,
+            BottomRadius = 1.0f,
             Height = 0.02f,
             RadialSegments = 16,
         };
 
-        var mat = new StandardMaterial3D
+        _sharedShadowMaterial ??= new StandardMaterial3D
         {
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -477,9 +660,10 @@ public partial class BillboardActor : Node3D
         return new MeshInstance3D
         {
             Name = "ShadowDisc",
-            Mesh = disc,
-            MaterialOverride = mat,
+            Mesh = _sharedShadowMesh,
+            MaterialOverride = _sharedShadowMaterial,
             Position = new Vector3(0f, 0.025f, 0f),
+            Scale = new Vector3(radius, 1.0f, radius),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
     }
@@ -504,19 +688,15 @@ public partial class BillboardActor : Node3D
         }
 
         _shadowDisc.Visible = true;
-        if (_shadowDisc.Mesh is CylinderMesh disc)
-        {
-            disc.TopRadius = radius;
-            disc.BottomRadius = radius;
-        }
+        _shadowDisc.Scale = new Vector3(radius, 1.0f, radius);
     }
 
     private static MeshInstance3D CreatePlayerRing(float radius, Color ringColor)
     {
-        var torus = new TorusMesh
+        _sharedPlayerRingMesh ??= new TorusMesh
         {
-            InnerRadius = radius * 0.82f,
-            OuterRadius = radius,
+            InnerRadius = 0.82f,
+            OuterRadius = 1.0f,
             Rings = 16,
             RingSegments = 6,
         };
@@ -532,10 +712,10 @@ public partial class BillboardActor : Node3D
         return new MeshInstance3D
         {
             Name = "PlayerRing",
-            Mesh = torus,
+            Mesh = _sharedPlayerRingMesh,
             MaterialOverride = mat,
             Position = new Vector3(0f, 0.028f, 0f),
-            Scale = new Vector3(1.0f, 0.12f, 1.0f),
+            Scale = new Vector3(radius, 0.12f, radius),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
     }
@@ -560,11 +740,7 @@ public partial class BillboardActor : Node3D
         }
 
         _playerRing.Visible = true;
-        if (_playerRing.Mesh is TorusMesh torus)
-        {
-            torus.InnerRadius = radius * 0.82f;
-            torus.OuterRadius = radius;
-        }
+        _playerRing.Scale = new Vector3(radius, 0.12f, radius);
 
         if (_playerRing.MaterialOverride is StandardMaterial3D mat)
         {

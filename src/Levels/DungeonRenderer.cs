@@ -50,6 +50,41 @@ public partial class DungeonRenderer : Node3D
     private const float MaxOccluderHeight = 3.75f;
     private const float OcclusionCullHalfWidthX = 18.0f;
     private const float OcclusionCullHalfDepthZ = 14.0f;
+    private const int BatchChunkTiles = 8;
+
+    private enum BatchKind : byte
+    {
+        None = 0,
+        Wall = 1,
+        Pillar = 2,
+    }
+
+    private sealed class GlbSubMesh
+    {
+        public required Mesh Mesh { get; init; }
+        public required Transform3D LocalTransform { get; init; }
+    }
+
+    private sealed class MultiMeshBatch
+    {
+        public required List<MultiMeshInstance3D> Instances { get; init; }
+        public required List<Transform3D> SubMeshLocalTransforms { get; init; }
+    }
+
+    private sealed class PooledFadeNode
+    {
+        public required Node3D Root { get; init; }
+        public required List<MeshInstance3D> Meshes { get; init; }
+    }
+
+    private sealed class SwappableOccluderMesh
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public Material? OriginalOverride { get; init; }
+        public ShaderMaterial? FadeOverride { get; init; }
+        public Material?[]? OriginalSurfaceMaterials { get; init; }
+        public ShaderMaterial?[]? FadeSurfaceMaterials { get; init; }
+    }
 
     private sealed class OccludableWallEntry
     {
@@ -59,7 +94,13 @@ public partial class DungeonRenderer : Node3D
         public required float HalfExtent { get; init; }
         public required float Height { get; init; }
         public required bool IsSecretWall { get; init; }
-        public required List<MeshInstance3D> Meshes { get; init; }
+        public required List<SwappableOccluderMesh> Meshes { get; init; }
+        public BatchKind BatchKind { get; init; } = BatchKind.None;
+        public MultiMeshBatch? Batch { get; set; }
+        public int BatchIndex { get; init; } = -1;
+        public Transform3D TileTransform { get; init; } = Transform3D.Identity;
+        public PooledFadeNode? ActiveFadeNode { get; set; }
+        public bool UsingFadeMaterials { get; set; }
         public float CurrentTransparency { get; set; }
         public float TargetTransparency { get; set; }
         public bool IsRemoved { get; set; }
@@ -69,6 +110,7 @@ public partial class DungeonRenderer : Node3D
     {
         public OmniLight3D? Light { get; init; }
         public MeshInstance3D? Flame { get; init; }
+        public required Vector2 WorldXZ { get; init; }
         public required float Phase { get; init; }
         public required float BaseEnergy { get; init; }
     }
@@ -108,7 +150,15 @@ public partial class DungeonRenderer : Node3D
 
     private DungeonMap? _currentMap;
     private Node3D? _floorGeometryRoot;
+    private Node3D? _fadePoolRoot;
     private Node3D? _bossExitBarrier;
+
+    private List<GlbSubMesh>? _wallTemplate;
+    private List<GlbSubMesh>? _pillarTemplate;
+    private readonly Stack<PooledFadeNode> _wallFadePool = new(16);
+    private readonly Stack<PooledFadeNode> _pillarFadePool = new(8);
+    private Vector2 _lastCameraFocusXZ;
+    private bool _hasLastCameraFocus;
 
     private readonly List<TorchVisual> _torches = new(24);
     private readonly List<AnimatedRingVisual> _animatedRings = new(16);
@@ -137,6 +187,16 @@ public partial class DungeonRenderer : Node3D
         for (int i = 0; i < _torches.Count; i++)
         {
             TorchVisual torch = _torches[i];
+            if (_hasLastCameraFocus)
+            {
+                float dx = torch.WorldXZ.X - _lastCameraFocusXZ.X;
+                float dz = torch.WorldXZ.Y - _lastCameraFocusXZ.Y;
+                if (dx * dx + dz * dz > 28.0f * 28.0f)
+                {
+                    continue;
+                }
+            }
+
             float ph = torch.Phase;
             float flicker = Mathf.Sin(_elapsedTime * 11.0f + ph) * 0.18f
                 + Mathf.Sin(_elapsedTime * 23.0f + ph * 1.7f) * 0.10f;
@@ -233,6 +293,8 @@ public partial class DungeonRenderer : Node3D
         Vector2 camFocusXZ = camera is SharedCamera sharedCam
             ? new Vector2(sharedCam.CurrentFocus.X, sharedCam.CurrentFocus.Z)
             : new Vector2(camPos.X, camPos.Z - GameSimulation.DefaultCameraOffset.Z);
+        _lastCameraFocusXZ = camFocusXZ;
+        _hasLastCameraFocus = true;
 
         // Reset all wall targets to opaque for this frame.
         for (int i = 0; i < _occludableWalls.Count; i++)
@@ -717,6 +779,9 @@ public partial class DungeonRenderer : Node3D
             LightColor = new Color(0.62f, 0.70f, 0.92f),
             LightEnergy = 0.55f,
             ShadowEnabled = true,
+            DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
+            DirectionalShadowMaxDistance = 42.0f,
+            DirectionalShadowFadeStart = 0.85f,
             RotationDegrees = new Vector3(-55.0f, -25.0f, 0.0f),
         };
         AddChild(dirLight);
@@ -730,7 +795,11 @@ public partial class DungeonRenderer : Node3D
         }
 
         _floorGeometryRoot = null;
+        _fadePoolRoot = null;
         _bossExitBarrier = null;
+        _wallFadePool.Clear();
+        _pillarFadePool.Clear();
+        _hasLastCameraFocus = false;
         _torches.Clear();
         _animatedRings.Clear();
         _crackedWallNodes.Clear();
@@ -765,6 +834,7 @@ public partial class DungeonRenderer : Node3D
             Mesh = new PlaneMesh { Size = new Vector2(floorWidth, floorDepth) },
             MaterialOverride = floorMat,
             Position = Vector3.Zero,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
         parent.AddChild(floorInst);
     }
@@ -773,6 +843,17 @@ public partial class DungeonRenderer : Node3D
     {
         var tilesRoot = new Node3D { Name = "Tiles" };
         parent.AddChild(tilesRoot);
+
+        _fadePoolRoot = new Node3D { Name = "WallFadePool" };
+        parent.AddChild(_fadePoolRoot);
+
+        List<GlbSubMesh>? wallTemplate = GetOrExtractTemplate(ref _wallTemplate, _wallSegmentScene);
+        List<GlbSubMesh>? pillarTemplate = GetOrExtractTemplate(ref _pillarTemplate, _pillarScene);
+        bool canBatchWalls = wallTemplate != null && wallTemplate.Count > 0;
+        bool canBatchPillars = pillarTemplate != null && pillarTemplate.Count > 0;
+
+        var wallChunks = canBatchWalls ? new Dictionary<Vector2I, List<(Transform3D Transform, OccludableWallEntry Entry)>>(32) : null;
+        var pillarChunks = canBatchPillars ? new Dictionary<Vector2I, List<(Transform3D Transform, OccludableWallEntry Entry)>>(16) : null;
 
         int ringIndex = 0;
 
@@ -793,21 +874,50 @@ public partial class DungeonRenderer : Node3D
                             continue;
                         }
 
-                        Node3D wallNode = InstantiateGlbOrFallback(
-                            _wallSegmentScene,
-                            $"Wall_{gx}_{gz}",
-                            tilePos,
-                            CreateFallbackWallMesh,
-                            modelScale: new Vector3(1.0f, 1.0f, 2.0f));
-                        tilesRoot.AddChild(wallNode);
-                        RegisterOccludableWall(
-                            gx,
-                            gz,
-                            worldXZ,
-                            halfExtent: DungeonMap.TileSize * 0.5f,
-                            height: WallOccluderHeight,
-                            isSecretWall: false,
-                            wallNode);
+                        if (canBatchWalls && wallChunks != null)
+                        {
+                            Vector2I chunkKey = new(gx / BatchChunkTiles, gz / BatchChunkTiles);
+                            if (!wallChunks.TryGetValue(chunkKey, out var chunkList))
+                            {
+                                chunkList = new List<(Transform3D, OccludableWallEntry)>(24);
+                                wallChunks[chunkKey] = chunkList;
+                            }
+
+                            int batchIdx = chunkList.Count;
+                            Transform3D tileXform = new(Basis.FromScale(new Vector3(1.0f, 1.0f, 2.0f)), tilePos);
+                            OccludableWallEntry? entry = RegisterBatchedOccludableWall(
+                                gx,
+                                gz,
+                                worldXZ,
+                                halfExtent: DungeonMap.TileSize * 0.5f,
+                                height: WallOccluderHeight,
+                                batchKind: BatchKind.Wall,
+                                batchIndex: batchIdx,
+                                tileTransform: tileXform);
+                            if (entry != null)
+                            {
+                                chunkList.Add((tileXform, entry));
+                            }
+                        }
+                        else
+                        {
+                            Node3D wallNode = InstantiateGlbOrFallback(
+                                _wallSegmentScene,
+                                $"Wall_{gx}_{gz}",
+                                tilePos,
+                                CreateFallbackWallMesh,
+                                modelScale: new Vector3(1.0f, 1.0f, 2.0f));
+                            tilesRoot.AddChild(wallNode);
+                            RegisterOccludableWall(
+                                gx,
+                                gz,
+                                worldXZ,
+                                halfExtent: DungeonMap.TileSize * 0.5f,
+                                height: WallOccluderHeight,
+                                isSecretWall: false,
+                                wallNode);
+                        }
+
                         break;
                     }
 
@@ -874,20 +984,49 @@ public partial class DungeonRenderer : Node3D
 
                     case DungeonTileKind.Pillar:
                     {
-                        Node3D pillarNode = InstantiateGlbOrFallback(
-                            _pillarScene,
-                            $"Pillar_{gx}_{gz}",
-                            tilePos,
-                            CreateFallbackPillarMesh);
-                        tilesRoot.AddChild(pillarNode);
-                        RegisterOccludableWall(
-                            gx,
-                            gz,
-                            worldXZ,
-                            halfExtent: 0.62f,
-                            height: PillarOccluderHeight,
-                            isSecretWall: false,
-                            pillarNode);
+                        if (canBatchPillars && pillarChunks != null)
+                        {
+                            Vector2I chunkKey = new(gx / BatchChunkTiles, gz / BatchChunkTiles);
+                            if (!pillarChunks.TryGetValue(chunkKey, out var chunkList))
+                            {
+                                chunkList = new List<(Transform3D, OccludableWallEntry)>(8);
+                                pillarChunks[chunkKey] = chunkList;
+                            }
+
+                            int batchIdx = chunkList.Count;
+                            Transform3D tileXform = new(Basis.Identity, tilePos);
+                            OccludableWallEntry? entry = RegisterBatchedOccludableWall(
+                                gx,
+                                gz,
+                                worldXZ,
+                                halfExtent: 0.62f,
+                                height: PillarOccluderHeight,
+                                batchKind: BatchKind.Pillar,
+                                batchIndex: batchIdx,
+                                tileTransform: tileXform);
+                            if (entry != null)
+                            {
+                                chunkList.Add((tileXform, entry));
+                            }
+                        }
+                        else
+                        {
+                            Node3D pillarNode = InstantiateGlbOrFallback(
+                                _pillarScene,
+                                $"Pillar_{gx}_{gz}",
+                                tilePos,
+                                CreateFallbackPillarMesh);
+                            tilesRoot.AddChild(pillarNode);
+                            RegisterOccludableWall(
+                                gx,
+                                gz,
+                                worldXZ,
+                                halfExtent: 0.62f,
+                                height: PillarOccluderHeight,
+                                isSecretWall: false,
+                                pillarNode);
+                        }
+
                         break;
                     }
 
@@ -937,6 +1076,7 @@ public partial class DungeonRenderer : Node3D
                             $"Teleporter_{tile.TeleporterPairId}_{gx}_{gz}",
                             tilePos,
                             CreateFallbackPadMesh);
+                        DisableShadowsRecursive(padNode);
                         tilesRoot.AddChild(padNode);
 
                         Color padColor = (tile.TeleporterPairId & 1) == 1
@@ -961,6 +1101,7 @@ public partial class DungeonRenderer : Node3D
                             $"ExitStairs_{gx}_{gz}",
                             tilePos,
                             CreateFallbackPadMesh);
+                        DisableShadowsRecursive(exitNode);
                         tilesRoot.AddChild(exitNode);
 
                         if (map.IsExitLocked)
@@ -1017,6 +1158,22 @@ public partial class DungeonRenderer : Node3D
                 }
             }
         }
+
+        if (canBatchWalls && wallTemplate != null && wallChunks != null)
+        {
+            foreach (KeyValuePair<Vector2I, List<(Transform3D Transform, OccludableWallEntry Entry)>> kv in wallChunks)
+            {
+                BuildChunkMultiMeshBatch(tilesRoot, $"WallChunk_{kv.Key.X}_{kv.Key.Y}", wallTemplate, kv.Value);
+            }
+        }
+
+        if (canBatchPillars && pillarTemplate != null && pillarChunks != null)
+        {
+            foreach (KeyValuePair<Vector2I, List<(Transform3D Transform, OccludableWallEntry Entry)>> kv in pillarChunks)
+            {
+                BuildChunkMultiMeshBatch(tilesRoot, $"PillarChunk_{kv.Key.X}_{kv.Key.Y}", pillarTemplate, kv.Value);
+            }
+        }
     }
 
     private void BuildTorches(Node3D parent, DungeonMap map)
@@ -1067,6 +1224,7 @@ public partial class DungeonRenderer : Node3D
             if (_wallTorchScene != null)
             {
                 Node model = _wallTorchScene.Instantiate();
+                DisableShadowsRecursive(model);
                 torchRoot.AddChild(model);
             }
             else
@@ -1093,19 +1251,26 @@ public partial class DungeonRenderer : Node3D
                     LightEnergy = baseEnergy,
                     OmniRange = 8.0f,
                     OmniAttenuation = 1.35f,
+                    DistanceFadeEnabled = true,
+                    DistanceFadeBegin = 24.0f,
+                    DistanceFadeLength = 6.0f,
                     Position = new Vector3(0.0f, 0.48f, 0.35f),
                 };
                 torchRoot.AddChild(light);
                 activeLights++;
             }
 
-            _torches.Add(new TorchVisual
+            if (light != null || flame != null)
             {
-                Light = light,
-                Flame = flame,
-                Phase = i * 1.37f,
-                BaseEnergy = baseEnergy,
-            });
+                _torches.Add(new TorchVisual
+                {
+                    Light = light,
+                    Flame = flame,
+                    WorldXZ = tp.Position,
+                    Phase = i * 1.37f,
+                    BaseEnergy = baseEnergy,
+                });
+            }
 
             // Link torch meshes to the wall tile they are mounted on so torches fade with their wall.
             Vector2 wallCenterApprox = tp.Position - normal * (DungeonMap.TileSize * 0.48f);
@@ -1329,6 +1494,40 @@ public partial class DungeonRenderer : Node3D
             || kind == DungeonTileKind.LockedDoor;
     }
 
+    private OccludableWallEntry? RegisterBatchedOccludableWall(
+        int gx,
+        int gz,
+        Vector2 worldCenter,
+        float halfExtent,
+        float height,
+        BatchKind batchKind,
+        int batchIndex,
+        Transform3D tileTransform)
+    {
+        if (_wallGrid == null || (uint)gx >= (uint)_wallGridWidth || (uint)gz >= (uint)_wallGridHeight)
+        {
+            return null;
+        }
+
+        var entry = new OccludableWallEntry
+        {
+            GridX = gx,
+            GridZ = gz,
+            WorldCenter = worldCenter,
+            HalfExtent = halfExtent,
+            Height = height,
+            IsSecretWall = false,
+            Meshes = new List<SwappableOccluderMesh>(2),
+            BatchKind = batchKind,
+            BatchIndex = batchIndex,
+            TileTransform = tileTransform,
+        };
+
+        _wallGrid[gz * _wallGridWidth + gx] = entry;
+        _occludableWalls.Add(entry);
+        return entry;
+    }
+
     private void RegisterOccludableWall(
         int gx,
         int gz,
@@ -1343,8 +1542,8 @@ public partial class DungeonRenderer : Node3D
             return;
         }
 
-        var meshes = new List<MeshInstance3D>(4);
-        CollectAndPrepareOccluderMeshes(root, meshes);
+        var meshes = new List<SwappableOccluderMesh>(4);
+        CollectSwappableOccluderMeshes(root, meshes);
         if (meshes.Count == 0)
         {
             return;
@@ -1378,7 +1577,7 @@ public partial class DungeonRenderer : Node3D
             return;
         }
 
-        CollectAndPrepareOccluderMeshes(root, entry.Meshes);
+        CollectSwappableOccluderMeshes(root, entry.Meshes);
     }
 
     private void RemoveOccludableWallAtWorld(DungeonMap map, Vector3 worldPos)
@@ -1398,8 +1597,258 @@ public partial class DungeonRenderer : Node3D
         OccludableWallEntry? entry = _wallGrid[idx];
         if (entry != null)
         {
+            if (entry.ActiveFadeNode != null)
+            {
+                ReleaseFadeNode(entry.BatchKind, entry.ActiveFadeNode);
+                entry.ActiveFadeNode = null;
+            }
+
+            if (entry.BatchKind != BatchKind.None)
+            {
+                SetBatchedInstanceVisible(entry.Batch, entry.BatchIndex, visible: false, entry.TileTransform);
+            }
+
             entry.IsRemoved = true;
             _wallGrid[idx] = null;
+        }
+    }
+
+    private static void DisableShadowsRecursive(Node node)
+    {
+        if (node is GeometryInstance3D geom)
+        {
+            geom.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+        }
+
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            DisableShadowsRecursive(node.GetChild(i));
+        }
+    }
+
+    private List<GlbSubMesh>? GetOrExtractTemplate(ref List<GlbSubMesh>? cache, PackedScene? scene)
+    {
+        if (cache != null)
+        {
+            return cache;
+        }
+
+        if (scene == null)
+        {
+            return null;
+        }
+
+        Node tempRoot = scene.Instantiate();
+        var subMeshes = new List<GlbSubMesh>(4);
+        ExtractGlbSubMeshes(tempRoot, Transform3D.Identity, subMeshes);
+        tempRoot.Free();
+        cache = subMeshes;
+        return cache;
+    }
+
+    private static void ExtractGlbSubMeshes(Node node, Transform3D parentTransform, List<GlbSubMesh> results)
+    {
+        Transform3D local = node is Node3D n3d ? parentTransform * n3d.Transform : parentTransform;
+        if (node is MeshInstance3D meshInst && meshInst.Mesh != null)
+        {
+            results.Add(new GlbSubMesh
+            {
+                Mesh = meshInst.Mesh,
+                LocalTransform = local,
+            });
+        }
+
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            ExtractGlbSubMeshes(node.GetChild(i), local, results);
+        }
+    }
+
+    private static void BuildChunkMultiMeshBatch(
+        Node3D parent,
+        string namePrefix,
+        List<GlbSubMesh> template,
+        List<(Transform3D Transform, OccludableWallEntry Entry)> items)
+    {
+        var instances = new List<MultiMeshInstance3D>(template.Count);
+        var locals = new List<Transform3D>(template.Count);
+        int count = items.Count;
+
+        for (int s = 0; s < template.Count; s++)
+        {
+            GlbSubMesh sub = template[s];
+            var mm = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                Mesh = sub.Mesh,
+                InstanceCount = count,
+            };
+
+            for (int i = 0; i < count; i++)
+            {
+                mm.SetInstanceTransform(i, items[i].Transform * sub.LocalTransform);
+            }
+
+            var mmi = new MultiMeshInstance3D
+            {
+                Name = $"{namePrefix}_{s}",
+                Multimesh = mm,
+            };
+            parent.AddChild(mmi);
+            instances.Add(mmi);
+            locals.Add(sub.LocalTransform);
+        }
+
+        var batch = new MultiMeshBatch
+        {
+            Instances = instances,
+            SubMeshLocalTransforms = locals,
+        };
+
+        for (int i = 0; i < count; i++)
+        {
+            items[i].Entry.Batch = batch;
+        }
+    }
+
+    private static void SetBatchedInstanceVisible(MultiMeshBatch? batch, int batchIndex, bool visible, Transform3D tileTransform)
+    {
+        if (batch == null || batchIndex < 0)
+        {
+            return;
+        }
+
+        for (int s = 0; s < batch.Instances.Count; s++)
+        {
+            MultiMesh? mm = batch.Instances[s].Multimesh;
+            if (mm == null || batchIndex >= mm.InstanceCount)
+            {
+                continue;
+            }
+
+            Transform3D xform = visible
+                ? tileTransform * batch.SubMeshLocalTransforms[s]
+                : new Transform3D(Basis.FromScale(Vector3.Zero), tileTransform.Origin);
+            mm.SetInstanceTransform(batchIndex, xform);
+        }
+    }
+
+    private PooledFadeNode? AcquireFadeNode(BatchKind kind, Transform3D tileTransform)
+    {
+        Stack<PooledFadeNode> pool = kind == BatchKind.Wall ? _wallFadePool : _pillarFadePool;
+        if (pool.Count > 0)
+        {
+            PooledFadeNode reused = pool.Pop();
+            if (GodotObject.IsInstanceValid(reused.Root))
+            {
+                reused.Root.Position = tileTransform.Origin;
+                reused.Root.Visible = true;
+                return reused;
+            }
+        }
+
+        if (_fadePoolRoot == null || !GodotObject.IsInstanceValid(_fadePoolRoot))
+        {
+            return null;
+        }
+
+        Node3D fadeRoot = kind == BatchKind.Wall
+            ? InstantiateGlbOrFallback(
+                _wallSegmentScene,
+                "FadeWallPooled",
+                tileTransform.Origin,
+                CreateFallbackWallMesh,
+                modelScale: new Vector3(1.0f, 1.0f, 2.0f))
+            : InstantiateGlbOrFallback(
+                _pillarScene,
+                "FadePillarPooled",
+                tileTransform.Origin,
+                CreateFallbackPillarMesh);
+
+        _fadePoolRoot.AddChild(fadeRoot);
+        var fadeMeshes = new List<MeshInstance3D>(4);
+        CollectAndPrepareOccluderMeshes(fadeRoot, fadeMeshes);
+        return new PooledFadeNode
+        {
+            Root = fadeRoot,
+            Meshes = fadeMeshes,
+        };
+    }
+
+    private void ReleaseFadeNode(BatchKind kind, PooledFadeNode node)
+    {
+        if (!GodotObject.IsInstanceValid(node.Root))
+        {
+            return;
+        }
+
+        for (int i = 0; i < node.Meshes.Count; i++)
+        {
+            MeshInstance3D mesh = node.Meshes[i];
+            if (GodotObject.IsInstanceValid(mesh))
+            {
+                mesh.SetInstanceShaderParameter(ParamWallFade, 0.0f);
+            }
+        }
+
+        node.Root.Visible = false;
+        Stack<PooledFadeNode> pool = kind == BatchKind.Wall ? _wallFadePool : _pillarFadePool;
+        pool.Push(node);
+    }
+
+    private void CollectSwappableOccluderMeshes(Node node, List<SwappableOccluderMesh> results)
+    {
+        if (node is MeshInstance3D meshInst && _wallOccluderShader != null)
+        {
+            if (meshInst.MaterialOverride is StandardMaterial3D overrideStd
+                && overrideStd.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
+            {
+                results.Add(new SwappableOccluderMesh
+                {
+                    Mesh = meshInst,
+                    OriginalOverride = overrideStd,
+                    FadeOverride = GetOrCreateWallFadeMaterial(overrideStd),
+                });
+            }
+            else if (meshInst.Mesh != null)
+            {
+                int surfaceCount = meshInst.Mesh.GetSurfaceCount();
+                Material?[]? origMats = null;
+                ShaderMaterial?[]? fadeMats = null;
+                bool any = false;
+
+                for (int s = 0; s < surfaceCount; s++)
+                {
+                    Material? activeMat = meshInst.GetActiveMaterial(s);
+                    if (activeMat is StandardMaterial3D stdMat
+                        && stdMat.Transparency == BaseMaterial3D.TransparencyEnum.Disabled)
+                    {
+                        origMats ??= new Material?[surfaceCount];
+                        fadeMats ??= new ShaderMaterial?[surfaceCount];
+                        origMats[s] = meshInst.GetSurfaceOverrideMaterial(s);
+                        fadeMats[s] = GetOrCreateWallFadeMaterial(stdMat);
+                        any = true;
+                    }
+                }
+
+                if (any)
+                {
+                    results.Add(new SwappableOccluderMesh
+                    {
+                        Mesh = meshInst,
+                        OriginalSurfaceMaterials = origMats,
+                        FadeSurfaceMaterials = fadeMats,
+                    });
+                }
+            }
+        }
+
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            CollectSwappableOccluderMeshes(node.GetChild(i), results);
         }
     }
 
@@ -1716,15 +2165,86 @@ public partial class DungeonRenderer : Node3D
         return tMin <= tMax;
     }
 
-    private static void ApplyEntryTransparency(OccludableWallEntry entry, float transparency)
+    private void ApplyEntryTransparency(OccludableWallEntry entry, float transparency)
     {
-        List<MeshInstance3D> meshes = entry.Meshes;
-        for (int i = 0; i < meshes.Count; i++)
+        bool fading = transparency > 0.001f;
+
+        if (entry.BatchKind != BatchKind.None)
         {
-            MeshInstance3D mesh = meshes[i];
-            if (GodotObject.IsInstanceValid(mesh))
+            if (fading)
             {
-                mesh.SetInstanceShaderParameter(ParamWallFade, transparency);
+                if (entry.ActiveFadeNode == null)
+                {
+                    SetBatchedInstanceVisible(entry.Batch, entry.BatchIndex, visible: false, entry.TileTransform);
+                    entry.ActiveFadeNode = AcquireFadeNode(entry.BatchKind, entry.TileTransform);
+                }
+
+                if (entry.ActiveFadeNode != null)
+                {
+                    List<MeshInstance3D> fadeMeshes = entry.ActiveFadeNode.Meshes;
+                    for (int i = 0; i < fadeMeshes.Count; i++)
+                    {
+                        MeshInstance3D mesh = fadeMeshes[i];
+                        if (GodotObject.IsInstanceValid(mesh))
+                        {
+                            mesh.SetInstanceShaderParameter(ParamWallFade, transparency);
+                        }
+                    }
+                }
+            }
+            else if (entry.ActiveFadeNode != null)
+            {
+                ReleaseFadeNode(entry.BatchKind, entry.ActiveFadeNode);
+                entry.ActiveFadeNode = null;
+                SetBatchedInstanceVisible(entry.Batch, entry.BatchIndex, visible: true, entry.TileTransform);
+            }
+        }
+
+        List<SwappableOccluderMesh> meshes = entry.Meshes;
+        if (meshes.Count == 0)
+        {
+            return;
+        }
+
+        if (fading != entry.UsingFadeMaterials)
+        {
+            entry.UsingFadeMaterials = fading;
+            for (int i = 0; i < meshes.Count; i++)
+            {
+                SwappableOccluderMesh item = meshes[i];
+                if (!GodotObject.IsInstanceValid(item.Mesh))
+                {
+                    continue;
+                }
+
+                if (item.FadeOverride != null)
+                {
+                    item.Mesh.MaterialOverride = fading ? item.FadeOverride : item.OriginalOverride;
+                }
+                else if (item.FadeSurfaceMaterials != null && item.OriginalSurfaceMaterials != null)
+                {
+                    for (int s = 0; s < item.FadeSurfaceMaterials.Length; s++)
+                    {
+                        if (item.FadeSurfaceMaterials[s] != null)
+                        {
+                            item.Mesh.SetSurfaceOverrideMaterial(
+                                s,
+                                fading ? item.FadeSurfaceMaterials[s] : item.OriginalSurfaceMaterials[s]);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (fading)
+        {
+            for (int i = 0; i < meshes.Count; i++)
+            {
+                SwappableOccluderMesh item = meshes[i];
+                if (GodotObject.IsInstanceValid(item.Mesh))
+                {
+                    item.Mesh.SetInstanceShaderParameter(ParamWallFade, transparency);
+                }
             }
         }
     }

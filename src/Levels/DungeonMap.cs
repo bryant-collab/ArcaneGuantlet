@@ -606,6 +606,7 @@ public sealed class DungeonMap
 
         for (int iter = 0; iter < 2; iter++)
         {
+            bool pushed = false;
             Vector2I minCell = WorldToGrid(new Vector2(resolved.X - touchR, resolved.Y - touchR));
             Vector2I maxCell = WorldToGrid(new Vector2(resolved.X + touchR, resolved.Y + touchR));
 
@@ -647,8 +648,14 @@ public sealed class DungeonMap
                     if (distSq < rSq)
                     {
                         resolved = PushCircleOutOfTile(resolved, r, minX, maxX, minZ, maxZ, dx, dz, distSq);
+                        pushed = true;
                     }
                 }
+            }
+
+            if (!pushed)
+            {
+                break;
             }
         }
 
@@ -667,6 +674,7 @@ public sealed class DungeonMap
 
         for (int iter = 0; iter < 2; iter++)
         {
+            bool pushed = false;
             Vector2I minCell = WorldToGrid(new Vector2(resolved.X - r, resolved.Y - r));
             Vector2I maxCell = WorldToGrid(new Vector2(resolved.X + r, resolved.Y + r));
 
@@ -694,8 +702,14 @@ public sealed class DungeonMap
                     if (distSq < rSq)
                     {
                         resolved = PushCircleOutOfTile(resolved, r, minX, maxX, minZ, maxZ, dx, dz, distSq);
+                        pushed = true;
                     }
                 }
+            }
+
+            if (!pushed)
+            {
+                break;
             }
         }
 
@@ -705,18 +719,189 @@ public sealed class DungeonMap
     /// <summary>
     /// Returns true if the segment <paramref name="from"/> -&gt; <paramref name="to"/> is unobstructed
     /// by solid walls, pillars, closed locked doors, or intact breakable/secret walls for a projectile
-    /// of the given <paramref name="radius"/>. Zero allocations.
+    /// of the given <paramref name="radius"/>. Uses fast 2D grid DDA traversal with zero allocations.
     /// </summary>
     public bool HasProjectileLineOfSight(Vector2 from, Vector2 to, float radius = 0.05f)
     {
-        return !TrySweepProjectileCollision(
-            from,
-            to,
-            radius,
-            out _,
-            out _,
-            out _,
-            out _);
+        Vector2 safeFrom = SanitizePosition(from);
+        Vector2 safeTo = SanitizePosition(to);
+        float r = float.IsFinite(radius) ? MathF.Max(0.02f, radius) : 0.05f;
+        Vector2 delta = safeTo - safeFrom;
+        float distSq = delta.LengthSquared();
+
+        // Fast 2D grid DDA along the ray, checking solid tiles (and expanded-AABB intersection for radius).
+        float originX = -Width * HalfTile;
+        float originZ = -Height * HalfTile;
+        const float invTile = 1.0f / TileSize;
+
+        float fx = (safeFrom.X - originX) * invTile;
+        float fz = (safeFrom.Y - originZ) * invTile;
+        float tx = (safeTo.X - originX) * invTile;
+        float tz = (safeTo.Y - originZ) * invTile;
+
+        int gx = (int)MathF.Floor(fx);
+        int gz = (int)MathF.Floor(fz);
+        int endGx = (int)MathF.Floor(tx);
+        int endGz = (int)MathF.Floor(tz);
+
+        if (IsTileSolidForProjectile(gx, gz))
+        {
+            return false;
+        }
+
+        if (distSq < 1e-8f)
+        {
+            return !HasSolidOverlapAtPoint(safeFrom, r);
+        }
+
+        float ddx = tx - fx;
+        float ddz = tz - fz;
+        int stepX = ddx >= 0.0f ? 1 : -1;
+        int stepZ = ddz >= 0.0f ? 1 : -1;
+        float tDeltaX = MathF.Abs(ddx) > 1e-6f ? MathF.Abs(1.0f / ddx) : float.PositiveInfinity;
+        float tDeltaZ = MathF.Abs(ddz) > 1e-6f ? MathF.Abs(1.0f / ddz) : float.PositiveInfinity;
+        float tMaxX = MathF.Abs(ddx) > 1e-6f
+            ? ((ddx > 0.0f ? (gx + 1.0f - fx) : (fx - gx)) * tDeltaX)
+            : float.PositiveInfinity;
+        float tMaxZ = MathF.Abs(ddz) > 1e-6f
+            ? ((ddz > 0.0f ? (gz + 1.0f - fz) : (fz - gz)) * tDeltaZ)
+            : float.PositiveInfinity;
+
+        int maxVisits = Math.Abs(endGx - gx) + Math.Abs(endGz - gz) + 2;
+        for (int visit = 0; visit < maxVisits; visit++)
+        {
+            // Check 4-neighbors around current cell if segment passes within radius of a solid neighbor.
+            if (r > 0.01f && SegmentHitsNeighborSolid(safeFrom, delta, gx, gz, r))
+            {
+                return false;
+            }
+
+            if (gx == endGx && gz == endGz)
+            {
+                break;
+            }
+
+            if (tMaxX < tMaxZ)
+            {
+                gx += stepX;
+                tMaxX += tDeltaX;
+            }
+            else
+            {
+                gz += stepZ;
+                tMaxZ += tDeltaZ;
+            }
+
+            if (IsTileSolidForProjectile(gx, gz))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool HasSolidOverlapAtPoint(Vector2 pos, float r)
+    {
+        float rSq = r * r;
+        Vector2I minCell = WorldToGrid(new Vector2(pos.X - r, pos.Y - r));
+        Vector2I maxCell = WorldToGrid(new Vector2(pos.X + r, pos.Y + r));
+        for (int gz = minCell.Y; gz <= maxCell.Y; gz++)
+        {
+            for (int gx = minCell.X; gx <= maxCell.X; gx++)
+            {
+                if (!IsTileSolidForProjectile(gx, gz))
+                {
+                    continue;
+                }
+
+                Vector2 c = GridToWorld(gx, gz);
+                float cx = Math.Clamp(pos.X, c.X - HalfTile, c.X + HalfTile);
+                float cz = Math.Clamp(pos.Y, c.Y - HalfTile, c.Y + HalfTile);
+                float dx = pos.X - cx;
+                float dz = pos.Y - cz;
+                if (dx * dx + dz * dz < rSq)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool SegmentHitsNeighborSolid(Vector2 from, Vector2 delta, int gx, int gz, float r)
+    {
+        float expand = HalfTile + r;
+        for (int oz = -1; oz <= 1; oz++)
+        {
+            for (int ox = -1; ox <= 1; ox++)
+            {
+                if (ox == 0 && oz == 0)
+                {
+                    continue;
+                }
+
+                int nx = gx + ox;
+                int nz = gz + oz;
+                if (!IsTileSolidForProjectile(nx, nz))
+                {
+                    continue;
+                }
+
+                Vector2 center = GridToWorld(nx, nz);
+                if (SegmentIntersectsAabb(from, delta, center.X - expand, center.X + expand, center.Y - expand, center.Y + expand))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SegmentIntersectsAabb(
+        Vector2 origin,
+        Vector2 delta,
+        float minX,
+        float maxX,
+        float minZ,
+        float maxZ)
+    {
+        float tMin = 0.0f;
+        float tMax = 1.0f;
+
+        if (MathF.Abs(delta.X) < 1e-6f)
+        {
+            if (origin.X < minX || origin.X > maxX) return false;
+        }
+        else
+        {
+            float inv = 1.0f / delta.X;
+            float t1 = (minX - origin.X) * inv;
+            float t2 = (maxX - origin.X) * inv;
+            if (t1 > t2) (t1, t2) = (t2, t1);
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return false;
+        }
+
+        if (MathF.Abs(delta.Y) < 1e-6f)
+        {
+            if (origin.Y < minZ || origin.Y > maxZ) return false;
+        }
+        else
+        {
+            float inv = 1.0f / delta.Y;
+            float t1 = (minZ - origin.Y) * inv;
+            float t2 = (maxZ - origin.Y) * inv;
+            if (t1 > t2) (t1, t2) = (t2, t1);
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return false;
+        }
+
+        return tMax >= tMin;
     }
 
     /// <summary>

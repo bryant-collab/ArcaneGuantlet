@@ -1264,6 +1264,11 @@ public sealed class EnemySystem
                     continue;
                 }
 
+                if (enemy.Position == enemy.PrevPosition)
+                {
+                    continue;
+                }
+
                 enemy.Position = dungeonMap.ResolveEnemyCircleCollision(enemy.Position, enemy.CollisionRadius);
             }
         }
