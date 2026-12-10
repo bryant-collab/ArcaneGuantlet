@@ -34,7 +34,7 @@
 | Hero | Potion Damage | Potion Side Effect | Passive |
 |---|---|---|---|
 | Troll Berserker | Low | **Bloodrage:** +50% melee & shot damage, +50% move speed for 6s | **Troll Hide:** food restores +25% more health |
-| Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 0.5s, take 50% less damage |
+| Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 0.5s, take 50% less damage and gain +30% mana/stamina regen while not attacking |
 | Demonologist | Very High | **Summon Pit:** an imp turret remains for 8s | **Imp Fetch:** imp auto-collects treasure within 1 tile |
 | Shadow Elf | Medium | **Shadowstep:** invisible to enemies for 3s | **Venom Blades:** surviving dagger targets take +10 damage after 1s |
 
@@ -53,7 +53,7 @@
 - **Projectile:** Stone shards.
 - **Melee:** Stone claws. Solid.
 - **Potion — Petrify:** A stone-crack shockwave does medium damage. Surviving enemies turn grey and are **frozen for 3 seconds**. Generators and Death are unaffected.
-- **Passive — Stone Form:** After standing still for **0.5 seconds**, the Gargoyle tucks in its wings and takes **50% less damage** until it moves. This makes it a natural doorway-holder.
+- **Passive — Stone Form:** After standing still for **0.5 seconds**, the Gargoyle tucks in its wings, takes **50% less damage** until it moves, and gains **+30% mana and stamina regeneration rate** while in Stone Form and not attacking. This makes it a natural doorway-holder.
 - **Visual flavor:** Hits chip pebbles off the sprite instead of drawing blood.
 - **Announcer:** "Gargoyle is about to crumble!"
 

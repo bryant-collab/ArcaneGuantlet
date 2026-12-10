@@ -259,7 +259,7 @@ public sealed class SimHeroState
     /// <summary>Consecutive seconds standing still (Vesper enters Stone Form at 0.5s).</summary>
     public float StandStillTimer { get; internal set; }
 
-    /// <summary>True when Vesper has stood still for at least 0.5s (50% damage reduction).</summary>
+    /// <summary>True when Vesper has stood still for at least 0.5s (50% damage reduction and +30% magic/stamina regen while not attacking).</summary>
     public bool IsStoneForm { get; internal set; }
 
     /// <summary>Visual regen shimmer timer triggered when Grokk eats food (Troll Hide).</summary>
@@ -2429,13 +2429,29 @@ public sealed class GameSimulation
             }
 
             // Regenerate Magic & Stamina after their brief post-attack pause.
+            // Vesper's Stone Form grants +30% Magic/Stamina regen while not attacking.
+            bool isAttacking = input.IsFiring
+                || input.IsMelee
+                || hero.IsMeleeDashing
+                || hero.AttackPoseTimer > 0.0f
+                || hero.MeleeSwingTimer > 0.0f
+                || hero.FireCooldown > 0.0f
+                || hero.MeleeCooldown > 0.0f;
+            float resourceRegenMultiplier = hero.HeroClass == HeroClass.Vesper
+                && hero.IsStoneForm
+                && !isAttacking
+                ? PotionConstants.StoneFormRegenMultiplier
+                : 1.0f;
+
             if (hero.MagicRegenDelay > 0.0f)
             {
                 hero.MagicRegenDelay = MathF.Max(0.0f, hero.MagicRegenDelay - FixedDelta);
             }
             else if (hero.Magic < hero.MaxMagic)
             {
-                hero.Magic = MathF.Min(hero.MaxMagic, hero.Magic + profile.MagicRegenPerSecond * FixedDelta);
+                hero.Magic = MathF.Min(
+                    hero.MaxMagic,
+                    hero.Magic + profile.MagicRegenPerSecond * resourceRegenMultiplier * FixedDelta);
             }
 
             if (hero.StaminaRegenDelay > 0.0f)
@@ -2444,7 +2460,9 @@ public sealed class GameSimulation
             }
             else if (hero.Stamina < hero.MaxStamina)
             {
-                hero.Stamina = MathF.Min(hero.MaxStamina, hero.Stamina + profile.StaminaRegenPerSecond * FixedDelta);
+                hero.Stamina = MathF.Min(
+                    hero.MaxStamina,
+                    hero.Stamina + profile.StaminaRegenPerSecond * resourceRegenMultiplier * FixedDelta);
             }
 
             bool potionPressed = input.UsePotion && (hero.LastButtons & InputButtons.Potion) == 0;

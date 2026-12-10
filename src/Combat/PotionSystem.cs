@@ -19,6 +19,7 @@ public static class PotionConstants
     public const float BloodrageMoveSpeedMultiplier = 1.5f;
     public const float StoneFormStandThreshold = 0.5f;
     public const float StoneFormDamageMultiplier = 0.5f;
+    public const float StoneFormRegenMultiplier = 1.3f;
     public const float TrollHideFoodHealMultiplier = 1.25f;
     public const int BaseFoodHeal = 100;
     public const int TrollHideFoodHeal = 125;
