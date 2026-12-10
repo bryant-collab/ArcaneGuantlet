@@ -64,6 +64,7 @@ public sealed class MatchNetSession : IDisposable
     private readonly PlayerInput[] _lastAppliedInputs = new PlayerInput[GameSimulation.MaxPlayers];
     private readonly int[] _missedInputTicks = new int[GameSimulation.MaxPlayers];
     private readonly PlayerInput[] _hostTickInputs = new PlayerInput[GameSimulation.MaxPlayers];
+    private readonly NpcTeammateAI _npcAi = new();
 
     private readonly WorldSnapshot _hostSnapshot = new();
     private readonly NetPacketWriter _snapshotWriter = new(1024);
@@ -161,6 +162,14 @@ public sealed class MatchNetSession : IDisposable
                     _peerToSlot[peerId] = slot;
                     _slotToPeer[slot] = peerId;
                     _slotConnected[slot] = true;
+                }
+            }
+
+            for (int i = 1; i < GameSimulation.MaxPlayers; i++)
+            {
+                if (_slots[i].Occupied && _slots[i].IsNpc)
+                {
+                    _slotConnected[i] = true;
                 }
             }
 
@@ -436,6 +445,16 @@ public sealed class MatchNetSession : IDisposable
                 continue;
             }
 
+            if (_slots[slot].IsNpc)
+            {
+                if (_simulation != null)
+                {
+                    _hostTickInputs[slot] = _npcAi.ComputeInput(_simulation, slot, _slots);
+                }
+
+                continue;
+            }
+
             Queue<NetProtocol.SequencedPlayerInput> queue = _clientInputQueues[slot];
             if (queue.Count > 0)
             {
@@ -544,7 +563,8 @@ public sealed class MatchNetSession : IDisposable
                 Connected: _slots[i].Occupied && _slotConnected[i],
                 DisconnectHoldSeconds: _disconnectHoldSeconds[i],
                 DisplayName: _slots[i].DisplayName,
-                HeroClass: _slots[i].HeroClass);
+                HeroClass: _slots[i].HeroClass,
+                IsNpc: _slots[i].Occupied && _slots[i].IsNpc);
         }
 
         _transport.BroadcastReliable(NetProtocol.WriteRosterSync(_scratchRoster));
@@ -726,7 +746,7 @@ public sealed class MatchNetSession : IDisposable
             return;
         }
 
-        // 2. Otherwise check for an open slot for mid-run drop-in.
+        // 2. Otherwise check for an open slot (or replace an NPC slot) for mid-run drop-in.
         int freeSlot = -1;
         for (int i = 1; i < GameSimulation.MaxPlayers; i++)
         {
@@ -739,8 +759,26 @@ public sealed class MatchNetSession : IDisposable
 
         if (freeSlot < 0)
         {
+            for (int i = GameSimulation.MaxPlayers - 1; i >= 1; i--)
+            {
+                if (_slots[i].Occupied && _slots[i].IsNpc)
+                {
+                    freeSlot = i;
+                    break;
+                }
+            }
+        }
+
+        if (freeSlot < 0)
+        {
             RejectDropInPeer(senderPeerId, "Match is full (4/4 players).");
             return;
+        }
+
+        if (_slots[freeSlot].Occupied && _slots[freeSlot].IsNpc)
+        {
+            _simulation.RemoveHeroAndDropItems(freeSlot);
+            ClearSlotConfig(freeSlot);
         }
 
         HeroClass assignedHero = IsHeroTaken(preferredHero, excludingSlot: freeSlot)
@@ -913,6 +951,7 @@ public sealed class MatchNetSession : IDisposable
                         _slots[i].Occupied = info.Occupied;
                         _slots[i].DisplayName = info.DisplayName;
                         _slots[i].HeroClass = info.HeroClass;
+                        _slots[i].IsNpc = info.Occupied && info.IsNpc;
                         _slotConnected[i] = info.Connected;
                         _disconnectHoldSeconds[i] = info.DisconnectHoldSeconds;
                     }
@@ -1009,6 +1048,8 @@ public sealed class MatchNetSession : IDisposable
         _slots[slot].Occupied = false;
         _slots[slot].DisplayName = string.Empty;
         _slots[slot].Ready = false;
+        _slots[slot].IsNpc = false;
+        _npcAi.ResetSlot(slot);
     }
 
     private bool IsHeroTaken(HeroClass heroClass, int excludingSlot)
@@ -1071,5 +1112,6 @@ public sealed class MatchNetSession : IDisposable
 
         Predictor.ResetSession();
         Interpolator.Clear();
+        _npcAi.Reset();
     }
 }

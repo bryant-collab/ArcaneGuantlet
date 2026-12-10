@@ -13,23 +13,31 @@ public sealed class PlayerSlotConfig
     public string DisplayName { get; set; } = string.Empty;
     public HeroClass HeroClass { get; set; } = HeroClass.Grokk;
     public bool Ready { get; set; }
+    public bool IsNpc { get; set; }
 
     public PlayerSlotConfig()
     {
     }
 
-    public PlayerSlotConfig(int slotIndex, bool occupied, string displayName, HeroClass heroClass, bool ready)
+    public PlayerSlotConfig(int slotIndex, bool occupied, string displayName, HeroClass heroClass, bool ready, bool isNpc = false)
     {
         SlotIndex = slotIndex;
         Occupied = occupied;
         DisplayName = displayName;
         HeroClass = heroClass;
         Ready = ready;
+        IsNpc = occupied && isNpc;
     }
 
     public PlayerSlotConfig Clone()
     {
-        return new PlayerSlotConfig(SlotIndex, Occupied, DisplayName, HeroClass, Ready);
+        return new PlayerSlotConfig(SlotIndex, Occupied, DisplayName, HeroClass, Ready, IsNpc);
+    }
+
+    public static string FormatNpcDisplayName(HeroClass heroClass)
+    {
+        HeroProfile profile = HeroData.GetProfile(heroClass);
+        return MatchConfig.SanitizeDisplayName($"{profile.DisplayName} (Bot)");
     }
 }
 

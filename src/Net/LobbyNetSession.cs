@@ -177,6 +177,22 @@ public sealed class LobbyNetSession : IDisposable
             {
                 hostSlot.HeroClass = heroClass;
             }
+            else
+            {
+                // If an NPC holds the hero the host wants, swap heroes with that NPC seamlessly.
+                for (int i = 1; i < GameSimulation.MaxPlayers; i++)
+                {
+                    PlayerSlotConfig other = _config.Slots[i];
+                    if (other.Occupied && other.IsNpc && other.HeroClass == heroClass)
+                    {
+                        HeroClass previousHostHero = hostSlot.HeroClass;
+                        hostSlot.HeroClass = heroClass;
+                        other.HeroClass = previousHostHero;
+                        other.DisplayName = PlayerSlotConfig.FormatNpcDisplayName(previousHostHero);
+                        break;
+                    }
+                }
+            }
 
             BroadcastLobbyState();
             LobbyStateChanged?.Invoke(_config.Clone());
@@ -206,6 +222,86 @@ public sealed class LobbyNetSession : IDisposable
         _config.FriendlyFireEnabled = enabled;
         BroadcastLobbyState();
         LobbyStateChanged?.Invoke(_config.Clone());
+    }
+
+    public bool TryAddNpcTeammate(int slotIndex, HeroClass? preferredHero = null)
+    {
+        if (!IsHost || IsMatchStarted || slotIndex <= 0 || slotIndex >= GameSimulation.MaxPlayers)
+        {
+            return false;
+        }
+
+        if (_config.Slots[slotIndex].Occupied)
+        {
+            return false;
+        }
+
+        HeroClass assignedHero = preferredHero.HasValue && !_config.IsHeroTakenByOtherSlot(preferredHero.Value, excludingSlot: slotIndex)
+            ? preferredHero.Value
+            : FindFirstAvailableHero(slotIndex);
+
+        _slotToPeer[slotIndex] = 0;
+        _slotSessionTokens[slotIndex] = 0;
+        _config.Slots[slotIndex] = new PlayerSlotConfig(
+            slotIndex: slotIndex,
+            occupied: true,
+            displayName: PlayerSlotConfig.FormatNpcDisplayName(assignedHero),
+            heroClass: assignedHero,
+            ready: true,
+            isNpc: true);
+
+        BroadcastLobbyState();
+        LobbyStateChanged?.Invoke(_config.Clone());
+        return true;
+    }
+
+    public bool TryRemoveNpcTeammate(int slotIndex)
+    {
+        if (!IsHost || IsMatchStarted || slotIndex <= 0 || slotIndex >= GameSimulation.MaxPlayers)
+        {
+            return false;
+        }
+
+        if (!_config.Slots[slotIndex].Occupied || !_config.Slots[slotIndex].IsNpc)
+        {
+            return false;
+        }
+
+        FreeSlot(slotIndex);
+        BroadcastLobbyState();
+        LobbyStateChanged?.Invoke(_config.Clone());
+        return true;
+    }
+
+    public bool TryCycleNpcHero(int slotIndex)
+    {
+        if (!IsHost || IsMatchStarted || slotIndex <= 0 || slotIndex >= GameSimulation.MaxPlayers)
+        {
+            return false;
+        }
+
+        PlayerSlotConfig slot = _config.Slots[slotIndex];
+        if (!slot.Occupied || !slot.IsNpc)
+        {
+            return false;
+        }
+
+        int heroCount = HeroData.Profiles.Count;
+        int startIndex = (int)slot.HeroClass;
+        for (int offset = 1; offset < heroCount; offset++)
+        {
+            HeroClass candidate = HeroData.Profiles[(startIndex + offset) % heroCount].HeroClass;
+            if (!_config.IsHeroTakenByOtherSlot(candidate, excludingSlot: slotIndex))
+            {
+                slot.HeroClass = candidate;
+                slot.DisplayName = PlayerSlotConfig.FormatNpcDisplayName(candidate);
+                BroadcastLobbyState();
+                LobbyStateChanged?.Invoke(_config.Clone());
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public bool TryStartMatch(out MatchConfig? matchConfig, out string error)
@@ -426,7 +522,7 @@ public sealed class LobbyNetSession : IDisposable
             return;
         }
 
-        if (FindFirstOpenClientSlot() < 0)
+        if (FindSlotForJoiningHuman() < 0)
         {
             RejectPeer(peerId, "Lobby is full (4/4 players).");
         }
@@ -558,11 +654,17 @@ public sealed class LobbyNetSession : IDisposable
             return;
         }
 
-        int slot = FindFirstOpenClientSlot();
+        int slot = FindSlotForJoiningHuman();
         if (slot < 0)
         {
             RejectPeer(senderPeerId, "Lobby is full (4/4 players).");
             return;
+        }
+
+        // If replacing an NPC slot to make room for a human friend, free it first.
+        if (_config.Slots[slot].Occupied && _config.Slots[slot].IsNpc)
+        {
+            FreeSlot(slot);
         }
 
         HeroClass assignedHero = _config.IsHeroTakenByOtherSlot(preferredHero, excludingSlot: slot)
@@ -770,6 +872,7 @@ public sealed class LobbyNetSession : IDisposable
         _config.Slots[slot].Occupied = false;
         _config.Slots[slot].DisplayName = string.Empty;
         _config.Slots[slot].Ready = false;
+        _config.Slots[slot].IsNpc = false;
     }
 
     private int FindFirstOpenClientSlot()
@@ -777,6 +880,25 @@ public sealed class LobbyNetSession : IDisposable
         for (int i = 1; i < GameSimulation.MaxPlayers; i++)
         {
             if (!_config.Slots[i].Occupied)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private int FindSlotForJoiningHuman()
+    {
+        int openSlot = FindFirstOpenClientSlot();
+        if (openSlot >= 0)
+        {
+            return openSlot;
+        }
+
+        for (int i = GameSimulation.MaxPlayers - 1; i >= 1; i--)
+        {
+            if (_config.Slots[i].Occupied && _config.Slots[i].IsNpc)
             {
                 return i;
             }

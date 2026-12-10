@@ -70,6 +70,7 @@ public partial class GameRoot : Node3D
 
     private readonly HeroController?[] _heroControllers = new HeroController?[GameSimulation.MaxPlayers];
     private readonly PlayerInput[] _tickInputs = new PlayerInput[GameSimulation.MaxPlayers];
+    private readonly NpcTeammateAI _offlineNpcAi = new();
     private readonly List<Vector3> _livingHeroPositions = new(GameSimulation.MaxPlayers);
 
     public ProjectileVisualController? ProjectileVisuals { get; private set; }
@@ -369,6 +370,9 @@ public partial class GameRoot : Node3D
         LobbyScreen.JoinByCodeRequested += OnLobbyJoinByCodeRequested;
         LobbyScreen.LocalPlayerChanged += OnLobbyLocalPlayerChanged;
         LobbyScreen.FriendlyFireChanged += OnLobbyFriendlyFireChanged;
+        LobbyScreen.AddNpcRequested += OnLobbyAddNpcRequested;
+        LobbyScreen.RemoveNpcRequested += OnLobbyRemoveNpcRequested;
+        LobbyScreen.CycleNpcHeroRequested += OnLobbyCycleNpcHeroRequested;
 
         GameOverScreen.PlayAgainRequested += RestartCurrentMatch;
         GameOverScreen.ReturnToTitleRequested += ShowMainMenu;
@@ -517,6 +521,23 @@ public partial class GameRoot : Node3D
             }
             else
             {
+                if (_activeMatchConfig != null)
+                {
+                    for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
+                    {
+                        if (slot == localSlot)
+                        {
+                            continue;
+                        }
+
+                        PlayerSlotConfig slotCfg = _activeMatchConfig.Slots[slot];
+                        if (slotCfg.Occupied && slotCfg.IsNpc)
+                        {
+                            _tickInputs[slot] = _offlineNpcAi.ComputeInput(Simulation, slot, _activeMatchConfig.Slots);
+                        }
+                    }
+                }
+
                 Simulation.Step(_tickInputs);
             }
 
@@ -734,6 +755,30 @@ public partial class GameRoot : Node3D
         }
     }
 
+    private void OnLobbyAddNpcRequested(int slotIndex)
+    {
+        if (LobbySession is { IsActive: true, IsHost: true } && LobbySession.TryAddNpcTeammate(slotIndex))
+        {
+            Audio?.PlaySfx(SfxId.UiClick);
+        }
+    }
+
+    private void OnLobbyRemoveNpcRequested(int slotIndex)
+    {
+        if (LobbySession is { IsActive: true, IsHost: true } && LobbySession.TryRemoveNpcTeammate(slotIndex))
+        {
+            Audio?.PlaySfx(SfxId.UiClick);
+        }
+    }
+
+    private void OnLobbyCycleNpcHeroRequested(int slotIndex)
+    {
+        if (LobbySession is { IsActive: true, IsHost: true } && LobbySession.TryCycleNpcHero(slotIndex))
+        {
+            Audio?.PlaySfx(SfxId.UiClick);
+        }
+    }
+
     private void OnLobbyStartMatchRequested(MatchConfig config)
     {
         if (config.IsOnlineCoop)
@@ -806,6 +851,7 @@ public partial class GameRoot : Node3D
         Audio?.PlaySfx(SfxId.UiConfirm);
         MatchSession?.EndMatch(sendGracefulLeave: false);
         _activeMatchConfig = config.Clone();
+        _offlineNpcAi.Reset();
         _simAccumulator = 0.0;
         _gameOverShownForCurrentRun = false;
         _pendingVictoryScoreEntry = null;

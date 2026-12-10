@@ -612,7 +612,8 @@ public static class NetProtocol
         bool Connected,
         float DisconnectHoldSeconds,
         string DisplayName,
-        HeroClass HeroClass);
+        HeroClass HeroClass,
+        bool IsNpc = false);
 
     public static byte[] WriteClientInput(ReadOnlySpan<SequencedPlayerInput> recentInputs)
     {
@@ -833,6 +834,7 @@ public static class NetProtocol
             w.WriteSingle(MathF.Max(0.0f, info.DisconnectHoldSeconds));
             w.WriteString(info.Occupied ? MatchConfig.SanitizeDisplayName(info.DisplayName) : string.Empty, MaxDisplayNameBytes);
             w.WriteByte((byte)info.HeroClass);
+            w.WriteBool(info.Occupied && info.IsNpc);
         }
 
         return w.ToArray();
@@ -862,7 +864,8 @@ public static class NetProtocol
                 || !r.TryReadBool(out bool connected)
                 || !r.TryReadSingle(out float holdSec)
                 || !r.TryReadString(MaxDisplayNameBytes, out string rawName)
-                || !r.TryReadByte(out byte heroByte))
+                || !r.TryReadByte(out byte heroByte)
+                || !r.TryReadBool(out bool isNpc))
             {
                 return false;
             }
@@ -873,7 +876,8 @@ public static class NetProtocol
                 Connected: occupied && connected,
                 DisconnectHoldSeconds: float.IsFinite(holdSec) ? MathF.Max(0.0f, holdSec) : 0.0f,
                 DisplayName: occupied ? MatchConfig.SanitizeDisplayName(rawName) : string.Empty,
-                HeroClass: SanitizeHeroClass(heroByte));
+                HeroClass: SanitizeHeroClass(heroByte),
+                IsNpc: occupied && isNpc);
         }
 
         return true;
@@ -1128,6 +1132,7 @@ public static class NetProtocol
             w.WriteString(slot.Occupied ? MatchConfig.SanitizeDisplayName(slot.DisplayName) : string.Empty, MaxDisplayNameBytes);
             w.WriteByte((byte)slot.HeroClass);
             w.WriteBool(slot.Occupied && slot.Ready);
+            w.WriteBool(slot.Occupied && slot.IsNpc);
         }
     }
 
@@ -1143,7 +1148,8 @@ public static class NetProtocol
             if (!r.TryReadBool(out bool occupied)
                 || !r.TryReadString(MaxDisplayNameBytes, out string rawName)
                 || !r.TryReadByte(out byte heroByte)
-                || !r.TryReadBool(out bool ready))
+                || !r.TryReadBool(out bool ready)
+                || !r.TryReadBool(out bool isNpc))
             {
                 return false;
             }
@@ -1153,7 +1159,8 @@ public static class NetProtocol
                 occupied: occupied,
                 displayName: occupied ? MatchConfig.SanitizeDisplayName(rawName) : string.Empty,
                 heroClass: SanitizeHeroClass(heroByte),
-                ready: occupied && ready);
+                ready: occupied && ready,
+                isNpc: occupied && isNpc);
         }
 
         return true;

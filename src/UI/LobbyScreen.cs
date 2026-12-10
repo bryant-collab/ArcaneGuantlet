@@ -28,6 +28,15 @@ public partial class LobbyScreen : Control
     /// <summary>Phase 7 ENet hook: emitted when the user switches between Host Lobby (true) and Join Game (false).</summary>
     public event Action<bool>? ModeChanged;
 
+    /// <summary>Host-only hook: emitted when the host clicks "+ NPC" on an open party slot.</summary>
+    public event Action<int>? AddNpcRequested;
+
+    /// <summary>Host-only hook: emitted when the host clicks remove on an NPC party slot.</summary>
+    public event Action<int>? RemoveNpcRequested;
+
+    /// <summary>Host-only hook: emitted when the host cycles an NPC teammate's hero class.</summary>
+    public event Action<int>? CycleNpcHeroRequested;
+
     private readonly MatchConfig _config = MatchConfig.CreateHostLobby(
         MatchConfig.DefaultPlayerName,
         HeroClass.Grokk);
@@ -69,6 +78,7 @@ public partial class LobbyScreen : Control
     private static readonly Color TextGold = new(0.92f, 0.77f, 0.42f, 1.0f);
     private static readonly Color TextCrimson = new(0.92f, 0.36f, 0.32f, 1.0f);
     private static readonly Color TextReady = new(0.42f, 0.88f, 0.48f, 1.0f);
+    private static readonly Color TextNpc = new(0.42f, 0.82f, 0.96f, 1.0f);
 
     private sealed class SlotRowWidgets
     {
@@ -79,6 +89,9 @@ public partial class LobbyScreen : Control
         public required Label PlayerNameLabel { get; init; }
         public required Label HeroNameLabel { get; init; }
         public required Label ReadyBadgeLabel { get; init; }
+        public Button? AddNpcButton { get; init; }
+        public Button? CycleNpcHeroButton { get; init; }
+        public Button? RemoveNpcButton { get; init; }
     }
 
     private sealed class HeroCardWidgets
@@ -131,11 +144,13 @@ public partial class LobbyScreen : Control
             _config.Slots[i].Occupied = false;
             _config.Slots[i].DisplayName = string.Empty;
             _config.Slots[i].Ready = false;
+            _config.Slots[i].IsNpc = false;
         }
 
         _config.Slots[0].Occupied = true;
         _config.Slots[0].DisplayName = MatchConfig.SanitizeDisplayName(_displayNameInput?.Text ?? _config.Slots[0].DisplayName);
         _config.Slots[0].Ready = isHost || !isOnlineCoop;
+        _config.Slots[0].IsNpc = false;
 
         if (_copyCodeButton != null)
         {
@@ -212,6 +227,7 @@ public partial class LobbyScreen : Control
             _config.Slots[i].Occupied = false;
             _config.Slots[i].DisplayName = string.Empty;
             _config.Slots[i].Ready = false;
+            _config.Slots[i].IsNpc = false;
         }
 
         _config.Slots[0].Occupied = true;
@@ -274,6 +290,7 @@ public partial class LobbyScreen : Control
             dst.DisplayName = src.Occupied ? MatchConfig.SanitizeDisplayName(src.DisplayName) : string.Empty;
             dst.HeroClass = src.HeroClass;
             dst.Ready = src.Occupied && src.Ready;
+            dst.IsNpc = src.Occupied && src.IsNpc;
         }
 
         RefreshAllUi();
@@ -327,6 +344,22 @@ public partial class LobbyScreen : Control
 
         if (_config.IsHeroTakenByOtherSlot(heroClass, slotIndex))
         {
+            // Allow the host to swap heroes with an NPC teammate by clicking that hero's card.
+            if (_config.IsHost && slotIndex == _config.LocalSlot)
+            {
+                int ownerSlot = FindHeroOwnerSlot(heroClass);
+                if (ownerSlot > 0 && _config.Slots[ownerSlot].IsNpc)
+                {
+                    HeroClass previousHero = _config.Slots[slotIndex].HeroClass;
+                    _config.Slots[slotIndex].HeroClass = heroClass;
+                    _config.Slots[ownerSlot].HeroClass = previousHero;
+                    _config.Slots[ownerSlot].DisplayName = PlayerSlotConfig.FormatNpcDisplayName(previousHero);
+                    RefreshAllUi();
+                    EmitLocalPlayerChanged();
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -619,6 +652,33 @@ public partial class LobbyScreen : Control
         readyBadge.AddThemeFontSizeOverride("font_size", 12);
         hbox.AddChild(readyBadge);
 
+        Button? addNpcButton = null;
+        Button? cycleNpcHeroButton = null;
+        Button? removeNpcButton = null;
+
+        if (slotIndex > 0)
+        {
+            int capturedSlot = slotIndex;
+
+            addNpcButton = CreateCompactSlotButton("+ NPC", TextNpc);
+            addNpcButton.TooltipText = "Add an AI-controlled NPC teammate to this slot";
+            addNpcButton.Visible = false;
+            addNpcButton.Pressed += () => AddNpcRequested?.Invoke(capturedSlot);
+            hbox.AddChild(addNpcButton);
+
+            cycleNpcHeroButton = CreateCompactSlotButton("HERO", TextGold);
+            cycleNpcHeroButton.TooltipText = "Switch this NPC teammate to another available hero";
+            cycleNpcHeroButton.Visible = false;
+            cycleNpcHeroButton.Pressed += () => CycleNpcHeroRequested?.Invoke(capturedSlot);
+            hbox.AddChild(cycleNpcHeroButton);
+
+            removeNpcButton = CreateCompactSlotButton("✕", TextCrimson);
+            removeNpcButton.TooltipText = "Remove this NPC teammate";
+            removeNpcButton.Visible = false;
+            removeNpcButton.Pressed += () => RemoveNpcRequested?.Invoke(capturedSlot);
+            hbox.AddChild(removeNpcButton);
+        }
+
         return new SlotRowWidgets
         {
             Panel = rowPanel,
@@ -628,6 +688,9 @@ public partial class LobbyScreen : Control
             PlayerNameLabel = playerName,
             HeroNameLabel = heroName,
             ReadyBadgeLabel = readyBadge,
+            AddNpcButton = addNpcButton,
+            CycleNpcHeroButton = cycleNpcHeroButton,
+            RemoveNpcButton = removeNpcButton,
         };
     }
 
@@ -920,6 +983,7 @@ public partial class LobbyScreen : Control
 
             PlayerSlotConfig slot = _config.Slots[i];
             bool isLocal = i == _config.LocalSlot;
+            bool canHostManageNpc = i > 0 && _config.IsOnlineCoop && _config.IsHost && _hostServerReady;
 
             if (slot.Occupied)
             {
@@ -927,15 +991,33 @@ public partial class LobbyScreen : Control
                 w.SlotColorBar.Color = profile.PlayerColor with { A = 1.0f };
                 w.Portrait.Texture = LoadTextureSafe(profile.PortraitSpritePath);
                 w.PlayerNameLabel.Text = isLocal ? $"{slot.DisplayName} (You)" : slot.DisplayName;
-                w.PlayerNameLabel.AddThemeColorOverride("font_color", TextParchment);
+                w.PlayerNameLabel.AddThemeColorOverride("font_color", slot.IsNpc ? TextNpc : TextParchment);
                 w.HeroNameLabel.Text = $"{profile.DisplayName} — {profile.Title}";
-                w.ReadyBadgeLabel.Text = slot.Ready ? "READY" : "PICKING";
-                w.ReadyBadgeLabel.AddThemeColorOverride("font_color", slot.Ready ? TextReady : TextMuted);
+                w.ReadyBadgeLabel.Text = slot.IsNpc
+                    ? "BOT"
+                    : slot.Ready ? "READY" : "PICKING";
+                w.ReadyBadgeLabel.AddThemeColorOverride("font_color", slot.IsNpc ? TextNpc : (slot.Ready ? TextReady : TextMuted));
                 w.Panel.AddThemeStyleboxOverride("panel", CreateStyleBox(
                     PanelRecessed,
                     isLocal ? BorderGold : BorderBronze,
                     isLocal ? 2 : 1,
                     8, 6));
+
+                if (w.AddNpcButton != null)
+                {
+                    w.AddNpcButton.Visible = false;
+                }
+
+                if (w.CycleNpcHeroButton != null)
+                {
+                    w.CycleNpcHeroButton.Visible = canHostManageNpc && slot.IsNpc;
+                    w.CycleNpcHeroButton.Disabled = _config.OccupiedSlotCount >= HeroData.Profiles.Count;
+                }
+
+                if (w.RemoveNpcButton != null)
+                {
+                    w.RemoveNpcButton.Visible = canHostManageNpc && slot.IsNpc;
+                }
             }
             else
             {
@@ -943,13 +1025,28 @@ public partial class LobbyScreen : Control
                 w.Portrait.Texture = null;
                 w.PlayerNameLabel.Text = _config.IsOnlineCoop ? "Open Co-op Slot" : "Inactive (Solo)";
                 w.PlayerNameLabel.AddThemeColorOverride("font_color", TextMuted);
-                w.HeroNameLabel.Text = "Waiting for hero...";
+                w.HeroNameLabel.Text = canHostManageNpc ? "Waiting for player or NPC..." : "Waiting for hero...";
                 w.ReadyBadgeLabel.Text = "";
                 w.Panel.AddThemeStyleboxOverride("panel", CreateStyleBox(
                     new Color(0.06f, 0.058f, 0.08f, 0.7f),
                     BorderMuted,
                     1,
                     8, 6));
+
+                if (w.AddNpcButton != null)
+                {
+                    w.AddNpcButton.Visible = canHostManageNpc;
+                }
+
+                if (w.CycleNpcHeroButton != null)
+                {
+                    w.CycleNpcHeroButton.Visible = false;
+                }
+
+                if (w.RemoveNpcButton != null)
+                {
+                    w.RemoveNpcButton.Visible = false;
+                }
             }
         }
     }
@@ -981,14 +1078,17 @@ public partial class LobbyScreen : Control
             else if (isLockedByOther)
             {
                 PlayerSlotConfig owner = _config.Slots[ownerSlot];
+                bool canSwapWithNpc = _config.IsHost && _config.IsOnlineCoop && owner.IsNpc;
                 w.Card.AddThemeStyleboxOverride("panel", CreateStyleBox(
                     new Color(0.065f, 0.060f, 0.082f, 0.85f),
-                    BorderMuted,
+                    owner.IsNpc ? TextNpc with { A = 0.55f } : BorderMuted,
                     1, 12, 10));
-                w.LockBadge.Text = $"LOCKED (P{ownerSlot + 1})";
-                w.LockBadge.AddThemeColorOverride("font_color", TextCrimson);
-                w.SelectButton.Disabled = true;
-                w.SelectButton.Text = $"TAKEN BY {owner.DisplayName.ToUpperInvariant()}";
+                w.LockBadge.Text = owner.IsNpc ? $"NPC (P{ownerSlot + 1})" : $"LOCKED (P{ownerSlot + 1})";
+                w.LockBadge.AddThemeColorOverride("font_color", owner.IsNpc ? TextNpc : TextCrimson);
+                w.SelectButton.Disabled = !canSwapWithNpc;
+                w.SelectButton.Text = canSwapWithNpc
+                    ? $"SWAP WITH {owner.DisplayName.ToUpperInvariant()}"
+                    : $"TAKEN BY {owner.DisplayName.ToUpperInvariant()}";
             }
             else
             {
@@ -1173,6 +1273,25 @@ public partial class LobbyScreen : Control
             ContentMarginTop = padY,
             ContentMarginBottom = padY,
         };
+    }
+
+    private static Button CreateCompactSlotButton(string text, Color textColor)
+    {
+        Button btn = new()
+        {
+            Text = text,
+            CustomMinimumSize = new Vector2(0, 28),
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 11);
+        btn.AddThemeColorOverride("font_color", textColor);
+        btn.AddThemeColorOverride("font_hover_color", Colors.White);
+        btn.AddThemeColorOverride("font_disabled_color", TextMuted);
+        btn.AddThemeStyleboxOverride("normal", CreateStyleBox(new Color(0.14f, 0.13f, 0.19f, 0.96f), BorderBronze, 1, 7, 3));
+        btn.AddThemeStyleboxOverride("hover", CreateStyleBox(new Color(0.22f, 0.20f, 0.28f, 1.0f), BorderGold, 1, 7, 3));
+        btn.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderGold, 1, 7, 3));
+        btn.AddThemeStyleboxOverride("disabled", CreateStyleBox(new Color(0.08f, 0.075f, 0.10f, 0.65f), BorderMuted, 1, 7, 3));
+        return btn;
     }
 
     private static Button CreateStyledButton(string text, bool isPrimary = false)
