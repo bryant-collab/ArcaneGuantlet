@@ -527,7 +527,7 @@ public static class EnemyData
         };
     }
 
-    public static int ComputeMaxHealth(EnemyKind kind, int tier)
+    public static int ComputeMaxHealth(EnemyKind kind, int tier, int playerCount = 1)
     {
         EnemyProfile profile = GetProfile(kind);
         if (profile.IsImmuneToShotsAndMelee || profile.IsUnkillable)
@@ -536,7 +536,8 @@ public static class EnemyData
         }
 
         EnemyTierProfile tierProfile = GetTierProfile(tier);
-        return Math.Max(1, (int)MathF.Round(profile.BaseHealth * tierProfile.HealthMultiplier));
+        float partyMult = MultiplayerBalance.GetEnemyHealthMultiplier(kind, playerCount);
+        return Math.Max(1, (int)MathF.Round(profile.BaseHealth * tierProfile.HealthMultiplier * partyMult));
     }
 
     public static int ComputeContactDamage(EnemyKind kind, int tier)
@@ -570,7 +571,7 @@ public static class EnemyData
         return profile.BaseScoreReward * tierProfile.ScoreMultiplier;
     }
 
-    public static int ComputeDrainCap(EnemyKind kind, int tier)
+    public static int ComputeDrainCap(EnemyKind kind, int tier, int playerCount = 1)
     {
         EnemyProfile profile = GetProfile(kind);
         if (profile.BaseDrainCap <= 0)
@@ -579,7 +580,8 @@ public static class EnemyData
         }
 
         int clampedTier = ClampTier(tier);
-        return profile.BaseDrainCap + (clampedTier - 1) * 25;
+        int baseCap = profile.BaseDrainCap + (clampedTier - 1) * 25;
+        return Math.Max(1, (int)MathF.Round(baseCap * MultiplayerBalance.GetReaperDrainCapMultiplier(playerCount)));
     }
 }
 
@@ -796,11 +798,12 @@ public sealed class EnemySystem
         Vector2 position,
         Rect2 playableBounds,
         DeterministicRng rng,
-        uint sourceGeneratorId = 0)
+        uint sourceGeneratorId = 0,
+        int playerCount = 1)
     {
         int clampedTier = EnemyData.ClampTier(tier);
         EnemyProfile profile = EnemyData.GetProfile(kind);
-        int maxHp = EnemyData.ComputeMaxHealth(kind, clampedTier);
+        int maxHp = EnemyData.ComputeMaxHealth(kind, clampedTier, playerCount);
         int contactDmg = EnemyData.ComputeContactDamage(kind, clampedTier);
         Vector2 clampedPos = ClampToBounds(position, playableBounds, profile.CollisionRadius);
 
@@ -841,7 +844,7 @@ public sealed class EnemySystem
             PetrifyTimer = 0.0f,
             HitFlashTimer = 0.0f,
             DrainedTotal = 0,
-            DrainCap = EnemyData.ComputeDrainCap(kind, clampedTier),
+            DrainCap = EnemyData.ComputeDrainCap(kind, clampedTier, playerCount),
             WanderDirection = wanderDir,
             WanderTimer = rng.NextFloat(1.0f, 2.2f),
             IsFleeing = false,

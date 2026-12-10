@@ -115,18 +115,19 @@ public static class DungeonGenerator
     /// Deterministically generates one of the handcrafted Timed Treasure Rooms for
     /// (<paramref name="runSeed"/>, <paramref name="sourceFloor"/>).
     /// </summary>
-    public static DungeonMap GenerateTreasureRoom(ulong runSeed, int sourceFloor)
+    public static DungeonMap GenerateTreasureRoom(ulong runSeed, int sourceFloor, int playerCount = 1)
     {
-        return HandcraftedRooms.BuildTimedTreasureRoom(runSeed, sourceFloor);
+        return HandcraftedRooms.BuildTimedTreasureRoom(runSeed, sourceFloor, playerCount);
     }
 
     /// <summary>
     /// Deterministically generates a complete, soft-lock-free dungeon floor for
     /// (<paramref name="runSeed"/>, <paramref name="floorNumber"/>).
     /// </summary>
-    public static DungeonMap GenerateFloor(ulong runSeed, int floorNumber)
+    public static DungeonMap GenerateFloor(ulong runSeed, int floorNumber, int playerCount = 1)
     {
         int floor = Math.Max(1, floorNumber);
+        int clampedPlayers = MultiplayerBalance.ClampPlayerCount(playerCount);
         ulong floorSeed = DeriveFloorSeed(runSeed, floor);
         var rng = new DeterministicRng(floorSeed);
         bool isBossFloor = IsBossFloor(floor);
@@ -173,7 +174,8 @@ public static class DungeonGenerator
                 floor,
                 enemies,
                 pickups,
-                preplacedTorches);
+                preplacedTorches,
+                clampedPlayers);
 
             // Connect the easternmost procedural room to the Boss Arena via a 3-tile-wide grand entry corridor.
             int anchorRoomIdx = SelectBossCorridorAnchorRoom(rooms, bossOriginZ + HandcraftedRooms.BossArenaHeight / 2);
@@ -303,7 +305,7 @@ public static class DungeonGenerator
         // 13. Escalating Generators, Enemies, and Pickups.
         PlaceGenerators(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, generators, rng);
         PlaceEnemies(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, generators, enemies, rng);
-        PlaceFloorPickups(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, generators, pickups, rng);
+        PlaceFloorPickups(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, clampedPlayers, generators, pickups, rng);
 
         // 14. Build immutable room descriptors and final DungeonMap.
         var finalRooms = new DungeonRoomRect[rooms.Count];
@@ -1534,8 +1536,8 @@ public static class DungeonGenerator
             RoomDraft roomA = rooms[eligibleRoomIndices[cursor++]];
             RoomDraft roomB = rooms[eligibleRoomIndices[cursor++]];
 
-            if (!TryPickFreeRoomTile(tiles, width, roomA, reservedTiles, rng, out Vector2I tileA)
-                || !TryPickFreeRoomTile(tiles, width, roomB, reservedTiles, rng, out Vector2I tileB))
+            if (!TryPickInteriorFreeRoomTile(tiles, width, height, roomA, reservedTiles, rng, out Vector2I tileA)
+                || !TryPickInteriorFreeRoomTile(tiles, width, height, roomB, reservedTiles, rng, out Vector2I tileB))
             {
                 continue;
             }
@@ -1922,6 +1924,7 @@ public static class DungeonGenerator
         bool[] reservedTiles,
         bool isBossFloor,
         int floor,
+        int playerCount,
         List<DungeonGeneratorSpawn> generators,
         List<DungeonPickupSpawn> pickups,
         DeterministicRng rng)
@@ -1969,8 +1972,8 @@ public static class DungeonGenerator
             pickups.Add(new DungeonPickupSpawn(FloorPickupKind.BoneKey, pos));
         }
 
-        // Food (Roast Haunch & Mead Flask: 2..4 per floor).
-        int foodCount = Math.Clamp(2 + floor / 6, 2, 4);
+        // Food (Roast Haunch & Mead Flask: scaled with player count to match party health drain).
+        int foodCount = MultiplayerBalance.GetFloorFoodCount(floor, playerCount);
         for (int i = 0; i < foodCount && TryTakePickupPos(out Vector2 pos); i++)
         {
             FloorPickupKind foodKind = rng.NextInt(2) == 0
@@ -1985,8 +1988,8 @@ public static class DungeonGenerator
             pickups.Add(new DungeonPickupSpawn(FloorPickupKind.TaintedMead, taintedPos));
         }
 
-        // Soul Vials (1..3 per floor).
-        int vialCount = Math.Clamp(1 + floor / 5, 1, 3);
+        // Soul Vials (scaled with player count so every hero can trigger class potions).
+        int vialCount = MultiplayerBalance.GetFloorSoulVialCount(floor, playerCount);
         for (int i = 0; i < vialCount && TryTakePickupPos(out Vector2 pos); i++)
         {
             pickups.Add(new DungeonPickupSpawn(FloorPickupKind.SoulVial, pos));
@@ -2000,8 +2003,9 @@ public static class DungeonGenerator
             pickups.Add(new DungeonPickupSpawn(FloorPickupKind.GoldHoard, pos, goldValue));
         }
 
-        // Permanent Upgrade (1 per floor starting Floor 2).
-        if (floor >= 2 && TryTakePickupPos(out Vector2 upgPos))
+        // Permanent Upgrades (scaled with player count starting Floor 2).
+        int upgradeCount = MultiplayerBalance.GetFloorUpgradeCount(floor, playerCount);
+        for (int i = 0; i < upgradeCount && TryTakePickupPos(out Vector2 upgPos); i++)
         {
             pickups.Add(new DungeonPickupSpawn(UpgradePool[rng.NextInt(UpgradePool.Length)], upgPos));
         }
@@ -2180,6 +2184,50 @@ public static class DungeonGenerator
         }
 
         return list;
+    }
+
+    private static bool TryPickInteriorFreeRoomTile(
+        DungeonTile[] tiles,
+        int width,
+        int height,
+        RoomDraft room,
+        bool[] reservedTiles,
+        DeterministicRng rng,
+        out Vector2I chosen)
+    {
+        int minX = Math.Max(1, room.X + 1);
+        int maxX = Math.Min(width - 2, room.X + room.Width - 2);
+        int minZ = Math.Max(1, room.Z + 1);
+        int maxZ = Math.Min(height - 2, room.Z + room.Height - 2);
+
+        var list = new List<Vector2I>(Math.Max(1, (maxX - minX + 1) * (maxZ - minZ + 1)));
+        for (int gz = minZ; gz <= maxZ; gz++)
+        {
+            for (int gx = minX; gx <= maxX; gx++)
+            {
+                int idx = gz * width + gx;
+                if (tiles[idx].Kind != DungeonTileKind.Floor || reservedTiles[idx])
+                {
+                    continue;
+                }
+
+                if (IsWalkableForNavigation(in tiles[idx - 1])
+                    && IsWalkableForNavigation(in tiles[idx + 1])
+                    && IsWalkableForNavigation(in tiles[idx - width])
+                    && IsWalkableForNavigation(in tiles[idx + width]))
+                {
+                    list.Add(new Vector2I(gx, gz));
+                }
+            }
+        }
+
+        if (list.Count > 0)
+        {
+            chosen = list[rng.NextInt(list.Count)];
+            return true;
+        }
+
+        return TryPickFreeRoomTile(tiles, width, room, reservedTiles, rng, out chosen);
     }
 
     private static bool TryPickFreeRoomTile(

@@ -188,7 +188,8 @@ public static class HandcraftedRooms
         int floorNumber,
         List<DungeonEnemySpawn> enemies,
         List<DungeonPickupSpawn> pickups,
-        List<DungeonTorchPlacement> torches)
+        List<DungeonTorchPlacement> torches,
+        int playerCount = 1)
     {
         if (originX < 1 || originZ < 1
             || originX + BossArenaWidth > mapWidth - 1
@@ -253,11 +254,31 @@ public static class HandcraftedRooms
         var bossSpawn = new DungeonEnemySpawn(EnemyKind.BoneDragon, bossTier, bossPos, IsBoss: true);
         enemies.Add(bossSpawn);
 
-        // 5. Place 2 tactical supply pickups tucked in the north and south boss room alcoves.
-        Vector2 northSupplyPos = GridToWorld(originX + 6, originZ, mapWidth, mapHeight);
-        Vector2 southSupplyPos = GridToWorld(originX + 6, originZ + BossArenaHeight - 1, mapWidth, mapHeight);
-        pickups.Add(new DungeonPickupSpawn(FloorPickupKind.RoastHaunch, northSupplyPos));
-        pickups.Add(new DungeonPickupSpawn(FloorPickupKind.SoulVial, southSupplyPos));
+        // 5. Place tactical supply pickups in the north and south boss room alcoves (scaled by party size).
+        ReadOnlySpan<Vector2I> foodSlots =
+        [
+            new Vector2I(originX + 6, originZ),
+            new Vector2I(originX + 4, originZ),
+            new Vector2I(originX + 8, originZ),
+        ];
+        int bossFoodCount = Math.Min(foodSlots.Length, MultiplayerBalance.GetBossArenaFoodCount(playerCount));
+        for (int i = 0; i < bossFoodCount; i++)
+        {
+            Vector2 pos = GridToWorld(foodSlots[i].X, foodSlots[i].Y, mapWidth, mapHeight);
+            pickups.Add(new DungeonPickupSpawn(FloorPickupKind.RoastHaunch, pos));
+        }
+
+        ReadOnlySpan<Vector2I> vialSlots =
+        [
+            new Vector2I(originX + 6, originZ + BossArenaHeight - 1),
+            new Vector2I(originX + 4, originZ + BossArenaHeight - 1),
+        ];
+        int bossVialCount = Math.Min(vialSlots.Length, MultiplayerBalance.GetBossArenaVialCount(playerCount));
+        for (int i = 0; i < bossVialCount; i++)
+        {
+            Vector2 pos = GridToWorld(vialSlots[i].X, vialSlots[i].Y, mapWidth, mapHeight);
+            pickups.Add(new DungeonPickupSpawn(FloorPickupKind.SoulVial, pos));
+        }
 
         // 6. Add 8 symmetrical wall torches framing the boss chamber (north, south, east, west walls).
         //    The grand entry corridor enters at local z = 4..6, so west wall torches at local z = 1 and z = 9 remain intact.
@@ -293,7 +314,7 @@ public static class HandcraftedRooms
     /// for (<paramref name="runSeed"/>, <paramref name="sourceFloor"/>).
     /// Zero enemies and zero generators; packed with Gold Hoards, food, and hidden vault loot.
     /// </summary>
-    public static DungeonMap BuildTimedTreasureRoom(ulong runSeed, int sourceFloor)
+    public static DungeonMap BuildTimedTreasureRoom(ulong runSeed, int sourceFloor, int playerCount = 1)
     {
         int floor = Math.Max(1, sourceFloor);
         ulong treasureSeed = DeriveTreasureSeed(runSeed, floor);
@@ -412,6 +433,17 @@ public static class HandcraftedRooms
         if (!foundExit)
         {
             tiles[exitTile.Y * width + exitTile.X].Kind = DungeonTileKind.ExitStairs;
+        }
+
+        int clampedPlayers = MultiplayerBalance.ClampPlayerCount(playerCount);
+        if (clampedPlayers >= 3)
+        {
+            pickups.Add(new DungeonPickupSpawn(FloorPickupKind.RoastHaunch, GridToWorld(7, 9, width, height)));
+        }
+
+        if (clampedPlayers >= 4)
+        {
+            pickups.Add(new DungeonPickupSpawn(FloorPickupKind.RoastHaunch, GridToWorld(9, 9, width, height)));
         }
 
         Vector2[] heroSpawns = heroSpawnList.Count == 4

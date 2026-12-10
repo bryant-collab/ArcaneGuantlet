@@ -179,7 +179,7 @@ public static class GeneratorData
         };
     }
 
-    public static int ComputeTierHealth(GeneratorKind kind, int tier)
+    public static int ComputeTierHealth(GeneratorKind kind, int tier, int playerCount = 1)
     {
         GeneratorProfile profile = GetProfile(kind);
         float mult = ClampTier(tier) switch
@@ -188,7 +188,8 @@ public static class GeneratorData
             3 => 1.75f,
             _ => 1.00f,
         };
-        return Math.Max(1, (int)MathF.Round(profile.BaseTierHealth * mult));
+        float partyMult = MultiplayerBalance.GetGeneratorHealthMultiplier(playerCount);
+        return Math.Max(1, (int)MathF.Round(profile.BaseTierHealth * mult * partyMult));
     }
 
     public static float GetTierScale(int tier)
@@ -318,11 +319,12 @@ public sealed class GeneratorSystem
         int tier,
         Vector2 position,
         Rect2 playableBounds,
-        DeterministicRng rng)
+        DeterministicRng rng,
+        int playerCount = 1)
     {
         int clampedTier = GeneratorData.ClampTier(tier);
         GeneratorProfile profile = GeneratorData.GetProfile(kind);
-        int tierHp = GeneratorData.ComputeTierHealth(kind, clampedTier);
+        int tierHp = GeneratorData.ComputeTierHealth(kind, clampedTier, playerCount);
         Vector2 clampedPos = ClampToBounds(position, playableBounds, profile.CollisionRadius);
 
         // Stagger initial spawn cooldown slightly via deterministic RNG so simultaneous generators don't all fire on the exact same tick.
@@ -355,7 +357,8 @@ public sealed class GeneratorSystem
     public GeneratorHitOutcome ApplyDamage(
         SimGeneratorState generator,
         int damage,
-        out int scoreReward)
+        out int scoreReward,
+        int playerCount = 1)
     {
         scoreReward = 0;
         if (!generator.IsAlive || damage <= 0)
@@ -374,7 +377,7 @@ public sealed class GeneratorSystem
         if (generator.Tier > GeneratorData.MinTier)
         {
             generator.Tier--;
-            int nextTierHp = GeneratorData.ComputeTierHealth(generator.Kind, generator.Tier);
+            int nextTierHp = GeneratorData.ComputeTierHealth(generator.Kind, generator.Tier, playerCount);
             generator.MaxTierHealth = nextTierHp;
             generator.TierHealth = nextTierHp;
             return GeneratorHitOutcome.TierDown;
@@ -395,9 +398,14 @@ public sealed class GeneratorSystem
         EnemySystem enemies,
         Rect2 playableBounds,
         DeterministicRng rng,
-        DungeonMap? dungeonMap = null)
+        DungeonMap? dungeonMap = null,
+        IReadOnlyList<SimHeroState>? heroes = null,
+        int playerCount = 1)
     {
         float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
+        int maxActiveEnemies = MultiplayerBalance.GetMaxActiveEnemies(playerCount);
+        float spawnRateMult = MultiplayerBalance.GetGeneratorSpawnRateMultiplier(playerCount);
+        const float activationRadiusSq = MultiplayerBalance.GeneratorActivationRadius * MultiplayerBalance.GeneratorActivationRadius;
 
         for (int i = 0; i < _generators.Count; i++)
         {
@@ -408,13 +416,19 @@ public sealed class GeneratorSystem
             }
 
             gen.HitFlashTimer = MathF.Max(0.0f, gen.HitFlashTimer - dt);
-            gen.SpawnCooldown -= dt;
+
+            if (heroes != null && !IsAnyLivingHeroWithinRadius(gen.Position, heroes, activationRadiusSq))
+            {
+                continue;
+            }
+
+            gen.SpawnCooldown -= dt * spawnRateMult;
             if (gen.SpawnCooldown > 0.0f)
             {
                 continue;
             }
 
-            if (enemies.ActiveCount >= EnemySystem.MaxActiveEnemies
+            if (enemies.ActiveCount >= maxActiveEnemies
                 || enemies.CountActiveForGenerator(gen.Id) >= gen.MaxActiveSpawns)
             {
                 gen.SpawnCooldown = CapRetryInterval;
@@ -438,10 +452,28 @@ public sealed class GeneratorSystem
                 spawnPos,
                 playableBounds,
                 rng,
-                sourceGeneratorId: gen.Id);
+                sourceGeneratorId: gen.Id,
+                playerCount: playerCount);
 
             gen.SpawnCooldown = gen.SpawnInterval;
         }
+    }
+
+    private static bool IsAnyLivingHeroWithinRadius(
+        Vector2 origin,
+        IReadOnlyList<SimHeroState> heroes,
+        float radiusSq)
+    {
+        for (int i = 0; i < heroes.Count; i++)
+        {
+            SimHeroState hero = heroes[i];
+            if (hero.IsActive && hero.IsAlive && hero.Position.DistanceSquaredTo(origin) <= radiusSq)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

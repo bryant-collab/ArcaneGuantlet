@@ -64,7 +64,8 @@ public sealed class SimSoulStone
     public int OwnerSlot { get; }
     public Vector2 Position { get; internal set; }
     public int ReviveTicks { get; internal set; }
-    public float ReviveProgress => Math.Clamp((float)ReviveTicks / GameSimulation.CoopReviveTicks, 0.0f, 1.0f);
+    public int RequiredReviveTicks { get; internal set; } = GameSimulation.CoopReviveTicks;
+    public float ReviveProgress => Math.Clamp((float)ReviveTicks / Math.Max(1, RequiredReviveTicks), 0.0f, 1.0f);
     public int ReviverSlot { get; internal set; } = -1;
     public bool IsActive { get; internal set; }
 
@@ -82,6 +83,7 @@ public sealed class SimSoulStone
     internal void Clear()
     {
         ReviveTicks = 0;
+        RequiredReviveTicks = GameSimulation.CoopReviveTicks;
         ReviverSlot = -1;
         IsActive = false;
         IsDisconnectedHold = false;
@@ -176,6 +178,10 @@ public sealed class SimHeroState
     internal HashSet<Vector2I> MeleeHitTiles { get; } = new();
     internal int MeleeHitHeroMask { get; set; }
     public float HitFlashTimer { get; internal set; }
+
+    /// <summary>Brief post-revive invulnerability window so revived heroes are not instantly re-killed.</summary>
+    public float PostReviveInvulnTimer { get; internal set; }
+    public bool IsPostReviveInvulnerable => PostReviveInvulnTimer > 0.0f;
 
     /// <summary>Remaining duration of Grokk's Bloodrage (+50% melee &amp; shot damage, +50% movement speed).</summary>
     public float BloodrageTimer { get; internal set; }
@@ -430,7 +436,8 @@ public sealed class GameSimulation
     /// </summary>
     public DungeonMap LoadFloor(int floorNumber, bool preserveHeroState = true)
     {
-        DungeonMap map = DungeonGenerator.GenerateFloor(RunSeed, floorNumber);
+        int playerCount = Math.Max(1, ActivePlayerCount);
+        DungeonMap map = DungeonGenerator.GenerateFloor(RunSeed, floorNumber, playerCount);
         LoadDungeonMap(map, preserveHeroState);
         return map;
     }
@@ -525,6 +532,7 @@ public sealed class GameSimulation
                 hero.MeleeSwingTimer = 0.0f;
                 hero.ClearMeleeSwingHits();
                 hero.HitFlashTimer = 0.0f;
+                hero.PostReviveInvulnTimer = 0.0f;
                 hero.BloodrageTimer = 0.0f;
                 hero.ShadowstepTimer = 0.0f;
                 hero.StandStillTimer = 0.0f;
@@ -668,6 +676,7 @@ public sealed class GameSimulation
         hero.MeleeSwingDuration = profile.MeleeSwingDuration;
         hero.MeleeSwingDirection = Vector2.Right;
         hero.HitFlashTimer = 0.0f;
+        hero.PostReviveInvulnTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
@@ -756,6 +765,7 @@ public sealed class GameSimulation
         hero.MeleeSwingTimer = 0.0f;
         hero.ClearMeleeSwingHits();
         hero.HitFlashTimer = 0.0f;
+        hero.PostReviveInvulnTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
@@ -1365,7 +1375,7 @@ public sealed class GameSimulation
         Vector2 position,
         uint sourceGeneratorId = 0)
     {
-        return Enemies.Spawn(kind, tier, position, PlayableBounds, Rng, sourceGeneratorId);
+        return Enemies.Spawn(kind, tier, position, PlayableBounds, Rng, sourceGeneratorId, Math.Max(1, ActivePlayerCount));
     }
 
     /// <summary>
@@ -1376,7 +1386,7 @@ public sealed class GameSimulation
         int tier,
         Vector2 position)
     {
-        return Generators.Spawn(kind, tier, position, PlayableBounds, Rng);
+        return Generators.Spawn(kind, tier, position, PlayableBounds, Rng, Math.Max(1, ActivePlayerCount));
     }
 
     /// <summary>
@@ -1715,6 +1725,12 @@ public sealed class GameSimulation
             return 0;
         }
 
+        // Post-revive grace period blocks incoming combat damage without emitting Aegis Ward events.
+        if (hero.IsPostReviveInvulnerable)
+        {
+            return 0;
+        }
+
         // Aegis Ward blocks all incoming damage (health drain in Step still applies).
         if (hero.IsAegisWardActive)
         {
@@ -1745,7 +1761,7 @@ public sealed class GameSimulation
         hero.Health = Math.Max(0, hero.Health - finalDamage);
         hero.HitFlashTimer = HitFlashDuration;
 
-        // Taking damage interrupts any active co-op Soul Stone revival channel by this hero.
+        // Taking damage sets back any active co-op Soul Stone revival channel by 1.0s instead of wiping all progress.
         if (finalDamage > 0)
         {
             for (int s = 0; s < MaxPlayers; s++)
@@ -1753,7 +1769,7 @@ public sealed class GameSimulation
                 SimSoulStone stone = _soulStones[s];
                 if (stone.IsActive && stone.ReviverSlot == slot)
                 {
-                    stone.ReviveTicks = 0;
+                    stone.ReviveTicks = Math.Max(0, stone.ReviveTicks - TickRate);
                 }
             }
         }
@@ -1946,6 +1962,7 @@ public sealed class GameSimulation
         hero.MeleeSwingTimer = 0.0f;
         hero.ClearMeleeSwingHits();
         hero.HitFlashTimer = 0.0f;
+        hero.PostReviveInvulnTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
@@ -2151,6 +2168,16 @@ public sealed class GameSimulation
     private void StepSoulStones()
     {
         float reviveRadiusSq = CoopReviveRadius * CoopReviveRadius;
+        int livingHeroCount = 0;
+        for (int h = 0; h < MaxPlayers; h++)
+        {
+            if (_heroes[h].IsActive && _heroes[h].IsAlive)
+            {
+                livingHeroCount++;
+            }
+        }
+
+        int requiredReviveTicks = MultiplayerBalance.GetCoopReviveTicks(livingHeroCount);
 
         for (int s = 0; s < MaxPlayers; s++)
         {
@@ -2159,6 +2186,8 @@ public sealed class GameSimulation
             {
                 continue;
             }
+
+            stone.RequiredReviveTicks = requiredReviveTicks;
 
             SimHeroState fallenHero = _heroes[stone.OwnerSlot];
             if (!fallenHero.IsActive || fallenHero.IsAlive)
@@ -2225,7 +2254,7 @@ public sealed class GameSimulation
             }
 
             stone.ReviveTicks++;
-            if (stone.ReviveTicks >= CoopReviveTicks)
+            if (stone.ReviveTicks >= requiredReviveTicks)
             {
                 int cost = CoopReviveBaseScoreCost + CoopReviveEscalationCost * fallenHero.LevelReviveCount;
                 int paid = Math.Min(fallenHero.Score, cost);
@@ -2268,6 +2297,7 @@ public sealed class GameSimulation
         fallenHero.MeleeSwingTimer = 0.0f;
         fallenHero.ClearMeleeSwingHits();
         fallenHero.HitFlashTimer = 0.0f;
+        fallenHero.PostReviveInvulnTimer = MultiplayerBalance.PostReviveInvulnerabilityDuration;
         fallenHero.BloodrageTimer = 0.0f;
         fallenHero.ShadowstepTimer = 0.0f;
         fallenHero.StandStillTimer = 0.0f;
@@ -2348,6 +2378,7 @@ public sealed class GameSimulation
                 hero.ClearMeleeSwingHits();
             }
             hero.HitFlashTimer = MathF.Max(0.0f, hero.HitFlashTimer - FixedDelta);
+            hero.PostReviveInvulnTimer = MathF.Max(0.0f, hero.PostReviveInvulnTimer - FixedDelta);
             hero.BloodrageTimer = MathF.Max(0.0f, hero.BloodrageTimer - FixedDelta);
             hero.ShadowstepTimer = MathF.Max(0.0f, hero.ShadowstepTimer - FixedDelta);
             hero.RegenShimmerTimer = MathF.Max(0.0f, hero.RegenShimmerTimer - FixedDelta);
@@ -2451,9 +2482,9 @@ public sealed class GameSimulation
                 }
             }
 
-            if (CurrentMap != null)
+            if (CurrentMap != null && TryTriggerHeroTeleporter(hero))
             {
-                TryTriggerHeroTeleporter(hero);
+                sharedScreenBounds = ComputeSharedScreenBounds(_heroes);
             }
 
             if (input.Aim.LengthSquared() > MotionEpsilonSq)
@@ -2537,7 +2568,7 @@ public sealed class GameSimulation
         StepSoulStones();
         Potions.StepImpTurrets(FixedDelta, Projectiles, TurretTargetProvider);
         StepMalacharShoulderImp();
-        Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng, CurrentMap);
+        Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng, CurrentMap, _heroes, Math.Max(1, ActivePlayerCount));
         Enemies.Step(FixedDelta, this);
 
         Projectiles.Step(FixedDelta, PlayableBounds, CurrentMap);
@@ -2721,7 +2752,21 @@ public sealed class GameSimulation
         nextPosition = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
         if (sharedScreenBounds.HasValue)
         {
-            nextPosition = ClampToRectBounds(nextPosition, sharedScreenBounds.Value, hero.CollisionRadius);
+            Vector2 clampedToScreen = ClampToRectBounds(nextPosition, sharedScreenBounds.Value, hero.CollisionRadius);
+            if (clampedToScreen != nextPosition)
+            {
+                nextPosition = clampedToScreen;
+                if (CurrentMap != null && !hero.IgnoresInteriorWalls)
+                {
+                    nextPosition = CurrentMap.ResolveCircleCollision(
+                        nextPosition,
+                        hero.CollisionRadius,
+                        ignoresInteriorWalls: false,
+                        out _,
+                        out _);
+                    nextPosition = ClampToPlayableBounds(nextPosition, hero.CollisionRadius);
+                }
+            }
         }
 
         return nextPosition;
@@ -2755,9 +2800,9 @@ public sealed class GameSimulation
         {
             hero.MeleeDashRemainingDistance = profile.MeleeDashDistance;
             StepHeroMeleeDash(hero, profile, sharedScreenBounds);
-            if (CurrentMap != null)
+            if (CurrentMap != null && TryTriggerHeroTeleporter(hero))
             {
-                TryTriggerHeroTeleporter(hero);
+                sharedScreenBounds = ComputeSharedScreenBounds(_heroes);
             }
         }
         else
@@ -3094,6 +3139,13 @@ public sealed class GameSimulation
                     continue;
                 }
 
+                // Leave healing food on the floor if this hero is already at full health so teammates can use it.
+                if ((pickup.Kind == FloorPickupKind.RoastHaunch || pickup.Kind == FloorPickupKind.MeadFlask)
+                    && hero.Health >= hero.MaxHealth)
+                {
+                    continue;
+                }
+
                 // Soul Ankh is max 1 carried per hero; leave it on the floor for a teammate if already carrying one.
                 if (pickup.Kind == FloorPickupKind.SoulAnkh && hero.HasSoulAnkh)
                 {
@@ -3402,7 +3454,37 @@ public sealed class GameSimulation
 
         if (wasKilled)
         {
-            AwardScoreToSlot(sourceSlot, scoreReward);
+            if (enemy.Kind == EnemyKind.BoneDragon && IsCoopMode && scoreReward > 0)
+            {
+                int killerBonus = scoreReward / 2;
+                AwardScoreToSlot(sourceSlot, killerBonus);
+
+                int livingCount = 0;
+                for (int i = 0; i < MaxPlayers; i++)
+                {
+                    if (_heroes[i].IsActive && _heroes[i].IsAlive)
+                    {
+                        livingCount++;
+                    }
+                }
+
+                int sharedPool = scoreReward - killerBonus;
+                if (livingCount > 0 && sharedPool > 0)
+                {
+                    int perHeroShare = Math.Max(1, sharedPool / livingCount);
+                    for (int i = 0; i < MaxPlayers; i++)
+                    {
+                        if (_heroes[i].IsActive && _heroes[i].IsAlive)
+                        {
+                            AwardScoreToSlot(i, perHeroShare);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                AwardScoreToSlot(sourceSlot, scoreReward);
+            }
             if (enemy.Kind == EnemyKind.KoboldPickpocket)
             {
                 if (enemy.StolenPotions > 0)
@@ -3502,7 +3584,7 @@ public sealed class GameSimulation
 
     private void ApplyGeneratorHitInternal(SimGeneratorState generator, int damage, int sourceSlot)
     {
-        GeneratorHitOutcome outcome = Generators.ApplyDamage(generator, damage, out int scoreReward);
+        GeneratorHitOutcome outcome = Generators.ApplyDamage(generator, damage, out int scoreReward, Math.Max(1, ActivePlayerCount));
         switch (outcome)
         {
             case GeneratorHitOutcome.Damaged:
@@ -3767,7 +3849,7 @@ public sealed class GameSimulation
                     Direction: Vector2.Zero,
                     Value: sourceFloor,
                     HeroClass: heroClass));
-                LoadDungeonMap(DungeonGenerator.GenerateTreasureRoom(RunSeed, sourceFloor), preserveHeroState: true);
+                LoadDungeonMap(DungeonGenerator.GenerateTreasureRoom(RunSeed, sourceFloor, Math.Max(1, ActivePlayerCount)), preserveHeroState: true);
                 return true;
             }
         }
@@ -3807,11 +3889,11 @@ public sealed class GameSimulation
             HeroClass: heroClass));
     }
 
-    private void TryTriggerHeroTeleporter(SimHeroState hero)
+    private bool TryTriggerHeroTeleporter(SimHeroState hero)
     {
         if (CurrentMap == null)
         {
-            return;
+            return false;
         }
 
         Vector2I heroTile = CurrentMap.WorldToGrid(hero.Position);
@@ -3822,30 +3904,30 @@ public sealed class GameSimulation
         if (!withinPadArea)
         {
             hero.IsOnTeleporterPad = false;
-            return;
+            return false;
         }
 
         // Prevent ping-ponging while standing on an arrival pad: require stepping off first.
         if (hero.IsOnTeleporterPad)
         {
             hero.TeleporterCooldown = MathF.Max(hero.TeleporterCooldown, 0.25f);
-            return;
+            return false;
         }
 
         if (hero.TeleporterCooldown > 0.0f)
         {
-            return;
+            return false;
         }
 
         Vector2 padCenter = CurrentMap.GridToWorld(heroTile.X, heroTile.Y);
         if (hero.Position.DistanceSquaredTo(padCenter) > 0.75f * 0.75f)
         {
-            return;
+            return false;
         }
 
         if (!CurrentMap.TryGetTeleporterDestination(heroTile, out Vector2 destPos, out _, out int pairId))
         {
-            return;
+            return false;
         }
 
         Vector2 travelDir = NormalizeSafe(destPos - hero.Position);
@@ -3865,8 +3947,9 @@ public sealed class GameSimulation
             Value: pairId,
             HeroClass: hero.HeroClass));
 
-        // Shared-screen co-op rule: pull distant living teammates (> 12.0f) near destPos.
-        const float maxCoopPullDistSq = 12.0f * 12.0f;
+        // Shared-screen co-op rule: pull every living teammate who is not already right next to
+        // destPos with unobstructed line-of-sight so the party can never be split across walls.
+        const float alreadyAtDestDistSq = 2.5f * 2.5f;
         int pullIndex = 0;
         for (int otherSlot = 0; otherSlot < MaxPlayers; otherSlot++)
         {
@@ -3881,16 +3964,17 @@ public sealed class GameSimulation
                 continue;
             }
 
-            if (other.Position.DistanceSquaredTo(destPos) > maxCoopPullDistSq)
+            bool alreadyWithArriver = other.Position.DistanceSquaredTo(destPos) <= alreadyAtDestDistSq
+                && CurrentMap.HasProjectileLineOfSight(other.Position, destPos, radius: 0.20f);
+            if (!alreadyWithArriver)
             {
-                float angle = (Mathf.Tau * pullIndex) / 3.0f;
+                Vector2 pulledPos = FindSafeTeleporterArrivalPosition(destPos, other.CollisionRadius, pullIndex);
                 pullIndex++;
-                Vector2 offset = new(MathF.Cos(angle) * 1.15f, MathF.Sin(angle) * 1.15f);
-                Vector2 pulledPos = CurrentMap.FindNearestWalkablePosition(destPos + offset, other.CollisionRadius);
                 Vector2 otherDir = NormalizeSafe(pulledPos - other.Position);
                 other.Position = pulledPos;
                 other.PrevPosition = pulledPos;
                 ResetShoulderImpToPerch(other);
+                other.MeleeDashRemainingDistance = 0.0f;
                 other.TeleporterCooldown = 1.0f;
                 Vector2I pulledTile = CurrentMap.WorldToGrid(pulledPos);
                 other.IsOnTeleporterPad = CurrentMap.GetTile(pulledTile.X, pulledTile.Y).Kind == DungeonTileKind.Teleporter;
@@ -3905,6 +3989,57 @@ public sealed class GameSimulation
                     HeroClass: other.HeroClass));
             }
         }
+
+        return true;
+    }
+
+    private Vector2 FindSafeTeleporterArrivalPosition(Vector2 destPos, float collisionRadius, int pullIndex)
+    {
+        if (CurrentMap == null)
+        {
+            return ClampToPlayableBounds(destPos, collisionRadius);
+        }
+
+        const int candidateDirections = 8;
+        float losRadius = MathF.Min(collisionRadius * 0.5f, 0.25f);
+        ReadOnlySpan<float> candidateRadii = [1.10f, 0.65f];
+
+        for (int rIdx = 0; rIdx < candidateRadii.Length; rIdx++)
+        {
+            float dist = candidateRadii[rIdx];
+            for (int step = 0; step < candidateDirections; step++)
+            {
+                int dirIdx = (pullIndex * 2 + step) % candidateDirections;
+                float angle = (Mathf.Tau * dirIdx) / candidateDirections;
+                Vector2 candidate = destPos + new Vector2(MathF.Cos(angle) * dist, MathF.Sin(angle) * dist);
+                if (!PlayableBounds.HasPoint(candidate))
+                {
+                    continue;
+                }
+
+                if (!CurrentMap.IsWalkableWorldPosition(candidate, collisionRadius, ignoresInteriorWalls: false))
+                {
+                    continue;
+                }
+
+                if (!CurrentMap.HasProjectileLineOfSight(destPos, candidate, losRadius))
+                {
+                    continue;
+                }
+
+                Vector2 afterGen = ResolveHeroGeneratorPushout(candidate, collisionRadius);
+                if (afterGen.DistanceSquaredTo(candidate) > 0.0001f)
+                {
+                    continue;
+                }
+
+                return candidate;
+            }
+        }
+
+        // Tight niche fallback: landing directly on the teleporter pad guarantees the teammate
+        // stays in the exact same room on the same side of every wall.
+        return destPos;
     }
 
     private void ApplyDungeonTileDamage(Vector2I tileCoord, int damage, int sourceSlot)

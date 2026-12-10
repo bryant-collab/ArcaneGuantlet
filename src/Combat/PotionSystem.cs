@@ -366,14 +366,12 @@ public sealed class PotionSystem
     }
 
     /// <summary>
-    /// Imp Fetch collects any beneficial lootable floor pickup, while skipping traps/hazards
-    /// (Tainted Mead, Black Vial, and Cursed Chests).
+    /// Imp Fetch collects Gold Hoards only (per design spec), never grabbing food, upgrades,
+    /// amulets, keys, vials, or traps/hazards so Malachar cannot vacuum co-op loot from teammates.
     /// </summary>
     public static bool CanImpFetch(FloorPickupKind kind)
     {
-        return kind != FloorPickupKind.TaintedMead
-            && kind != FloorPickupKind.BlackVial
-            && kind != FloorPickupKind.CursedChest;
+        return kind == FloorPickupKind.GoldHoard;
     }
 
     /// <summary>
