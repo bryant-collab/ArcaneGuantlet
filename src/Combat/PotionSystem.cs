@@ -34,7 +34,7 @@ public static class PotionConstants
 
     /// <summary>Malachar's Imp Fetch acquisition range: 3 dungeon tiles = 6.0 world units.</summary>
     public const float ImpFetchRange = 6.0f;
-    /// <summary>Maximum distance from Malachar before a mid-flight imp abandons its current target and retargets/returns.</summary>
+    /// <summary>Maximum distance from Malachar before a mid-flight imp abandons its current target and returns.</summary>
     public const float ImpFetchLeashRange = 7.5f;
 
     /// <summary>Malachar's passive shoulder imp flies to fetch gold and auto-fires smaller green fel bolts at a random on-screen enemy.</summary>

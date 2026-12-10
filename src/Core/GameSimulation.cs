@@ -4400,8 +4400,10 @@ public sealed class GameSimulation
                 }
             }
 
-            // If idle, returning, or previous target was looted by someone else, check for a loot target within 3 tiles.
-            if (targetPickup == null && TryFindImpFetchTarget(hero, out SimFloorPickup? nextTarget))
+            // Only acquire a new loot target when perched on Malachar's shoulder so the imp must return after each item.
+            if (targetPickup == null
+                && !hero.IsShoulderImpDetached
+                && TryFindImpFetchTarget(hero, out SimFloorPickup? nextTarget))
             {
                 targetPickup = nextTarget;
                 hero.ShoulderImpTargetPickupId = targetPickup!.Id;
@@ -4428,12 +4430,6 @@ public sealed class GameSimulation
 
                     CollectFloorPickup(hero, targetPickup);
                     hero.ShoulderImpTargetPickupId = 0;
-
-                    // Chain immediately to the next loot target in range if one exists.
-                    if (TryFindImpFetchTarget(hero, out SimFloorPickup? chainedTarget))
-                    {
-                        hero.ShoulderImpTargetPickupId = chainedTarget!.Id;
-                    }
                 }
                 else if (dist > 0.0001f)
                 {
