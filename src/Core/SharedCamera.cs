@@ -16,6 +16,43 @@ public partial class SharedCamera : Camera3D
     [Export]
     public Vector3 LookAtOffset { get; set; } = GameSimulation.DefaultCameraLookAtOffset;
 
+    /// <summary>
+    /// Static southward (+Z) focus bias that compensates for perspective foreshortening
+    /// and the bottom HUD bar so the playable view above the bar feels vertically balanced.
+    /// </summary>
+    [Export]
+    public float FocusOffsetZ { get; set; } = GameSimulation.DefaultCameraFocusOffsetZ;
+
+    /// <summary>
+    /// Extra southward (+Z) look-ahead distance when moving down on screen.
+    /// </summary>
+    [Export]
+    public float SouthLookAheadDistance { get; set; } = 1.6f;
+
+    /// <summary>
+    /// Extra northward (-Z) look-ahead distance when moving up on screen.
+    /// </summary>
+    [Export]
+    public float NorthLookAheadDistance { get; set; } = 1.6f;
+
+    /// <summary>
+    /// Vertical target speed (world units/sec) that maps to full look-ahead distance.
+    /// </summary>
+    [Export]
+    public float LookAheadReferenceSpeed { get; set; } = 4.0f;
+
+    /// <summary>
+    /// Exponential smoothing speed when engaging or shifting look-ahead during movement.
+    /// </summary>
+    [Export]
+    public float LookAheadEngageSpeed { get; set; } = 2.6f;
+
+    /// <summary>
+    /// Exponential smoothing speed when relaxing look-ahead back to neutral while idle.
+    /// </summary>
+    [Export]
+    public float LookAheadReturnSpeed { get; set; } = 1.6f;
+
     [Export]
     public float FollowSpeed { get; set; } = 6.0f;
 
@@ -34,8 +71,16 @@ public partial class SharedCamera : Camera3D
     [Export]
     public float MaxShakeIntensity { get; set; } = 0.65f;
 
+    private const float LookAheadVelocitySmoothing = 8.0f;
+    private const float LookAheadVelocityDeadzone = 0.35f;
+    private const float TeleportJumpThresholdSq = 9.0f;
+
     private readonly RandomNumberGenerator _visualRng = new();
     private Vector3 _desiredTarget = Vector3.Zero;
+    private Vector3 _previousRawTarget = Vector3.Zero;
+    private bool _hasPreviousRawTarget;
+    private float _smoothedVelZ;
+    private float _currentLookAheadZ;
     private Vector3 _currentFocus = Vector3.Zero;
     private float _shakeIntensity;
 
@@ -55,7 +100,13 @@ public partial class SharedCamera : Camera3D
     public override void _Process(double delta)
     {
         float dt = (float)delta;
-        Vector3 clampedTarget = ClampTarget(_desiredTarget);
+        UpdateVerticalLookAhead(dt);
+
+        Vector3 effectiveTarget = new(
+            _desiredTarget.X,
+            0.0f,
+            _desiredTarget.Z + FocusOffsetZ + _currentLookAheadZ);
+        Vector3 clampedTarget = ClampTarget(effectiveTarget);
 
         float alpha = 1.0f - Mathf.Exp(-Mathf.Max(0.01f, FollowSpeed) * dt);
         _currentFocus = _currentFocus.Lerp(clampedTarget, alpha);
@@ -107,7 +158,12 @@ public partial class SharedCamera : Camera3D
     /// </summary>
     public void SnapToTarget()
     {
-        _currentFocus = ClampTarget(_desiredTarget);
+        _previousRawTarget = _desiredTarget;
+        _hasPreviousRawTarget = true;
+        _smoothedVelZ = 0.0f;
+        _currentLookAheadZ = 0.0f;
+        Vector3 effectiveTarget = new(_desiredTarget.X, 0.0f, _desiredTarget.Z + FocusOffsetZ);
+        _currentFocus = ClampTarget(effectiveTarget);
         ApplyCameraTransform(_currentFocus, Vector3.Zero);
     }
 
@@ -150,6 +206,50 @@ public partial class SharedCamera : Camera3D
 
         worldPoint = Vector3.Zero;
         return false;
+    }
+
+    private void UpdateVerticalLookAhead(float dt)
+    {
+        if (!_hasPreviousRawTarget)
+        {
+            _previousRawTarget = _desiredTarget;
+            _hasPreviousRawTarget = true;
+            return;
+        }
+
+        if (dt <= 0.0001f)
+        {
+            return;
+        }
+
+        Vector3 rawDelta = _desiredTarget - _previousRawTarget;
+        _previousRawTarget = _desiredTarget;
+
+        // Ignore large one-frame teleports (e.g. teleporter pads or floor transitions).
+        if (rawDelta.LengthSquared() <= TeleportJumpThresholdSq)
+        {
+            float instantVelZ = rawDelta.Z / dt;
+            float velAlpha = 1.0f - Mathf.Exp(-LookAheadVelocitySmoothing * dt);
+            _smoothedVelZ = Mathf.Lerp(_smoothedVelZ, instantVelZ, velAlpha);
+        }
+
+        float targetLookAheadZ = 0.0f;
+        if (Mathf.Abs(_smoothedVelZ) > LookAheadVelocityDeadzone)
+        {
+            float normalized = Mathf.Clamp(_smoothedVelZ / Mathf.Max(0.1f, LookAheadReferenceSpeed), -1.0f, 1.0f);
+            targetLookAheadZ = normalized >= 0.0f
+                ? normalized * Mathf.Max(0.0f, SouthLookAheadDistance)
+                : normalized * Mathf.Max(0.0f, NorthLookAheadDistance);
+        }
+
+        bool isReturningToNeutral = Mathf.Abs(targetLookAheadZ) < Mathf.Abs(_currentLookAheadZ)
+            && Mathf.Sign(targetLookAheadZ) == Mathf.Sign(_currentLookAheadZ);
+        float rate = isReturningToNeutral || Mathf.IsZeroApprox(targetLookAheadZ)
+            ? Mathf.Max(0.01f, LookAheadReturnSpeed)
+            : Mathf.Max(0.01f, LookAheadEngageSpeed);
+
+        float lookAlpha = 1.0f - Mathf.Exp(-rate * dt);
+        _currentLookAheadZ = Mathf.Lerp(_currentLookAheadZ, targetLookAheadZ, lookAlpha);
     }
 
     private Vector3 ClampTarget(Vector3 target)

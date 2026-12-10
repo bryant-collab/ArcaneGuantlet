@@ -304,6 +304,7 @@ public sealed class GameSimulation
     public const float CameraFovDegrees = 38.0f;
     public const float CameraAspectRatio = 16.0f / 9.0f;
     public const float EnemyAttackScreenNdcMargin = 0.90f;
+    public const float DefaultCameraFocusOffsetZ = 2.0f;
     public static readonly Vector3 DefaultCameraOffset = new(0.0f, 12.5f, 10.5f);
     public static readonly Vector3 DefaultCameraLookAtOffset = new(0.0f, 0.6f, 0.0f);
 
@@ -1127,9 +1128,10 @@ public sealed class GameSimulation
 
         float minZ = PlayableBounds.Position.Y + CameraBoundsMargin;
         float maxZ = PlayableBounds.End.Y - CameraBoundsMargin;
+        float targetZ = centroid.Y + DefaultCameraFocusOffsetZ;
         float clampedZ = minZ > maxZ
             ? PlayableBounds.Position.Y + PlayableBounds.Size.Y * 0.5f
-            : Math.Clamp(centroid.Y, minZ, maxZ);
+            : Math.Clamp(targetZ, minZ, maxZ);
 
         focus = new Vector2(clampedX, clampedZ);
         return true;
