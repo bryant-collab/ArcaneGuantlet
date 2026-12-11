@@ -185,7 +185,7 @@ public sealed class SnapshotInterpolator
             HeroSnapshot hTo = to.Heroes[i];
             HeroSnapshot hOut = hTo;
 
-            if (hFrom.IsOccupied && hTo.IsOccupied && hFrom.IsAlive && hTo.IsAlive)
+            if (hFrom.IsOccupied && hTo.IsOccupied && hFrom.IsAlive && hTo.IsAlive && !hFrom.HasReachedExit && !hTo.HasReachedExit)
             {
                 if (hFrom.Position.DistanceSquaredTo(hTo.Position) <= snapDistSq)
                 {

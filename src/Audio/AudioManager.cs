@@ -464,6 +464,10 @@ public partial class AudioManager : Node
                 PlaySfx(SfxId.Revive, volumeDb: 1.0f);
                 break;
 
+            case SimEventKind.HeroReachedExit:
+                PlaySfx(SfxId.FloorExit, volumeDb: -2.0f, pitchScale: 1.18f);
+                break;
+
             case SimEventKind.FloorTransitioned:
             case SimEventKind.ExitWarpTriggered:
             case SimEventKind.HeroTeleported:
@@ -589,7 +593,7 @@ public partial class AudioManager : Node
         }
 
         SimHeroState hero = simulation.Heroes[localPlayerSlot];
-        if (!hero.IsActive || !hero.IsAlive || hero.Health <= 0 || hero.Health > LowHpWarningThreshold)
+        if (!hero.IsInPlay || hero.Health <= 0 || hero.Health > LowHpWarningThreshold)
         {
             _lowHpChimeTimer = 0.0;
             return;

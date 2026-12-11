@@ -54,6 +54,7 @@ public enum SimEventKind : byte
     HazardTriggered = 38,
     HazardDestroyed = 39,
     HazardExploded = 40,
+    HeroReachedExit = 41,
 }
 
 /// <summary>
@@ -144,6 +145,10 @@ public sealed class SimHeroState
     public int SlotIndex { get; }
     public bool IsActive { get; internal set; }
     public bool IsAlive { get; internal set; }
+    /// <summary>True when this hero has entered the floor exit and is waiting off-map for teammates.</summary>
+    public bool HasReachedExit { get; internal set; }
+    /// <summary>True when this hero is active, alive, and currently on the floor (not waiting at the exit).</summary>
+    public bool IsInPlay => IsActive && IsAlive && !HasReachedExit;
     public bool IsDisconnectedHold { get; internal set; }
     public int DisconnectedSavedHealth { get; internal set; }
     public HeroClass HeroClass { get; internal set; } = HeroClass.Grokk;
@@ -426,6 +431,59 @@ public sealed class GameSimulation
 
     public bool IsCoopMode => ActivePlayerCount > 1;
 
+    public int LivingHeroCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsActive && _heroes[i].IsAlive)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
+    public int ExitedHeroCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsActive && _heroes[i].IsAlive && _heroes[i].HasReachedExit)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
+    public int InPlayHeroCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsInPlay)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
+    private int _pendingExitWarpTargetFloor;
+
     /// <summary>Hero slot currently marked by a Cursed Hex (-1 if none).</summary>
     public int HexedHeroSlot { get; internal set; } = -1;
 
@@ -510,6 +568,7 @@ public sealed class GameSimulation
         }
 
         HexedHeroSlot = -1;
+        _pendingExitWarpTargetFloor = 0;
         ResetLevelReviveCounters();
 
         CurrentMap = map;
@@ -597,6 +656,7 @@ public sealed class GameSimulation
 
             hero.Position = spawnPos;
             hero.PrevPosition = spawnPos;
+            hero.HasReachedExit = false;
             ResetShoulderImpToPerch(hero);
             hero.MeleeSwingTimer = 0.0f;
             hero.ClearMeleeSwingHits();
@@ -697,6 +757,7 @@ public sealed class GameSimulation
         SimHeroState hero = _heroes[slot];
         hero.IsActive = true;
         hero.IsAlive = hero.IsActive;
+        hero.HasReachedExit = false;
         hero.HeroClass = heroClass;
         hero.MoveSpeed = safeSpeed;
         hero.CollisionRadius = safeRadius;
@@ -792,6 +853,7 @@ public sealed class GameSimulation
         SimHeroState hero = _heroes[slot];
         hero.IsActive = false;
         hero.IsAlive = false;
+        hero.HasReachedExit = false;
         hero.IsDisconnectedHold = false;
         hero.DisconnectedSavedHealth = 0;
         hero.IsMoving = false;
@@ -843,7 +905,7 @@ public sealed class GameSimulation
         for (int i = 0; i < MaxPlayers; i++)
         {
             SimHeroState hero = _heroes[i];
-            if (hero.IsActive && hero.IsAlive)
+            if (hero.IsInPlay)
             {
                 anchor = hero.Position;
                 foundLiving = true;
@@ -941,6 +1003,10 @@ public sealed class GameSimulation
                 Direction: Vector2.Zero,
                 Value: 0));
         }
+        else if (anyAlive)
+        {
+            TryCompletePendingFloorExit(slot);
+        }
     }
 
     /// <summary>
@@ -962,6 +1028,7 @@ public sealed class GameSimulation
 
         hero.DisconnectedSavedHealth = hero.IsAlive ? Math.Max(ReviveHealth, hero.Health) : 0;
         hero.IsAlive = false;
+        hero.HasReachedExit = false;
         hero.IsDisconnectedHold = true;
         hero.Position = safePos;
         hero.PrevPosition = safePos;
@@ -982,6 +1049,8 @@ public sealed class GameSimulation
             Direction: Vector2.Zero,
             Value: 0,
             HeroClass: hero.HeroClass));
+
+        TryCompletePendingFloorExit(slot);
     }
 
     /// <summary>
@@ -1134,6 +1203,7 @@ public sealed class GameSimulation
 
             hero.Position = spawnPos;
             hero.PrevPosition = spawnPos;
+            hero.HasReachedExit = false;
             ResetShoulderImpToPerch(hero);
         }
     }
@@ -1157,7 +1227,7 @@ public sealed class GameSimulation
             }
 
             activeCount++;
-            if (h.IsAlive)
+            if (h.IsInPlay)
             {
                 centroidSum += h.Position;
                 livingCount++;
@@ -1190,7 +1260,7 @@ public sealed class GameSimulation
         for (int i = 0; i < _heroes.Length; i++)
         {
             SimHeroState hero = _heroes[i];
-            if (hero.IsActive && hero.IsAlive)
+            if (hero.IsInPlay)
             {
                 centroidSum += hero.Position;
                 livingCount++;
@@ -1289,6 +1359,7 @@ public sealed class GameSimulation
             if (!hs.IsOccupied)
             {
                 hero.IsAlive = false;
+                hero.HasReachedExit = false;
                 hero.IsDisconnectedHold = false;
                 hero.IsMoving = false;
                 continue;
@@ -1299,6 +1370,7 @@ public sealed class GameSimulation
             hero.MoveSpeed = profile.MoveSpeedUnits;
             hero.CollisionRadius = profile.CollisionRadius;
             hero.IsAlive = hs.IsAlive;
+            hero.HasReachedExit = hs.HasReachedExit;
             hero.IsDisconnectedHold = !hs.IsConnected && hs.DisconnectHoldSeconds > 0.0f;
             hero.Health = hs.Health;
             hero.MaxHealth = hs.MaxHealth;
@@ -1339,7 +1411,7 @@ public sealed class GameSimulation
                 hexedSlot = i;
             }
 
-            if (i == localSlot && hs.IsAlive && predictedLocalPos.HasValue)
+            if (i == localSlot && hs.IsAlive && !hs.HasReachedExit && predictedLocalPos.HasValue)
             {
                 hero.Position = predictedLocalPos.Value;
                 hero.PrevPosition = predictedLocalPos.Value;
@@ -1356,7 +1428,7 @@ public sealed class GameSimulation
                 hero.IsMoving = hs.IsMoving;
             }
 
-            if (hs.IsShoulderImpDetached && hs.HeroClass == HeroClass.Malachar && hs.IsAlive)
+            if (hs.IsShoulderImpDetached && hs.HeroClass == HeroClass.Malachar && hs.IsAlive && !hs.HasReachedExit)
             {
                 hero.PrevShoulderImpPosition = hero.IsShoulderImpDetached
                     ? hero.ShoulderImpPosition
@@ -1502,7 +1574,7 @@ public sealed class GameSimulation
     {
         ValidateSlot(slot);
         SimHeroState hero = _heroes[slot];
-        if (!hero.IsActive || !hero.IsAlive || hero.Keys <= 0)
+        if (!hero.IsInPlay || hero.Keys <= 0)
         {
             return false;
         }
@@ -1522,7 +1594,7 @@ public sealed class GameSimulation
     {
         ValidateSlot(slot);
         SimHeroState hero = _heroes[slot];
-        if (!hero.IsActive || !hero.IsAlive)
+        if (!hero.IsInPlay)
         {
             return false;
         }
@@ -1655,7 +1727,7 @@ public sealed class GameSimulation
             if (pref >= 0 && pref < MaxPlayers)
             {
                 SimHeroState preferred = _heroes[pref];
-                if (preferred.IsActive && preferred.IsAlive && !preferred.IsInvisibleToEnemies)
+                if (preferred.IsInPlay && !preferred.IsInvisibleToEnemies)
                 {
                     return pref;
                 }
@@ -1665,7 +1737,7 @@ public sealed class GameSimulation
         if (HexedHeroSlot >= 0 && HexedHeroSlot < MaxPlayers)
         {
             SimHeroState hexed = _heroes[HexedHeroSlot];
-            if (hexed.IsActive && hexed.IsAlive && !hexed.IsInvisibleToEnemies)
+            if (hexed.IsInPlay && !hexed.IsInvisibleToEnemies)
             {
                 return HexedHeroSlot;
             }
@@ -1700,7 +1772,7 @@ public sealed class GameSimulation
             }
 
             SimHeroState candidate = _heroes[i];
-            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsInvisibleToEnemies)
+            if (!candidate.IsInPlay || candidate.IsInvisibleToEnemies)
             {
                 continue;
             }
@@ -1770,7 +1842,7 @@ public sealed class GameSimulation
         }
 
         SimHeroState hero = _heroes[slot];
-        if (!hero.IsActive || !hero.IsAlive)
+        if (!hero.IsInPlay)
         {
             return 0;
         }
@@ -2184,6 +2256,12 @@ public sealed class GameSimulation
                     Value: 0,
                     HeroClass: hero.HeroClass));
             }
+            else
+            {
+                // If all remaining living players are already waiting at the exit, advance immediately
+                // so the run cannot soft-lock with nobody left in play to revive this Soul Stone.
+                TryCompletePendingFloorExit(hero.SlotIndex);
+            }
         }
         else
         {
@@ -2260,7 +2338,7 @@ public sealed class GameSimulation
                 }
 
                 SimHeroState candidate = _heroes[h];
-                if (!candidate.IsActive || !candidate.IsAlive)
+                if (!candidate.IsInPlay)
                 {
                     continue;
                 }
@@ -2334,6 +2412,7 @@ public sealed class GameSimulation
         fallenHero.ClearPermanentUpgrades();
         fallenHero.ClearTimedAmulets();
         fallenHero.IsAlive = true;
+        fallenHero.HasReachedExit = false;
         fallenHero.Health = Math.Min(fallenHero.MaxHealth, ReviveHealth);
         fallenHero.HealthDrainTicks = 0;
         fallenHero.RefillResources();
@@ -2418,6 +2497,17 @@ public sealed class GameSimulation
 
             hero.PrevPosition = hero.Position;
             hero.PrevShoulderImpPosition = hero.ShoulderImpPosition;
+
+            // Original Gauntlet exit rule: heroes who reached the exit are removed from play
+            // (no movement, combat, health drain, or timer decay) until the final player exits.
+            if (hero.HasReachedExit)
+            {
+                hero.IsMoving = false;
+                hero.MoveDirection = Vector2.Zero;
+                hero.LastButtons = InputButtons.None;
+                continue;
+            }
+
             bool wasBlinkStoneActive = hero.IsBlinkStoneActive;
 
             hero.FireCooldown = MathF.Max(0.0f, hero.FireCooldown - FixedDelta);
@@ -3027,7 +3117,7 @@ public sealed class GameSimulation
             }
 
             SimHeroState target = _heroes[targetSlot];
-            if (!target.IsActive || !target.IsAlive)
+            if (!target.IsInPlay)
             {
                 continue;
             }
@@ -3171,7 +3261,7 @@ public sealed class GameSimulation
             }
 
             SimHeroState target = _heroes[targetSlot];
-            if (!target.IsActive || !target.IsAlive)
+            if (!target.IsInPlay)
             {
                 continue;
             }
@@ -3204,7 +3294,7 @@ public sealed class GameSimulation
             for (int h = 0; h < MaxPlayers; h++)
             {
                 SimHeroState hero = _heroes[h];
-                if (!hero.IsActive || !hero.IsAlive)
+                if (!hero.IsInPlay)
                 {
                     continue;
                 }
@@ -3635,7 +3725,7 @@ public sealed class GameSimulation
         }
 
         SimHeroState hero = _heroes[heroSlot];
-        if (!hero.IsActive || !hero.IsAlive)
+        if (!hero.IsInPlay)
         {
             return;
         }
@@ -3836,81 +3926,45 @@ public sealed class GameSimulation
         for (int slot = 0; slot < MaxPlayers; slot++)
         {
             SimHeroState hero = _heroes[slot];
-            if (!hero.IsActive || !hero.IsAlive)
+            if (!hero.IsInPlay)
             {
                 continue;
             }
 
-            // 1. ExitStairs
+            // 1. ExitStairs — Original Gauntlet rule: entering the exit removes this player from play
+            //    until every remaining living player reaches the exit, then the whole group advances.
             if (!CurrentMap.IsExitLocked
                 && hero.Position.DistanceSquaredTo(CurrentMap.ExitPosition) <= triggerRadiusSq)
             {
-                if (IsInTreasureRoom)
+                MarkHeroReachedExit(hero, CurrentMap.ExitPosition);
+                if (InPlayHeroCount == 0)
                 {
-                    EndTreasureRoomAndAdvance(slot);
+                    CompleteFloorExit(slot, CurrentMap.ExitPosition);
                     return true;
                 }
 
-                if (CurrentFloor == CampaignFinalFloor && !IsEndlessLoop)
-                {
-                    IsCampaignVictoryPromptActive = true;
-                    IsCampaignCompleted = true;
-                    _events.Add(new SimEvent(
-                        SimEventKind.CampaignVictory,
-                        SourceSlot: slot,
-                        TargetSlot: -1,
-                        Position: CurrentMap.ExitPosition,
-                        Direction: Vector2.Zero,
-                        Value: CurrentFloor,
-                        HeroClass: hero.HeroClass));
-                    return true;
-                }
-
-                Vector2 exitPos = CurrentMap.ExitPosition;
-                int nextFloor = CurrentFloor + 1;
-                HeroClass heroClass = hero.HeroClass;
-                LoadFloor(nextFloor, preserveHeroState: true);
-                _events.Add(new SimEvent(
-                    SimEventKind.FloorTransitioned,
-                    SourceSlot: slot,
-                    TargetSlot: -1,
-                    Position: exitPos,
-                    Direction: Vector2.Zero,
-                    Value: nextFloor,
-                    HeroClass: heroClass));
-                return true;
+                continue;
             }
 
-            // 2. ExitWarp
+            // 2. ExitWarp — same Gauntlet per-player exit rule, remembering the warp destination.
             if (!IsInTreasureRoom
                 && CurrentMap.ExitWarpPosition.HasValue
                 && hero.Position.DistanceSquaredTo(CurrentMap.ExitWarpPosition.Value) <= triggerRadiusSq
                 && DungeonGenerator.CanWarpSafelyToFloor(CurrentFloor, CurrentMap.ExitWarpTargetFloor))
             {
                 Vector2 warpPos = CurrentMap.ExitWarpPosition.Value;
-                int targetFloor = CurrentMap.ExitWarpTargetFloor;
-                HeroClass heroClass = hero.HeroClass;
-                _events.Add(new SimEvent(
-                    SimEventKind.ExitWarpTriggered,
-                    SourceSlot: slot,
-                    TargetSlot: -1,
-                    Position: warpPos,
-                    Direction: Vector2.Zero,
-                    Value: targetFloor,
-                    HeroClass: heroClass));
-                LoadFloor(targetFloor, preserveHeroState: true);
-                _events.Add(new SimEvent(
-                    SimEventKind.FloorTransitioned,
-                    SourceSlot: slot,
-                    TargetSlot: -1,
-                    Position: warpPos,
-                    Direction: Vector2.Zero,
-                    Value: targetFloor,
-                    HeroClass: heroClass));
-                return true;
+                _pendingExitWarpTargetFloor = CurrentMap.ExitWarpTargetFloor;
+                MarkHeroReachedExit(hero, warpPos);
+                if (InPlayHeroCount == 0)
+                {
+                    CompleteFloorExit(slot, warpPos);
+                    return true;
+                }
+
+                continue;
             }
 
-            // 3. TreasurePortal
+            // 3. TreasurePortal — pulls the whole party into the bonus Treasure Room immediately.
             if (!IsInTreasureRoom
                 && CurrentMap.TreasurePortalPosition.HasValue
                 && hero.Position.DistanceSquaredTo(CurrentMap.TreasurePortalPosition.Value) <= triggerRadiusSq)
@@ -3935,6 +3989,119 @@ public sealed class GameSimulation
         }
 
         return false;
+    }
+
+    private void MarkHeroReachedExit(SimHeroState hero, Vector2 exitPos)
+    {
+        hero.HasReachedExit = true;
+        hero.IsMoving = false;
+        hero.MoveDirection = Vector2.Zero;
+        hero.MeleeSwingTimer = 0.0f;
+        hero.ClearMeleeSwingHits();
+        hero.AttackPoseTimer = 0.0f;
+        hero.StandStillTimer = 0.0f;
+        hero.IsStoneForm = false;
+        hero.LastButtons = InputButtons.None;
+        ResetShoulderImpToPerch(hero);
+
+        if (HexedHeroSlot == hero.SlotIndex)
+        {
+            HexedHeroSlot = -1;
+        }
+
+        _events.Add(new SimEvent(
+            SimEventKind.HeroReachedExit,
+            SourceSlot: hero.SlotIndex,
+            TargetSlot: LivingHeroCount,
+            Position: exitPos,
+            Direction: Vector2.Zero,
+            Value: ExitedHeroCount,
+            HeroClass: hero.HeroClass));
+    }
+
+    private void TryCompletePendingFloorExit(int triggerSlot)
+    {
+        if (CurrentMap == null || IsRunOver || IsCampaignVictoryPromptActive || IsRunVictoryComplete)
+        {
+            return;
+        }
+
+        if (InPlayHeroCount == 0 && ExitedHeroCount > 0)
+        {
+            Vector2 exitPos = _pendingExitWarpTargetFloor > 0 && CurrentMap.ExitWarpPosition.HasValue
+                ? CurrentMap.ExitWarpPosition.Value
+                : CurrentMap.ExitPosition;
+            CompleteFloorExit(triggerSlot, exitPos);
+        }
+    }
+
+    private void CompleteFloorExit(int finalSlot, Vector2 exitPos)
+    {
+        if (CurrentMap == null)
+        {
+            return;
+        }
+
+        HeroClass heroClass = finalSlot >= 0 && finalSlot < MaxPlayers
+            ? _heroes[finalSlot].HeroClass
+            : HeroClass.Grokk;
+
+        if (IsInTreasureRoom)
+        {
+            EndTreasureRoomAndAdvance(finalSlot);
+            return;
+        }
+
+        if (_pendingExitWarpTargetFloor > 0
+            && DungeonGenerator.CanWarpSafelyToFloor(CurrentFloor, _pendingExitWarpTargetFloor))
+        {
+            int targetFloor = _pendingExitWarpTargetFloor;
+            _pendingExitWarpTargetFloor = 0;
+            _events.Add(new SimEvent(
+                SimEventKind.ExitWarpTriggered,
+                SourceSlot: finalSlot,
+                TargetSlot: -1,
+                Position: exitPos,
+                Direction: Vector2.Zero,
+                Value: targetFloor,
+                HeroClass: heroClass));
+            LoadFloor(targetFloor, preserveHeroState: true);
+            _events.Add(new SimEvent(
+                SimEventKind.FloorTransitioned,
+                SourceSlot: finalSlot,
+                TargetSlot: -1,
+                Position: exitPos,
+                Direction: Vector2.Zero,
+                Value: targetFloor,
+                HeroClass: heroClass));
+            return;
+        }
+
+        if (CurrentFloor == CampaignFinalFloor && !IsEndlessLoop)
+        {
+            IsCampaignVictoryPromptActive = true;
+            IsCampaignCompleted = true;
+            _events.Add(new SimEvent(
+                SimEventKind.CampaignVictory,
+                SourceSlot: finalSlot,
+                TargetSlot: -1,
+                Position: CurrentMap.ExitPosition,
+                Direction: Vector2.Zero,
+                Value: CurrentFloor,
+                HeroClass: heroClass));
+            return;
+        }
+
+        int nextFloor = CurrentFloor + 1;
+        LoadFloor(nextFloor, preserveHeroState: true);
+        _events.Add(new SimEvent(
+            SimEventKind.FloorTransitioned,
+            SourceSlot: finalSlot,
+            TargetSlot: -1,
+            Position: exitPos,
+            Direction: Vector2.Zero,
+            Value: nextFloor,
+            HeroClass: heroClass));
     }
 
     private void EndTreasureRoomAndAdvance(int triggerSlot)
@@ -4039,7 +4206,7 @@ public sealed class GameSimulation
             }
 
             SimHeroState other = _heroes[otherSlot];
-            if (!other.IsActive || !other.IsAlive)
+            if (!other.IsInPlay)
             {
                 continue;
             }
@@ -4234,7 +4401,7 @@ public sealed class GameSimulation
             for (int h = 0; h < MaxPlayers; h++)
             {
                 SimHeroState hero = _heroes[h];
-                if (!hero.IsActive || !hero.IsAlive)
+                if (!hero.IsInPlay)
                 {
                     continue;
                 }
@@ -4529,7 +4696,7 @@ public sealed class GameSimulation
                 }
 
                 SimHeroState target = _heroes[h];
-                if (!target.IsActive || !target.IsAlive)
+                if (!target.IsInPlay)
                 {
                     continue;
                 }
@@ -4590,7 +4757,7 @@ public sealed class GameSimulation
         for (int i = 0; i < MaxPlayers; i++)
         {
             SimHeroState hero = _heroes[i];
-            if (!hero.IsActive || !hero.IsAlive || hero.HeroClass != HeroClass.Malachar)
+            if (!hero.IsInPlay || hero.HeroClass != HeroClass.Malachar)
             {
                 continue;
             }
@@ -4849,7 +5016,7 @@ public sealed class GameSimulation
             }
 
             SimHeroState other = _heroes[i];
-            if (other.IsActive && other.IsAlive && other.HeroClass == HeroClass.Malachar
+            if (other.IsInPlay && other.HeroClass == HeroClass.Malachar
                 && other.ShoulderImpTargetPickupId == pickupId)
             {
                 return true;
@@ -5124,7 +5291,7 @@ public sealed class GameSimulation
                     for (int s = 0; s < MaxPlayers; s++)
                     {
                         SimHeroState hero = _heroes[s];
-                        if (!hero.IsActive || !hero.IsAlive)
+                        if (!hero.IsInPlay)
                         {
                             continue;
                         }
@@ -5155,7 +5322,7 @@ public sealed class GameSimulation
                     for (int s = 0; s < MaxPlayers; s++)
                     {
                         SimHeroState hero = _heroes[s];
-                        if (!hero.IsActive || !hero.IsAlive || hero.LavaTickCooldown > 0.0f)
+                        if (!hero.IsInPlay || hero.LavaTickCooldown > 0.0f)
                         {
                             continue;
                         }
@@ -5228,7 +5395,7 @@ public sealed class GameSimulation
                         for (int s = 0; s < MaxPlayers; s++)
                         {
                             SimHeroState hero = _heroes[s];
-                            if (!hero.IsActive || !hero.IsAlive || hero.IsInvisibleToEnemies)
+                            if (!hero.IsInPlay || hero.IsInvisibleToEnemies)
                             {
                                 continue;
                             }
@@ -5269,7 +5436,7 @@ public sealed class GameSimulation
                     for (int s = 0; s < MaxPlayers; s++)
                     {
                         SimHeroState hero = _heroes[s];
-                        if (!hero.IsActive || !hero.IsAlive || hero.IsInvisibleToEnemies)
+                        if (!hero.IsInPlay || hero.IsInvisibleToEnemies)
                         {
                             continue;
                         }
@@ -5395,7 +5562,7 @@ public sealed class GameSimulation
         for (int s = 0; s < MaxPlayers; s++)
         {
             SimHeroState hero = _heroes[s];
-            if (!hero.IsActive || !hero.IsAlive)
+            if (!hero.IsInPlay)
             {
                 continue;
             }

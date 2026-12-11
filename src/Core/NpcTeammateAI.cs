@@ -115,7 +115,7 @@ public sealed class NpcTeammateAI
         }
 
         SimHeroState hero = simulation.Heroes[slotIndex];
-        if (!hero.IsActive || !hero.IsAlive)
+        if (!hero.IsInPlay)
         {
             return PlayerInput.Empty;
         }
@@ -224,6 +224,12 @@ public sealed class NpcTeammateAI
         bool urgentFood = hero.Health < (int)(hero.MaxHealth * 0.45f)
             && TryFindBestPickup(simulation, hero, hasLeader ? leaderPos : hero.Position, foodOnly: true, out urgentFoodPos);
 
+        // If any teammate is already waiting at the exit (and no living human leader is still in play,
+        // or the exit is nearby), prioritize navigating straight to the unlocked exit.
+        bool exitWaiting = simulation.ExitedHeroCount > 0 && map != null && !map.IsExitLocked;
+        bool mustHeadToExit = exitWaiting
+            && (!hasLeader || !leaderIsHuman || hero.Position.DistanceSquaredTo(map!.ExitPosition) <= 8.5f * 8.5f);
+
         if (closestReaperDist < ReaperAvoidRange && reaperRepel.LengthSquared() > 0.0001f)
         {
             desiredMove = reaperRepel.Normalized();
@@ -231,6 +237,14 @@ public sealed class NpcTeammateAI
             {
                 desiredMove = (desiredMove + (leaderPos - hero.Position).Normalized() * 0.65f).Normalized();
             }
+        }
+        else if (mustHeadToExit && map != null)
+        {
+            Vector2 exitTarget = TryFindNextStepTowardTile(map, hero.Position, map.ExitTile, hero.IgnoresInteriorWalls, out Vector2 waypoint)
+                ? waypoint
+                : map.ExitPosition;
+            Vector2 toExit = exitTarget - hero.Position;
+            desiredMove = toExit.LengthSquared() > 0.001f ? toExit.Normalized() : Vector2.Zero;
         }
         else if (hasLeader && leaderIsHuman && distToLeader > HardLeashDistance)
         {
@@ -395,7 +409,7 @@ public sealed class NpcTeammateAI
             }
 
             SimHeroState other = simulation.Heroes[i];
-            if (!other.IsActive || !other.IsAlive)
+            if (!other.IsInPlay)
             {
                 continue;
             }
@@ -846,7 +860,7 @@ public sealed class NpcTeammateAI
             }
 
             SimHeroState ally = simulation.Heroes[i];
-            if (!ally.IsActive || !ally.IsAlive)
+            if (!ally.IsInPlay)
             {
                 continue;
             }
@@ -1042,6 +1056,94 @@ public sealed class NpcTeammateAI
         }
 
         return true;
+    }
+
+    private static bool TryFindNextStepTowardTile(
+        DungeonMap map,
+        Vector2 fromWorld,
+        Vector2I targetTile,
+        bool ignoresInteriorWalls,
+        out Vector2 nextWaypoint)
+    {
+        nextWaypoint = map.GridToWorld(targetTile.X, targetTile.Y);
+        Vector2I startTile = map.WorldToGrid(fromWorld);
+        if (startTile == targetTile)
+        {
+            return true;
+        }
+
+        if (!map.InBounds(startTile.X, startTile.Y) || !map.InBounds(targetTile.X, targetTile.Y))
+        {
+            return false;
+        }
+
+        int width = map.Width;
+        int height = map.Height;
+        int total = width * height;
+        if (total <= 0 || total > 16384)
+        {
+            return false;
+        }
+
+        // BFS backwards from targetTile to startTile so we get the next step directly without reconstructing the full list.
+        var visited = new bool[total];
+        var nextTowardGoal = new int[total];
+        Array.Fill(nextTowardGoal, -1);
+
+        var queue = new Queue<Vector2I>(64);
+        int targetIdx = targetTile.Y * width + targetTile.X;
+        visited[targetIdx] = true;
+        queue.Enqueue(targetTile);
+
+        int startIdx = startTile.Y * width + startTile.X;
+        ReadOnlySpan<int> dx = [1, -1, 0, 0];
+        ReadOnlySpan<int> dz = [0, 0, 1, -1];
+
+        while (queue.Count > 0)
+        {
+            Vector2I cur = queue.Dequeue();
+            int curIdx = cur.Y * width + cur.X;
+            if (curIdx == startIdx)
+            {
+                int stepIdx = nextTowardGoal[startIdx];
+                if (stepIdx >= 0)
+                {
+                    int sx = stepIdx % width;
+                    int sz = stepIdx / width;
+                    nextWaypoint = map.GridToWorld(sx, sz);
+                    return true;
+                }
+
+                return true;
+            }
+
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = cur.X + dx[d];
+                int nz = cur.Y + dz[d];
+                if (!map.InBounds(nx, nz))
+                {
+                    continue;
+                }
+
+                int nIdx = nz * width + nx;
+                if (visited[nIdx])
+                {
+                    continue;
+                }
+
+                if (nIdx != startIdx && map.IsTileSolidForHero(nx, nz, ignoresInteriorWalls))
+                {
+                    continue;
+                }
+
+                visited[nIdx] = true;
+                nextTowardGoal[nIdx] = curIdx;
+                queue.Enqueue(new Vector2I(nx, nz));
+            }
+        }
+
+        return false;
     }
 
     private static Vector2 Rotate(Vector2 v, float radians)

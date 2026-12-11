@@ -496,8 +496,7 @@ public partial class GameRoot : Node3D
 
             SimHeroState localHero = Simulation.Heroes[localSlot];
             PlayerInput localInput = PlayerInput.Empty;
-            if (localHero.IsActive
-                && localHero.IsAlive
+            if (localHero.IsInPlay
                 && !Simulation.IsAwaitingSoloContinue
                 && !Simulation.IsRunOver
                 && !Simulation.IsCampaignVictoryPromptActive
@@ -562,7 +561,7 @@ public partial class GameRoot : Node3D
             HeroController? controller = _heroControllers[i];
             controller?.SyncFromSimulation(slotHero, alpha, dt);
 
-            if (slotHero.IsActive && slotHero.IsAlive)
+            if (slotHero.IsInPlay)
             {
                 Vector2 interpPos = slotHero.PrevPosition.Lerp(slotHero.Position, alpha);
                 _livingHeroPositions.Add(new Vector3(interpPos.X, 0.0f, interpPos.Y));
@@ -583,6 +582,7 @@ public partial class GameRoot : Node3D
         }
 
         Dungeon.SyncFloorHazards(Simulation.FloorHazards);
+        Dungeon.UpdateExitProgress(Simulation.ExitedHeroCount, Simulation.LivingHeroCount);
         Dungeon.UpdateWallTransparency(Camera, Simulation, alpha, dt);
 
         Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
@@ -927,7 +927,7 @@ public partial class GameRoot : Node3D
                 controller.SyncFromSimulation(hero, alpha: 1.0f, delta: 0.0f);
             }
 
-            if (hero.IsActive && hero.IsAlive)
+            if (hero.IsInPlay)
             {
                 _livingHeroPositions.Add(new Vector3(hero.Position.X, 0.0f, hero.Position.Y));
             }
@@ -1269,8 +1269,7 @@ public partial class GameRoot : Node3D
 
         int localSlot = ActiveLocalSlot;
         SimHeroState localHero = Simulation.Heroes[localSlot];
-        bool canSwitchClass = localHero.IsActive
-            && localHero.IsAlive
+        bool canSwitchClass = localHero.IsInPlay
             && !Simulation.IsAwaitingSoloContinue
             && !Simulation.IsRunOver
             && !Simulation.IsCampaignVictoryPromptActive
@@ -1571,7 +1570,7 @@ public partial class GameRoot : Node3D
         for (int h = 0; h < Simulation.Heroes.Count; h++)
         {
             SimHeroState hero = Simulation.Heroes[h];
-            if (hero.IsActive && hero.IsAlive)
+            if (hero.IsInPlay)
             {
                 _livingHeroPositions.Add(new Vector3(hero.Position.X, 0.0f, hero.Position.Y));
             }
@@ -1613,8 +1612,7 @@ public partial class GameRoot : Node3D
         {
             SimHeroState localHero = Simulation.Heroes[localSlot];
             PlayerInput localInput = PlayerInput.Empty;
-            if (localHero.IsActive
-                && localHero.IsAlive
+            if (localHero.IsInPlay
                 && !MatchSession.IsPausedBetweenFloors
                 && !Simulation.IsRunOver
                 && !Simulation.IsCampaignVictoryPromptActive
@@ -1707,7 +1705,7 @@ public partial class GameRoot : Node3D
                 for (int i = 0; i < Simulation.Heroes.Count; i++)
                 {
                     SimHeroState h = Simulation.Heroes[i];
-                    if (h.IsActive && h.IsAlive)
+                    if (h.IsInPlay)
                     {
                         _livingHeroPositions.Add(new Vector3(h.Position.X, 0.0f, h.Position.Y));
                     }
@@ -1728,7 +1726,7 @@ public partial class GameRoot : Node3D
             HeroController? controller = _heroControllers[i];
             controller?.SyncFromSimulation(slotHero, alpha: 1.0f, dt);
 
-            if (slotHero.IsActive && slotHero.IsAlive)
+            if (slotHero.IsInPlay)
             {
                 _livingHeroPositions.Add(new Vector3(slotHero.Position.X, 0.0f, slotHero.Position.Y));
             }
@@ -1748,6 +1746,7 @@ public partial class GameRoot : Node3D
         }
 
         Dungeon.SyncFloorHazards(Simulation.FloorHazards);
+        Dungeon.UpdateExitProgress(Simulation.ExitedHeroCount, Simulation.LivingHeroCount);
         Dungeon.UpdateWallTransparency(Camera, Simulation, alpha: 1.0f, dt);
 
         Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
@@ -2081,6 +2080,12 @@ public partial class GameRoot : Node3D
                     SpawnImpactPuff(ev.Position, new Color(1.00f, 0.86f, 0.28f, 0.96f), 0.48f, 2.10f);
                     Camera?.AddShake(0.36f);
                     GD.Print($"[ArcaneGuantlet] Floor {ev.Value} boss defeated! Exit unlocked.");
+                    break;
+
+                case SimEventKind.HeroReachedExit:
+                    Dungeon.TriggerExitEntryPulse();
+                    SpawnImpactPuff(ev.Position, new Color(0.24f, 0.98f, 0.64f, 0.96f), 0.44f, 1.70f);
+                    GD.Print($"[ArcaneGuantlet] {HeroData.GetProfile(ev.HeroClass).DisplayName} reached the exit ({ev.Value}/{ev.TargetSlot}).");
                     break;
 
                 case SimEventKind.FloorTransitioned:

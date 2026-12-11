@@ -176,6 +176,25 @@ public partial class DungeonRenderer : Node3D
         public bool LastAppliedArmed { get; set; }
     }
 
+    private sealed class ExitPortalVisual
+    {
+        public required bool IsWarp { get; init; }
+        public bool IsLocked { get; set; }
+        public ShaderMaterial? VortexMaterial { get; init; }
+        public ShaderMaterial? BeamMaterial { get; init; }
+        public MeshInstance3D? BeamMesh { get; init; }
+        public MeshInstance3D? KeystoneMesh { get; init; }
+        public StandardMaterial3D? KeystoneMaterial { get; init; }
+        public MeshInstance3D? HaloRingMesh { get; init; }
+        public StandardMaterial3D? HaloRingMaterial { get; init; }
+        public StandardMaterial3D? GroundRingMaterial { get; init; }
+        public OmniLight3D? Light { get; init; }
+        public List<HazardMoteVisual>? Motes { get; init; }
+        public StandardMaterial3D? MoteMaterial { get; init; }
+        public float KeystoneBaseY { get; init; }
+        public float HaloBaseY { get; init; }
+    }
+
     private bool _assetsLoaded;
     private bool _environmentBuilt;
     private Godot.Environment? _environment;
@@ -198,6 +217,8 @@ public partial class DungeonRenderer : Node3D
     private Shader? _hazardLavaPoolShader;
     private Shader? _hazardArcaneRuneShader;
     private Shader? _hazardBoneAshShader;
+    private Shader? _exitVortexShader;
+    private Shader? _exitBeamShader;
     private SphereMesh? _hazardMoteMesh;
     private readonly Dictionary<StandardMaterial3D, ShaderMaterial> _wallFadeMaterialCache = new();
     private readonly Dictionary<(StandardMaterial3D Source, Color Tint), StandardMaterial3D> _biomeTintedMaterialCache = new();
@@ -228,6 +249,7 @@ public partial class DungeonRenderer : Node3D
 
     private readonly List<TorchVisual> _torches = new(24);
     private readonly List<AnimatedRingVisual> _animatedRings = new(16);
+    private readonly List<ExitPortalVisual> _exitVisuals = new(4);
     private readonly List<FloorHazardVisual> _floorHazardVisuals = new(16);
     private readonly Dictionary<Vector2I, Node3D> _crackedWallNodes = new(8);
     private readonly Dictionary<Vector2I, Node3D> _secretWallNodes = new(8);
@@ -241,6 +263,8 @@ public partial class DungeonRenderer : Node3D
     private int _wallGridHeight;
 
     private float _elapsedTime;
+    private float _exitWaitingRatio;
+    private float _exitEntryPulseTimer;
 
     public override void _Ready()
     {
@@ -295,6 +319,7 @@ public partial class DungeonRenderer : Node3D
         }
 
         AnimateFloorHazards();
+        AnimateExitPortals((float)delta);
     }
 
     /// <summary>
@@ -402,7 +427,7 @@ public partial class DungeonRenderer : Node3D
         for (int i = 0; i < heroes.Count; i++)
         {
             SimHeroState hero = heroes[i];
-            if (!hero.IsActive || !hero.IsAlive)
+            if (!hero.IsInPlay)
             {
                 continue;
             }
@@ -580,6 +605,24 @@ public partial class DungeonRenderer : Node3D
     }
 
     /// <summary>
+    /// Updates visual intensity of floor exits based on how many living players are currently waiting at the exit.
+    /// </summary>
+    public void UpdateExitProgress(int exitedCount, int livingCount)
+    {
+        _exitWaitingRatio = livingCount > 0
+            ? Mathf.Clamp((float)exitedCount / livingCount, 0.0f, 1.0f)
+            : 0.0f;
+    }
+
+    /// <summary>
+    /// Triggers a bright celebratory flare on the exit portal when a hero enters it.
+    /// </summary>
+    public void TriggerExitEntryPulse()
+    {
+        _exitEntryPulseTimer = 0.85f;
+    }
+
+    /// <summary>
     /// Hides and frees the boss-lock barrier ring around the exit stairs once the boss is defeated.
     /// </summary>
     public void UnlockBossExitVisual()
@@ -591,6 +634,16 @@ public partial class DungeonRenderer : Node3D
         }
 
         _bossExitBarrier = null;
+
+        for (int i = 0; i < _exitVisuals.Count; i++)
+        {
+            ExitPortalVisual exit = _exitVisuals[i];
+            if (!exit.IsWarp && exit.IsLocked)
+            {
+                exit.IsLocked = false;
+                ApplyExitLockStateVisual(exit);
+            }
+        }
     }
 
     /// <summary>
@@ -916,6 +969,9 @@ public partial class DungeonRenderer : Node3D
         _hasLastCameraFocus = false;
         _torches.Clear();
         _animatedRings.Clear();
+        _exitVisuals.Clear();
+        _exitWaitingRatio = 0.0f;
+        _exitEntryPulseTimer = 0.0f;
         _floorHazardVisuals.Clear();
         _crackedWallNodes.Clear();
         _secretWallNodes.Clear();
@@ -1226,6 +1282,13 @@ public partial class DungeonRenderer : Node3D
                         DisableShadowsRecursive(exitNode);
                         tilesRoot.AddChild(exitNode);
 
+                        BuildEnhancedExitVisuals(
+                            tilesRoot,
+                            $"ExitPortalVfx_{gx}_{gz}",
+                            tilePos,
+                            isWarp: false,
+                            isLocked: map.IsExitLocked);
+
                         if (map.IsExitLocked)
                         {
                             _bossExitBarrier = AddAnimatedFloorRing(
@@ -1233,8 +1296,8 @@ public partial class DungeonRenderer : Node3D
                                 "BossExitLockBarrier",
                                 tilePos + new Vector3(0.0f, 0.06f, 0.0f),
                                 new Color(0.96f, 0.24f, 0.36f, 0.92f),
-                                baseScale: 1.05f,
-                                baseEnergy: 2.4f,
+                                baseScale: 1.08f,
+                                baseEnergy: 2.6f,
                                 phase: ringIndex++ * 1.1f);
                         }
 
@@ -1244,21 +1307,27 @@ public partial class DungeonRenderer : Node3D
 
                     case DungeonTileKind.ExitWarp:
                     {
+                        BuildEnhancedExitVisuals(
+                            tilesRoot,
+                            $"ExitWarpVfx_{gx}_{gz}",
+                            tilePos,
+                            isWarp: true,
+                            isLocked: false);
                         AddAnimatedFloorRing(
                             tilesRoot,
                             $"ExitWarpRing_{gx}_{gz}",
                             tilePos,
                             new Color(0.84f, 0.48f, 1.00f, 0.92f),
-                            baseScale: 0.86f,
-                            baseEnergy: 2.2f,
+                            baseScale: 0.90f,
+                            baseEnergy: 2.3f,
                             phase: ringIndex++ * 1.1f);
                         AddAnimatedFloorRing(
                             tilesRoot,
                             $"ExitWarpInner_{gx}_{gz}",
                             tilePos + new Vector3(0.0f, 0.03f, 0.0f),
                             new Color(1.00f, 0.72f, 0.26f, 0.88f),
-                            baseScale: 0.52f,
-                            baseEnergy: 2.4f,
+                            baseScale: 0.54f,
+                            baseEnergy: 2.5f,
                             phase: ringIndex++ * 1.1f);
                         _staticFloorObjectPositions.Add(worldXZ);
                         break;
@@ -2090,7 +2159,7 @@ public partial class DungeonRenderer : Node3D
             for (int h = 0; h < heroes.Count; h++)
             {
                 SimHeroState hero = heroes[h];
-                if (!hero.IsActive || !hero.IsAlive)
+                if (!hero.IsInPlay)
                 {
                     continue;
                 }
@@ -2939,6 +3008,549 @@ public partial class DungeonRenderer : Node3D
         {
             vis.GlowMaterials[m].Emission = vis.BaseEmissions[m];
             vis.GlowMaterials[m].EmissionEnergyMultiplier = MathF.Max(0.2f, vis.BaseEmissionEnergies[m] + pulse * amplitude);
+        }
+    }
+
+    private Shader GetOrCreateExitVortexShader()
+    {
+        _exitVortexShader ??= new Shader
+        {
+            Code = @"
+shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never;
+
+uniform float u_time = 0.0;
+uniform float u_locked = 0.0;
+uniform float u_charge = 0.0;
+uniform vec4 u_primary_color : source_color = vec4(0.14, 0.96, 0.56, 1.0);
+uniform vec4 u_secondary_color : source_color = vec4(0.95, 0.92, 0.42, 1.0);
+uniform vec4 u_locked_color : source_color = vec4(0.95, 0.18, 0.30, 1.0);
+
+void fragment() {
+    vec2 p = UV * 2.0 - vec2(1.0);
+    float r = length(p);
+    if (r > 1.0) {
+        discard;
+    }
+
+    float angle = atan(p.y, p.x);
+    float spinSpeed = mix(2.2, 4.4, u_charge) * mix(1.0, 0.35, u_locked);
+    float spiral = sin(angle * 4.0 - r * 11.0 + u_time * spinSpeed) * 0.5 + 0.5;
+    float counterSpiral = sin(angle * 6.0 + r * 8.0 - u_time * (spinSpeed * 0.7)) * 0.5 + 0.5;
+    float runeRing = smoothstep(0.66, 0.72, r) * (1.0 - smoothstep(0.77, 0.83, r));
+    float runeTicks = step(0.35, sin(angle * 16.0 + u_time * 1.4) * 0.5 + 0.5);
+    float core = exp(-r * r * 5.2);
+    float edgeFade = smoothstep(1.0, 0.58, r);
+
+    vec3 activeCol = mix(u_primary_color.rgb, u_secondary_color.rgb, clamp(core * 0.85 + counterSpiral * 0.35 + u_charge * 0.25, 0.0, 1.0));
+    vec3 col = mix(activeCol, u_locked_color.rgb, u_locked);
+
+    float energy = (0.35 + 0.55 * spiral + 0.28 * counterSpiral) * edgeFade;
+    energy += core * (1.15 + u_charge * 0.65);
+    energy += runeRing * (0.45 + 0.55 * runeTicks);
+
+    float intensity = mix(1.25 + u_charge * 0.75, 0.70, u_locked);
+    ALBEDO = col * energy * intensity;
+    ALPHA = clamp(energy * edgeFade * 0.92, 0.0, 1.0);
+}
+",
+        };
+        return _exitVortexShader;
+    }
+
+    private Shader GetOrCreateExitBeamShader()
+    {
+        _exitBeamShader ??= new Shader
+        {
+            Code = @"
+shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never;
+
+uniform float u_time = 0.0;
+uniform float u_locked = 0.0;
+uniform float u_charge = 0.0;
+uniform vec4 u_primary_color : source_color = vec4(0.18, 0.98, 0.60, 1.0);
+uniform vec4 u_secondary_color : source_color = vec4(1.00, 0.90, 0.44, 1.0);
+uniform vec4 u_locked_color : source_color = vec4(0.96, 0.20, 0.32, 1.0);
+
+void fragment() {
+    float v = 1.0 - UV.y;
+    float baseFade = smoothstep(0.0, 0.14, v);
+    float topFade = pow(1.0 - v, 1.65);
+    float fresnel = pow(abs(dot(normalize(NORMAL), normalize(VIEW))), 1.35);
+
+    float ribbon1 = sin(UV.x * 18.84955 + u_time * 2.0 - v * 6.0) * 0.5 + 0.5;
+    float ribbon2 = sin(UV.x * 31.4159 - u_time * 1.3 - v * 9.0) * 0.5 + 0.5;
+    float streaks = 0.55 + 0.30 * ribbon1 + 0.20 * ribbon2;
+
+    vec3 activeCol = mix(u_primary_color.rgb, u_secondary_color.rgb, clamp(v * 0.55 + u_charge * 0.35, 0.0, 1.0));
+    vec3 col = mix(activeCol, u_locked_color.rgb, u_locked);
+
+    float alpha = baseFade * topFade * fresnel * streaks * mix(0.42 + u_charge * 0.24, 0.10, u_locked);
+    ALBEDO = col * (1.25 + u_charge * 0.70);
+    ALPHA = clamp(alpha, 0.0, 0.85);
+}
+",
+        };
+        return _exitBeamShader;
+    }
+
+    private void BuildEnhancedExitVisuals(
+        Node3D parent,
+        string name,
+        Vector3 tilePos,
+        bool isWarp,
+        bool isLocked)
+    {
+        var root = new Node3D
+        {
+            Name = name,
+            Position = tilePos,
+        };
+        parent.AddChild(root);
+
+        Color primaryColor = isWarp
+            ? new Color(0.76f, 0.38f, 1.00f, 1.0f)
+            : new Color(0.14f, 0.96f, 0.56f, 1.0f);
+        Color secondaryColor = isWarp
+            ? new Color(1.00f, 0.78f, 0.28f, 1.0f)
+            : new Color(0.98f, 0.92f, 0.42f, 1.0f);
+
+        // 1. Swirling arcane portal vortex disk sitting over the stairwell pit.
+        var vortexMat = new ShaderMaterial
+        {
+            Shader = GetOrCreateExitVortexShader(),
+        };
+        vortexMat.SetShaderParameter("u_primary_color", primaryColor);
+        vortexMat.SetShaderParameter("u_secondary_color", secondaryColor);
+        vortexMat.SetShaderParameter("u_locked", isLocked ? 1.0f : 0.0f);
+        vortexMat.SetShaderParameter("u_charge", 0.0f);
+
+        var vortexMesh = new MeshInstance3D
+        {
+            Name = "ExitPortalVortex",
+            Mesh = new PlaneMesh
+            {
+                Size = isWarp ? new Vector2(1.48f, 1.48f) : new Vector2(1.62f, 1.62f),
+            },
+            MaterialOverride = vortexMat,
+            Position = new Vector3(0.0f, isWarp ? 0.05f : 0.24f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(vortexMesh);
+
+        // 2. Rising volumetric-style beacon light shaft (makes the exit unmistakable across the room).
+        var beamMat = new ShaderMaterial
+        {
+            Shader = GetOrCreateExitBeamShader(),
+        };
+        beamMat.SetShaderParameter("u_primary_color", primaryColor);
+        beamMat.SetShaderParameter("u_secondary_color", secondaryColor);
+        beamMat.SetShaderParameter("u_locked", isLocked ? 1.0f : 0.0f);
+        beamMat.SetShaderParameter("u_charge", 0.0f);
+
+        float beamHeight = isWarp ? 2.8f : 3.4f;
+        var beamMesh = new MeshInstance3D
+        {
+            Name = "ExitBeaconShaft",
+            Mesh = new CylinderMesh
+            {
+                TopRadius = isWarp ? 0.34f : 0.44f,
+                BottomRadius = isWarp ? 0.74f : 0.86f,
+                Height = beamHeight,
+                RadialSegments = 20,
+                Rings = 4,
+                CapTop = false,
+                CapBottom = false,
+            },
+            MaterialOverride = beamMat,
+            Position = new Vector3(0.0f, beamHeight * 0.5f + 0.10f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(beamMesh);
+
+        // 3. For ExitStairs, frame the stairwell with a carved stone portal archway & hovering keystone crystal.
+        MeshInstance3D? keystoneMesh = null;
+        StandardMaterial3D? keystoneMat = null;
+        StandardMaterial3D? groundRingMat = null;
+
+        if (!isWarp)
+        {
+            var archStoneMat = new StandardMaterial3D
+            {
+                AlbedoColor = _currentTheme.PillarTint * new Color(0.56f, 0.58f, 0.62f, 1.0f),
+                Roughness = 0.84f,
+                Metallic = 0.08f,
+            };
+            var archTrimMat = new StandardMaterial3D
+            {
+                AlbedoColor = _currentTheme.PillarTint * new Color(0.74f, 0.72f, 0.66f, 1.0f),
+                Roughness = 0.72f,
+                Metallic = 0.14f,
+            };
+
+            keystoneMat = new StandardMaterial3D
+            {
+                AlbedoColor = primaryColor,
+                EmissionEnabled = true,
+                Emission = primaryColor,
+                EmissionEnergyMultiplier = 3.2f,
+                Roughness = 0.18f,
+                Metallic = 0.15f,
+            };
+
+            // Flanking archway columns & capitals on the back-left / back-right so the front remains open.
+            const float archZ = -0.68f;
+            foreach (float sideX in new[] { -0.88f, 0.88f })
+            {
+                var col = new MeshInstance3D
+                {
+                    Name = sideX < 0 ? "ArchPillarLeft" : "ArchPillarRight",
+                    Mesh = new BoxMesh { Size = new Vector3(0.28f, 1.72f, 0.28f) },
+                    MaterialOverride = archStoneMat,
+                    Position = new Vector3(sideX, 0.90f, archZ),
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+                root.AddChild(col);
+
+                var cap = new MeshInstance3D
+                {
+                    Name = sideX < 0 ? "ArchCapLeft" : "ArchCapRight",
+                    Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.14f, 0.36f) },
+                    MaterialOverride = archTrimMat,
+                    Position = new Vector3(sideX, 1.76f, archZ),
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+                root.AddChild(cap);
+
+                // Vertical glowing rune strip inset into each pillar facing the camera (+Z).
+                var runeStrip = new MeshInstance3D
+                {
+                    Name = sideX < 0 ? "ArchRuneStripLeft" : "ArchRuneStripRight",
+                    Mesh = new BoxMesh { Size = new Vector3(0.08f, 1.18f, 0.05f) },
+                    MaterialOverride = keystoneMat,
+                    Position = new Vector3(sideX, 0.96f, archZ + 0.14f),
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+                root.AddChild(runeStrip);
+            }
+
+            // Carved stone lintel & crown block spanning the top of the archway.
+            var lintel = new MeshInstance3D
+            {
+                Name = "ArchLintel",
+                Mesh = new BoxMesh { Size = new Vector3(2.14f, 0.24f, 0.34f) },
+                MaterialOverride = archStoneMat,
+                Position = new Vector3(0.0f, 1.92f, archZ),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(lintel);
+
+            var crown = new MeshInstance3D
+            {
+                Name = "ArchCrown",
+                Mesh = new BoxMesh { Size = new Vector3(0.76f, 0.18f, 0.38f) },
+                MaterialOverride = archTrimMat,
+                Position = new Vector3(0.0f, 2.08f, archZ),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(crown);
+
+            // Hovering faceted diamond crystal above the arch crown.
+            keystoneMesh = new MeshInstance3D
+            {
+                Name = "ExitKeystoneCrystal",
+                Mesh = new SphereMesh
+                {
+                    Radius = 0.22f,
+                    Height = 0.56f,
+                    RadialSegments = 4,
+                    Rings = 2,
+                },
+                MaterialOverride = keystoneMat,
+                Position = new Vector3(0.0f, 2.52f, archZ),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(keystoneMesh);
+
+            // Outer ground rune ring framing the plinth.
+            _floorRingMesh ??= new TorusMesh
+            {
+                InnerRadius = 0.78f,
+                OuterRadius = 0.96f,
+                Rings = 24,
+                RingSegments = 10,
+            };
+            groundRingMat = new StandardMaterial3D
+            {
+                AlbedoColor = primaryColor with { A = 0.86f },
+                EmissionEnabled = true,
+                Emission = primaryColor,
+                EmissionEnergyMultiplier = 2.4f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                Roughness = 0.22f,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            };
+            var groundRing = new MeshInstance3D
+            {
+                Name = "ExitGroundRing",
+                Mesh = _floorRingMesh,
+                MaterialOverride = groundRingMat,
+                Position = new Vector3(0.0f, 0.06f, 0.0f),
+                Scale = new Vector3(1.12f, 0.18f, 1.12f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(groundRing);
+        }
+
+        // 4. Floating inner halo ring hovering above the portal.
+        _floorRingMesh ??= new TorusMesh
+        {
+            InnerRadius = 0.78f,
+            OuterRadius = 0.96f,
+            Rings = 24,
+            RingSegments = 10,
+        };
+        var haloMat = new StandardMaterial3D
+        {
+            AlbedoColor = secondaryColor with { A = 0.82f },
+            EmissionEnabled = true,
+            Emission = secondaryColor,
+            EmissionEnergyMultiplier = 2.6f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+        float haloBaseY = isWarp ? 0.55f : 0.74f;
+        var haloRing = new MeshInstance3D
+        {
+            Name = "ExitFloatingHalo",
+            Mesh = _floorRingMesh,
+            MaterialOverride = haloMat,
+            Position = new Vector3(0.0f, haloBaseY, 0.0f),
+            Scale = new Vector3(0.64f, 0.15f, 0.64f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(haloRing);
+
+        // 5. Rising luminous energy motes drifting up through the beacon shaft.
+        _hazardMoteMesh ??= new SphereMesh
+        {
+            Radius = 0.065f,
+            Height = 0.13f,
+            RadialSegments = 6,
+            Rings = 4,
+        };
+        var moteMat = new StandardMaterial3D
+        {
+            AlbedoColor = secondaryColor,
+            EmissionEnabled = true,
+            Emission = primaryColor,
+            EmissionEnergyMultiplier = 3.2f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+        int moteCount = isWarp ? 6 : 8;
+        var motes = new List<HazardMoteVisual>(moteCount);
+        for (int m = 0; m < moteCount; m++)
+        {
+            float ang = (Mathf.Tau / moteCount) * m;
+            float rad = 0.34f + (m % 3) * 0.18f;
+            float baseScale = 0.72f + (m % 3) * 0.24f;
+            var moteMesh = new MeshInstance3D
+            {
+                Name = $"ExitMote_{m}",
+                Mesh = _hazardMoteMesh,
+                MaterialOverride = moteMat,
+                Position = new Vector3(Mathf.Cos(ang) * rad, 0.25f, Mathf.Sin(ang) * rad),
+                Scale = Vector3.One * baseScale,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(moteMesh);
+            motes.Add(new HazardMoteVisual
+            {
+                Mesh = moteMesh,
+                BaseX = Mathf.Cos(ang) * rad,
+                BaseZ = Mathf.Sin(ang) * rad,
+                PhaseOffset = (float)m / moteCount,
+                MaxHeight = isWarp ? 2.15f : 2.65f,
+                BaseScale = baseScale,
+            });
+        }
+
+        // 6. Dedicated dynamic point light bathing the exit area in emerald-gold (or violet-gold) light.
+        var light = new OmniLight3D
+        {
+            Name = "ExitBeaconLight",
+            Position = new Vector3(0.0f, 1.40f, 0.0f),
+            LightColor = primaryColor,
+            LightEnergy = isLocked ? 1.35f : 2.65f,
+            OmniRange = isWarp ? 6.8f : 8.2f,
+            OmniAttenuation = 1.35f,
+            ShadowEnabled = false,
+        };
+        root.AddChild(light);
+
+        var exitVis = new ExitPortalVisual
+        {
+            IsWarp = isWarp,
+            IsLocked = isLocked,
+            VortexMaterial = vortexMat,
+            BeamMaterial = beamMat,
+            BeamMesh = beamMesh,
+            KeystoneMesh = keystoneMesh,
+            KeystoneMaterial = keystoneMat,
+            HaloRingMesh = haloRing,
+            HaloRingMaterial = haloMat,
+            GroundRingMaterial = groundRingMat,
+            Light = light,
+            Motes = motes,
+            MoteMaterial = moteMat,
+            KeystoneBaseY = 2.52f,
+            HaloBaseY = haloBaseY,
+        };
+        ApplyExitLockStateVisual(exitVis);
+        _exitVisuals.Add(exitVis);
+    }
+
+    private static void ApplyExitLockStateVisual(ExitPortalVisual exit)
+    {
+        Color primaryColor = exit.IsLocked
+            ? new Color(0.95f, 0.20f, 0.32f, 1.0f)
+            : (exit.IsWarp ? new Color(0.76f, 0.38f, 1.00f, 1.0f) : new Color(0.14f, 0.96f, 0.56f, 1.0f));
+        Color secondaryColor = exit.IsLocked
+            ? new Color(0.88f, 0.32f, 0.44f, 1.0f)
+            : (exit.IsWarp ? new Color(1.00f, 0.78f, 0.28f, 1.0f) : new Color(0.98f, 0.92f, 0.42f, 1.0f));
+
+        float lockedFlag = exit.IsLocked ? 1.0f : 0.0f;
+        exit.VortexMaterial?.SetShaderParameter("u_locked", lockedFlag);
+        exit.BeamMaterial?.SetShaderParameter("u_locked", lockedFlag);
+
+        if (exit.KeystoneMaterial != null)
+        {
+            exit.KeystoneMaterial.AlbedoColor = primaryColor;
+            exit.KeystoneMaterial.Emission = primaryColor;
+        }
+
+        if (exit.GroundRingMaterial != null)
+        {
+            exit.GroundRingMaterial.AlbedoColor = primaryColor with { A = 0.86f };
+            exit.GroundRingMaterial.Emission = primaryColor;
+        }
+
+        if (exit.HaloRingMaterial != null)
+        {
+            exit.HaloRingMaterial.AlbedoColor = secondaryColor with { A = 0.82f };
+            exit.HaloRingMaterial.Emission = secondaryColor;
+        }
+
+        if (exit.MoteMaterial != null)
+        {
+            exit.MoteMaterial.AlbedoColor = secondaryColor;
+            exit.MoteMaterial.Emission = primaryColor;
+        }
+
+        if (exit.Light != null && GodotObject.IsInstanceValid(exit.Light))
+        {
+            exit.Light.LightColor = primaryColor;
+        }
+    }
+
+    private void AnimateExitPortals(float dt)
+    {
+        if (_exitEntryPulseTimer > 0.0f)
+        {
+            _exitEntryPulseTimer = MathF.Max(0.0f, _exitEntryPulseTimer - dt);
+        }
+
+        if (_exitVisuals.Count == 0)
+        {
+            return;
+        }
+
+        float surge = Mathf.Clamp(_exitEntryPulseTimer / 0.85f, 0.0f, 1.0f);
+        float charge = Mathf.Clamp(_exitWaitingRatio * 0.75f + surge * 0.85f, 0.0f, 1.4f);
+
+        for (int i = 0; i < _exitVisuals.Count; i++)
+        {
+            ExitPortalVisual exit = _exitVisuals[i];
+            float pulse = Mathf.Sin(_elapsedTime * (exit.IsLocked ? 2.2f : 3.4f));
+
+            exit.VortexMaterial?.SetShaderParameter("u_time", _elapsedTime);
+            exit.VortexMaterial?.SetShaderParameter("u_charge", exit.IsLocked ? 0.0f : charge);
+            exit.BeamMaterial?.SetShaderParameter("u_time", _elapsedTime);
+            exit.BeamMaterial?.SetShaderParameter("u_charge", exit.IsLocked ? 0.0f : charge);
+
+            if (exit.KeystoneMesh != null && GodotObject.IsInstanceValid(exit.KeystoneMesh))
+            {
+                float bob = Mathf.Sin(_elapsedTime * 2.6f) * 0.11f;
+                exit.KeystoneMesh.Position = new Vector3(
+                    exit.KeystoneMesh.Position.X,
+                    exit.KeystoneBaseY + bob,
+                    exit.KeystoneMesh.Position.Z);
+                exit.KeystoneMesh.Rotation = new Vector3(0.0f, _elapsedTime * (exit.IsLocked ? 0.45f : 1.45f + charge * 1.1f), 0.0f);
+                if (exit.KeystoneMaterial != null)
+                {
+                    exit.KeystoneMaterial.EmissionEnergyMultiplier = exit.IsLocked
+                        ? 1.6f + pulse * 0.35f
+                        : 3.1f + pulse * 0.65f + charge * 1.6f;
+                }
+            }
+
+            if (exit.HaloRingMesh != null && GodotObject.IsInstanceValid(exit.HaloRingMesh))
+            {
+                float haloBob = Mathf.Sin(_elapsedTime * 2.8f + 1.1f) * 0.10f;
+                float haloScale = 0.64f * (1.0f + pulse * 0.05f + surge * 0.14f);
+                exit.HaloRingMesh.Position = new Vector3(0.0f, exit.HaloBaseY + haloBob, 0.0f);
+                exit.HaloRingMesh.Scale = new Vector3(haloScale, 0.15f, haloScale);
+                exit.HaloRingMesh.Rotation = new Vector3(
+                    Mathf.Sin(_elapsedTime * 1.7f) * 0.10f,
+                    _elapsedTime * (exit.IsLocked ? 0.4f : 1.2f + charge * 0.9f),
+                    Mathf.Cos(_elapsedTime * 1.5f) * 0.10f);
+                if (exit.HaloRingMaterial != null)
+                {
+                    exit.HaloRingMaterial.EmissionEnergyMultiplier = exit.IsLocked
+                        ? 1.2f + pulse * 0.25f
+                        : 2.5f + pulse * 0.55f + charge * 1.4f;
+                }
+            }
+
+            if (exit.GroundRingMaterial != null)
+            {
+                exit.GroundRingMaterial.EmissionEnergyMultiplier = exit.IsLocked
+                    ? 1.4f + pulse * 0.30f
+                    : 2.4f + pulse * 0.55f + charge * 1.3f;
+            }
+
+            if (exit.Light != null && GodotObject.IsInstanceValid(exit.Light))
+            {
+                exit.Light.LightEnergy = exit.IsLocked
+                    ? 1.35f + pulse * 0.25f
+                    : 2.65f + pulse * 0.45f + charge * 1.45f;
+            }
+
+            if (exit.Motes != null)
+            {
+                float riseSpeed = exit.IsLocked ? 0.18f : (0.48f + charge * 0.32f);
+                for (int m = 0; m < exit.Motes.Count; m++)
+                {
+                    HazardMoteVisual mote = exit.Motes[m];
+                    if (!GodotObject.IsInstanceValid(mote.Mesh))
+                    {
+                        continue;
+                    }
+
+                    float life = (_elapsedTime * riseSpeed + mote.PhaseOffset) % 1.0f;
+                    float swirlAngle = _elapsedTime * (exit.IsLocked ? 0.5f : 1.6f) + m * 0.9f;
+                    float radialShrink = Mathf.Lerp(1.0f, 0.45f, life);
+                    float x = (mote.BaseX * Mathf.Cos(swirlAngle * 0.35f) - mote.BaseZ * Mathf.Sin(swirlAngle * 0.35f)) * radialShrink;
+                    float z = (mote.BaseX * Mathf.Sin(swirlAngle * 0.35f) + mote.BaseZ * Mathf.Cos(swirlAngle * 0.35f)) * radialShrink;
+                    float y = 0.22f + life * mote.MaxHeight;
+
+                    mote.Mesh.Position = new Vector3(x, y, z);
+                    float env = Mathf.Sin(life * Mathf.Pi);
+                    float sc = mote.BaseScale * (0.20f + env * (0.95f + charge * 0.30f));
+                    mote.Mesh.Scale = new Vector3(sc, sc, sc);
+                }
+            }
         }
     }
 }

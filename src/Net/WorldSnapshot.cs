@@ -25,10 +25,10 @@ public enum WorldSnapshotFlags : byte
 }
 
 /// <summary>
-/// Compact hero state bitflags packed into a single byte in <see cref="HeroSnapshot"/>.
+/// Compact hero state bitflags packed into a 16-bit bitfield in <see cref="HeroSnapshot"/>.
 /// </summary>
 [Flags]
-public enum HeroSnapshotFlags : byte
+public enum HeroSnapshotFlags : ushort
 {
     None = 0,
     Occupied = 1 << 0,
@@ -39,6 +39,7 @@ public enum HeroSnapshotFlags : byte
     HasSoulAnkh = 1 << 5,
     Hexed = 1 << 6,
     ShoulderImpDetached = 1 << 7,
+    ReachedExit = 1 << 8,
 }
 
 /// <summary>
@@ -127,6 +128,7 @@ public struct HeroSnapshot
     public readonly bool HasSoulAnkh => (Flags & HeroSnapshotFlags.HasSoulAnkh) != 0;
     public readonly bool IsHexed => (Flags & HeroSnapshotFlags.Hexed) != 0;
     public readonly bool IsShoulderImpDetached => (Flags & HeroSnapshotFlags.ShoulderImpDetached) != 0;
+    public readonly bool HasReachedExit => (Flags & HeroSnapshotFlags.ReachedExit) != 0;
 }
 
 /// <summary>
@@ -339,7 +341,7 @@ public sealed class WorldSnapshot
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
             SimHeroState hero = simulation.Heroes[i];
-            if (hero.IsActive && hero.IsAlive)
+            if (hero.IsInPlay)
             {
                 centroidSum += hero.Position;
                 livingCount++;
@@ -366,10 +368,11 @@ public sealed class WorldSnapshot
             if (h.IsStoneForm) hFlags |= HeroSnapshotFlags.StoneForm;
             if (h.HasSoulAnkh) hFlags |= HeroSnapshotFlags.HasSoulAnkh;
             if (simulation.HexedHeroSlot == i) hFlags |= HeroSnapshotFlags.Hexed;
-            if (h.HeroClass == HeroClass.Malachar && h.IsAlive && h.IsShoulderImpDetached)
+            if (h.HeroClass == HeroClass.Malachar && h.IsInPlay && h.IsShoulderImpDetached)
             {
                 hFlags |= HeroSnapshotFlags.ShoulderImpDetached;
             }
+            if (h.HasReachedExit) hFlags |= HeroSnapshotFlags.ReachedExit;
 
             Heroes[i] = new HeroSnapshot
             {
@@ -621,7 +624,7 @@ public sealed class WorldSnapshot
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
             HeroSnapshot h = Heroes[i];
-            w.WriteByte((byte)h.Flags);
+            w.WriteUInt16((ushort)h.Flags);
             if (!h.IsOccupied)
             {
                 continue;
@@ -827,7 +830,7 @@ public sealed class WorldSnapshot
         // Heroes
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
-            if (!r.TryReadByte(out byte hFlagsByte))
+            if (!r.TryReadUInt16(out ushort hFlagsRaw))
             {
                 return false;
             }
@@ -835,7 +838,7 @@ public sealed class WorldSnapshot
             HeroSnapshot h = new()
             {
                 SlotIndex = (byte)i,
-                Flags = (HeroSnapshotFlags)hFlagsByte,
+                Flags = (HeroSnapshotFlags)hFlagsRaw,
             };
 
             if (h.IsOccupied)

@@ -467,7 +467,7 @@ public sealed class GeneratorSystem
         for (int i = 0; i < heroes.Count; i++)
         {
             SimHeroState hero = heroes[i];
-            if (hero.IsActive && hero.IsAlive && hero.Position.DistanceSquaredTo(origin) <= radiusSq)
+            if (hero.IsInPlay && hero.Position.DistanceSquaredTo(origin) <= radiusSq)
             {
                 return true;
             }

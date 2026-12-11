@@ -671,6 +671,8 @@ public partial class GameHud : CanvasLayer
             localSoulStone,
             localIsHexed,
             simulation.IsAwaitingSoloContinue,
+            simulation.ExitedHeroCount,
+            simulation.LivingHeroCount,
             snapOrbs: dt <= 0.0f);
 
         bool anyTeammateVisible = false;
@@ -2340,6 +2342,8 @@ public partial class GameHud : CanvasLayer
         SimSoulStone soulStone,
         bool isHexed,
         bool isAwaitingSoloContinue,
+        int exitedHeroCount,
+        int livingHeroCount,
         bool snapOrbs)
     {
         if (_bottomDockPanel == null)
@@ -2379,9 +2383,11 @@ public partial class GameHud : CanvasLayer
 
         if (_localPortraitTexture != null)
         {
-            _localPortraitTexture.Modulate = hero.IsAlive
-                ? Colors.White
-                : new Color(0.42f, 0.40f, 0.46f, 0.82f);
+            _localPortraitTexture.Modulate = !hero.IsAlive
+                ? new Color(0.42f, 0.40f, 0.46f, 0.82f)
+                : (hero.HasReachedExit
+                    ? new Color(0.66f, 1.00f, 0.82f, 0.92f)
+                    : Colors.White);
         }
 
         if (_localNameLabel != null)
@@ -2478,7 +2484,7 @@ public partial class GameHud : CanvasLayer
         // Health Crystal Orb (Red) + unmistakable visual low-health warning
         int maxHp = Math.Max(1, hero.MaxHealth);
         int currentHp = Math.Clamp(hero.Health, 0, Math.Max(maxHp, hero.Health));
-        bool isLowHealth = hero.IsAlive && currentHp <= LowHealthThreshold;
+        bool isLowHealth = hero.IsInPlay && currentHp <= LowHealthThreshold;
         bool isCriticalHealth = hero.IsAlive && currentHp <= CriticalHealthThreshold;
 
         if (_healthOrb != null)
@@ -2660,7 +2666,7 @@ public partial class GameHud : CanvasLayer
 
         if (_localStatusBadge != null && _localStatusLabel != null)
         {
-            string statusText = BuildHeroStatusText(hero, isHexed);
+            string statusText = BuildHeroStatusText(hero, isHexed, exitedHeroCount, livingHeroCount);
             bool hasStatus = statusText.Length > 0;
             _localStatusBadge.Visible = hasStatus;
             if (hasStatus)
@@ -2762,12 +2768,19 @@ public partial class GameHud : CanvasLayer
         int currentHp = Math.Clamp(hero.Health, 0, Math.Max(maxHp, hero.Health));
         card.HpBar.MaxValue = Math.Max(maxHp, currentHp);
         card.HpBar.Value = currentHp;
-        card.HpValueLabel.Text = hero.IsAlive ? $"{currentHp}" : "FALLEN";
+        card.HpValueLabel.Text = !hero.IsAlive
+            ? "FALLEN"
+            : (hero.HasReachedExit ? "AT EXIT" : $"{currentHp}");
 
         if (!hero.IsAlive)
         {
             card.HpBarFillStyle.BgColor = new Color(0.32f, 0.28f, 0.36f, 1.0f);
             card.PortraitTexture.Modulate = new Color(0.42f, 0.40f, 0.46f, 0.82f);
+        }
+        else if (hero.HasReachedExit)
+        {
+            card.HpBarFillStyle.BgColor = new Color(0.22f, 0.88f, 0.58f, 1.0f);
+            card.PortraitTexture.Modulate = new Color(0.68f, 1.00f, 0.84f, 0.90f);
         }
         else if (currentHp <= CriticalHealthThreshold)
         {
@@ -2786,7 +2799,7 @@ public partial class GameHud : CanvasLayer
             card.PortraitTexture.Modulate = Colors.White;
         }
 
-        bool isLowHealth = hero.IsAlive && currentHp <= LowHealthThreshold;
+        bool isLowHealth = hero.IsInPlay && currentHp <= LowHealthThreshold;
         card.LowHealthAlertIcon.Visible = isLowHealth;
         if (isLowHealth)
         {
@@ -3032,11 +3045,27 @@ public partial class GameHud : CanvasLayer
         }
     }
 
-    private static string BuildHeroStatusText(SimHeroState hero, bool isHexed)
+    private static string BuildHeroStatusText(
+        SimHeroState hero,
+        bool isHexed,
+        int exitedHeroCount,
+        int livingHeroCount)
     {
         if (!hero.IsAlive)
         {
             return string.Empty;
+        }
+
+        if (hero.HasReachedExit)
+        {
+            return livingHeroCount > 1
+                ? $"WAITING AT EXIT ({exitedHeroCount}/{livingHeroCount})"
+                : "AT EXIT";
+        }
+
+        if (exitedHeroCount > 0 && livingHeroCount > 1)
+        {
+            return $"EXIT WAITING ({exitedHeroCount}/{livingHeroCount})";
         }
 
         if (isHexed)

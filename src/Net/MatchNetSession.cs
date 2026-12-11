@@ -363,8 +363,7 @@ public sealed class MatchNetSession : IDisposable
         }
 
         SimHeroState localHero = _simulation.Heroes[LocalSlot];
-        bool canControl = localHero.IsActive
-            && localHero.IsAlive
+        bool canControl = localHero.IsInPlay
             && !IsPausedBetweenFloors
             && !_simulation.IsRunOver
             && !_simulation.IsCampaignVictoryPromptActive
@@ -993,7 +992,7 @@ public sealed class MatchNetSession : IDisposable
             return;
         }
 
-        if (!localSnap.IsAlive)
+        if (!localSnap.IsAlive || localSnap.HasReachedExit)
         {
             Predictor.Reset(localSnap.Position, localSnap.AimDirection);
             return;

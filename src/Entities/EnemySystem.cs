@@ -1311,7 +1311,7 @@ public sealed class EnemySystem
             if (slot < GameSimulation.MaxPlayers)
             {
                 SimHeroState host = simulation.Heroes[slot];
-                if (host.IsActive && host.IsAlive && !host.IsInvisibleToEnemies)
+                if (host.IsInPlay && !host.IsInvisibleToEnemies)
                 {
                     hexedSlot = slot;
                     break;
@@ -1361,7 +1361,7 @@ public sealed class EnemySystem
         for (int h = 0; h < GameSimulation.MaxPlayers; h++)
         {
             SimHeroState hero = simulation.Heroes[h];
-            if (!hero.IsActive || !hero.IsAlive || hero.IsInvisibleToEnemies)
+            if (!hero.IsInPlay || hero.IsInvisibleToEnemies)
             {
                 continue;
             }
@@ -1414,7 +1414,7 @@ public sealed class EnemySystem
         for (int h = 0; h < GameSimulation.MaxPlayers; h++)
         {
             SimHeroState candidate = simulation.Heroes[h];
-            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsInvisibleToEnemies || candidate.IsStenchCharmActive)
+            if (!candidate.IsInPlay || candidate.IsInvisibleToEnemies || candidate.IsStenchCharmActive)
             {
                 continue;
             }
@@ -1915,7 +1915,7 @@ public sealed class EnemySystem
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
             SimHeroState candidate = simulation.Heroes[i];
-            if (candidate.IsActive && candidate.IsAlive && !candidate.IsInvisibleToEnemies && !candidate.IsStenchCharmActive)
+            if (candidate.IsInPlay && !candidate.IsInvisibleToEnemies && !candidate.IsStenchCharmActive)
             {
                 hasNonStenchVisible = true;
                 break;
@@ -1927,8 +1927,7 @@ public sealed class EnemySystem
         if (hexedSlot >= 0 && hexedSlot < GameSimulation.MaxPlayers)
         {
             SimHeroState hexedHero = simulation.Heroes[hexedSlot];
-            if (hexedHero.IsActive
-                && hexedHero.IsAlive
+            if (hexedHero.IsInPlay
                 && !hexedHero.IsInvisibleToEnemies
                 && (!hasNonStenchVisible || !hexedHero.IsStenchCharmActive))
             {
@@ -1943,7 +1942,7 @@ public sealed class EnemySystem
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
             SimHeroState candidate = simulation.Heroes[i];
-            if (!candidate.IsActive || !candidate.IsAlive || candidate.IsInvisibleToEnemies)
+            if (!candidate.IsInPlay || candidate.IsInvisibleToEnemies)
             {
                 continue;
             }
@@ -1982,7 +1981,7 @@ public sealed class EnemySystem
         if (enemy.LatchedHeroSlot >= 0 && enemy.LatchedHeroSlot < GameSimulation.MaxPlayers)
         {
             SimHeroState host = simulation.Heroes[enemy.LatchedHeroSlot];
-            if (!host.IsActive || !host.IsAlive || host.IsInvisibleToEnemies || host.IsStenchCharmActive)
+            if (!host.IsInPlay || host.IsInvisibleToEnemies || host.IsStenchCharmActive)
             {
                 enemy.LatchedHeroSlot = -1;
                 enemy.LatchBounceCooldown = 0.5f;
@@ -2071,7 +2070,7 @@ public sealed class EnemySystem
         if (enemy.AttachedHeroSlot >= 0 && enemy.AttachedHeroSlot < GameSimulation.MaxPlayers)
         {
             SimHeroState host = simulation.Heroes[enemy.AttachedHeroSlot];
-            if (!host.IsActive || !host.IsAlive)
+            if (!host.IsInPlay)
             {
                 enemy.AttachedHeroSlot = -1;
             }
@@ -2101,7 +2100,7 @@ public sealed class EnemySystem
                         }
 
                         SimHeroState other = simulation.Heroes[h];
-                        if (!other.IsActive || !other.IsAlive || other.IsInvisibleToEnemies)
+                        if (!other.IsInPlay || other.IsInvisibleToEnemies)
                         {
                             continue;
                         }
@@ -2320,7 +2319,7 @@ public sealed class EnemySystem
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
             {
                 SimHeroState hero = simulation.Heroes[h];
-                if (!hero.IsActive || !hero.IsAlive || hero.IsMeleeDashing)
+                if (!hero.IsInPlay || hero.IsMeleeDashing)
                 {
                     continue;
                 }
@@ -2412,7 +2411,7 @@ public sealed class EnemySystem
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
             {
                 SimHeroState hero = simulation.Heroes[h];
-                if (!hero.IsActive || !hero.IsAlive || hero.IsMeleeDashing)
+                if (!hero.IsInPlay || hero.IsMeleeDashing)
                 {
                     continue;
                 }

@@ -145,7 +145,7 @@ public partial class HeroController : Node3D
             return;
         }
 
-        bool isVisible = state.IsActive && state.IsAlive;
+        bool isVisible = state.IsInPlay;
         Visible = isVisible;
         if (!isVisible)
         {
