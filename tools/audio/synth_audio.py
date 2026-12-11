@@ -328,6 +328,191 @@ def add_simple_delay(buf: List[float], delay_sec: float, feedback: float = 0.22,
         buf[i] += wet[i]
 
 
+def add_flute_lead(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    vibrato_hz: float = 5.2,
+    vibrato_depth: float = 0.012,
+    wrap: bool = True,
+) -> None:
+    """Hollow, eerie cavern flute/reed voice with gentle delayed vibrato."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    release = 0.14
+    total = int(round((dur_sec + release) * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    for i in range(total):
+        t = i * inv_sr
+        env = adsr(t, dur_sec, 0.045, 0.08, 0.80, release)
+        if env <= 0.0:
+            continue
+        vib_ramp = min(1.0, t / 0.18)
+        f = freq * (1.0 + vibrato_depth * vib_ramp * math.sin(TWO_PI * vibrato_hz * t))
+        phase += TWO_PI * f * inv_sr
+        # Hollow odd-harmonic woodwind timbre (1st + 3rd + soft breathy 2nd)
+        sig = (
+            0.72 * math.sin(phase)
+            + 0.18 * math.sin(phase * 3.0)
+            + 0.10 * math.sin(phase * 2.0)
+        )
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_water_drop(
+    buf: List[float],
+    start_sec: float,
+    freq: float,
+    amp: float,
+    wrap: bool = True,
+) -> None:
+    """Cavernous resonant water-droplet plink with characteristic upward pitch chirp."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(0.11 * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    phase = 0.0
+    for i in range(total):
+        t = i * inv_sr
+        f = freq * (1.0 + 0.55 * (1.0 - math.exp(-t * 36.0)))
+        phase += TWO_PI * f * inv_sr
+        env = min(1.0, t / 0.003) * math.exp(-t * 34.0)
+        sig = math.sin(phase)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_anvil_clang(
+    buf: List[float],
+    start_sec: float,
+    amp: float,
+    pitch_scale: float = 1.0,
+    wrap: bool = True,
+) -> None:
+    """Inharmonic metallic forge anvil strike for industrial foundry rhythm."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(0.32 * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    f1 = 520.0 * pitch_scale
+    f2 = 795.0 * pitch_scale
+    f3 = 1380.0 * pitch_scale
+    f4 = 2110.0 * pitch_scale
+    for i in range(total):
+        t = i * inv_sr
+        attack_env = min(1.0, t / 0.0015)
+        body = (
+            0.38 * math.sin(TWO_PI * f1 * t + 1.8 * math.sin(TWO_PI * f2 * t) * math.exp(-t * 14.0)) * math.exp(-t * 11.0)
+            + 0.30 * math.sin(TWO_PI * f2 * t) * math.exp(-t * 15.0)
+            + 0.22 * math.sin(TWO_PI * f3 * t) * math.exp(-t * 22.0)
+            + 0.16 * math.sin(TWO_PI * f4 * t) * math.exp(-t * 32.0)
+        )
+        sig = soft_clip(body * 1.4, 1.3) * attack_env
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * amp
+
+
+def add_brass_stab(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    drive: float = 1.7,
+    wrap: bool = True,
+) -> None:
+    """Gritty FM brass / molten horn voice with punchy harmonic swell."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    release = 0.10
+    total = int(round((dur_sec + release) * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    w = TWO_PI * freq
+    for i in range(total):
+        t = i * inv_sr
+        env = adsr(t, dur_sec, 0.018, 0.07, 0.80, release)
+        if env <= 0.0:
+            continue
+        # Brassy harmonic bloom on attack
+        idx_mod = 2.6 * (1.0 - math.exp(-t * 28.0)) * (0.55 + 0.45 * math.exp(-t * 5.0))
+        sig = (
+            0.65 * math.sin(w * t + idx_mod * math.sin(w * t))
+            + 0.25 * math.sin(w * 2.0 * t)
+            + 0.15 * math.sin(w * 0.5 * t)
+        )
+        sig = soft_clip(sig, drive)
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_astral_pad(
+    buf: List[float],
+    start_sec: float,
+    dur_sec: float,
+    freq: float,
+    amp: float,
+    wrap: bool = True,
+) -> None:
+    """Shimmering detuned cosmic pad with slow swell and crystalline overtone."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    release = 0.35
+    total = int(round((dur_sec + release) * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    w1 = TWO_PI * freq * 0.9965
+    w2 = TWO_PI * freq * 1.0035
+    w_oct = TWO_PI * freq * 2.0
+    for i in range(total):
+        t = i * inv_sr
+        env = adsr(t, dur_sec, 0.16, 0.18, 0.72, release)
+        if env <= 0.0:
+            continue
+        shimmer = 0.22 * (0.5 + 0.5 * math.sin(TWO_PI * 1.8 * t))
+        sig = (
+            0.42 * math.sin(w1 * t)
+            + 0.42 * math.sin(w2 * t)
+            + shimmer * math.sin(w_oct * t + 0.8 * math.sin(TWO_PI * freq * 3.0 * t))
+        )
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
+def add_bone_xylophone(
+    buf: List[float],
+    start_sec: float,
+    freq: float,
+    amp: float,
+    wrap: bool = True,
+) -> None:
+    """Crisp rattling bone-xylophone / skeleton-mallet pluck for macabre ostinatos."""
+    n = len(buf)
+    s0 = int(round(start_sec * SAMPLE_RATE))
+    total = int(round(0.16 * SAMPLE_RATE))
+    inv_sr = 1.0 / SAMPLE_RATE
+    w = TWO_PI * freq
+    for i in range(total):
+        t = i * inv_sr
+        env = min(1.0, t / 0.002) * math.exp(-t * 24.0)
+        # Woody/bony 1st + 2.98x overtone + quick transient click
+        sig = (
+            0.68 * math.sin(w * t)
+            + 0.28 * math.sin(w * 2.98 * t) * math.exp(-t * 36.0)
+            + 0.16 * math.sin(w * 5.2 * t) * math.exp(-t * 65.0)
+        )
+        idx = (s0 + i) % n if wrap else (s0 + i)
+        if 0 <= idx < n:
+            buf[idx] += sig * env * amp
+
+
 # ---------------------------------------------------------------------------
 # Music Tracks (seamless looping dark-fantasy retro FM/chiptune)
 # ---------------------------------------------------------------------------
@@ -631,6 +816,370 @@ def synth_title_theme() -> List[float]:
     add_simple_delay(buf, quarter * 1.5, feedback=0.28, mix=0.22)
     smooth_loop_seam(buf, 8.0)
     return normalize_buffer(buf, 0.78)
+
+
+def synth_blighted_cisterns_theme() -> List[float]:
+    """
+    The Blighted Cisterns (Floors 5-8): 8 bars at 108 BPM = 17.78 seconds exact.
+    Murky, bioluminescent subterranean cavern groove in C Dorian / Phrygian-tinged minor:
+    deep pulsing cavern bass, eerie hollow flute melody, dripping water-droplet pings,
+    and echoing damp percussion.
+    """
+    bpm = 108.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(404)
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    # 8-bar murky C Dorian / minor progression: Cm - Ab - Fm - G7 | Cm - Eb - Db - G7
+    chords = [
+        ("C2", ["C3", "Eb3", "G3", "Bb3"]),
+        ("Ab1", ["Ab2", "C3", "Eb3", "G3"]),
+        ("F1", ["F2", "Ab2", "C3", "Eb3"]),
+        ("G1", ["G2", "B2", "D3", "F3"]),
+        ("C2", ["C3", "Eb3", "G3", "D4"]),
+        ("Eb2", ["Eb3", "G3", "Bb3", "D4"]),
+        ("Db2", ["Db3", "F3", "Ab3", "C4"]),
+        ("G1", ["G2", "B2", "D3", "F3"]),
+    ]
+
+    # Haunting hollow flute melody (step in 8th notes, note, duration in 8th notes)
+    melody = [
+        (0, "G4", 3), (3, "Eb4", 1), (4, "F4", 2), (6, "D4", 2),
+        (8, "Eb4", 4), (12, "C4", 2), (14, "Eb4", 2),
+        (16, "F4", 3), (19, "Ab4", 1), (20, "G4", 2), (22, "F4", 2),
+        (24, "D4", 4), (28, "B3", 2), (30, "D4", 2),
+        (32, "C4", 2), (34, "Eb4", 2), (36, "G4", 2), (38, "A4", 2),
+        (40, "Bb4", 3), (43, "G4", 1), (44, "Eb4", 4),
+        (48, "F4", 2), (50, "Ab4", 2), (52, "G4", 2), (54, "F4", 2),
+        (56, "D4", 4), (60, "G4", 2), (62, "F4", 2),
+    ]
+
+    drop_pitches = ["C5", "Eb5", "G5", "Bb5", "D5", "F5"]
+
+    for b_idx, (bass_root, arp_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        root_hz = note_freq(bass_root)
+
+        # Creeping syncopated subterranean bass
+        for step in (0, 3, 4, 6):
+            mult = 1.5 if step == 6 else 1.0
+            dur = eighth * (1.4 if step in (0, 4) else 0.85)
+            add_bass_note(buf, t_bar + step * eighth, dur, root_hz * mult, 0.25, drive=1.45, release=0.11)
+
+        # Damp bioluminescent pad swells
+        for cn in arp_notes[:3]:
+            add_astral_pad(buf, t_bar, bar * 0.88, note_freq(cn), 0.055)
+
+        # Murky off-beat marimba/pluck arpeggio
+        for step in range(16):
+            if step in (0, 2, 3, 6, 8, 10, 11, 14):
+                nn = arp_notes[(step // 2) % len(arp_notes)]
+                add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.9, note_freq(nn), 0.075, duty=0.42, bright=0.65)
+
+        # Cavernous water-droplet pings on sparse syncopated steps
+        for drop_step in (5, 13):
+            dp = drop_pitches[(b_idx * 2 + (1 if drop_step == 13 else 0)) % len(drop_pitches)]
+            add_water_drop(buf, t_bar + drop_step * sixteenth, note_freq(dp), 0.12)
+
+        # Damp cavern percussion (syncopated murky groove)
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 3, 4):
+                add_kick(buf, t_s, 0.22 if step in (0, 4) else 0.15)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.11, rng)
+            if step % 2 == 1:
+                add_hat(buf, t_s, 0.048, rng)
+
+    # Hollow flute lead
+    for step, n_name, dur_steps in melody:
+        add_flute_lead(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.92,
+            note_freq(n_name),
+            0.22,
+        )
+
+    add_simple_delay(buf, beat * 0.75, feedback=0.30, mix=0.24)
+    smooth_loop_seam(buf, 6.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def synth_obsidian_foundry_theme() -> List[float]:
+    """
+    The Obsidian Foundry (Floors 9-12): 8 bars at 128 BPM = 15.0 seconds exact.
+    Heavy volcanic forge march in A Phrygian / Phrygian Dominant:
+    pounding industrial bass, clanging metallic anvil strikes, gritty FM brass stabs,
+    and relentless smithy percussion.
+    """
+    bpm = 128.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(505)
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    # 8-bar heavy volcanic A Phrygian progression: Am - Bb - Gm - A | Am - Bb - C - E7/B
+    chords = [
+        ("A1", ["A2", "E3", "A3", "C4"]),
+        ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
+        ("G1", ["G2", "D3", "G3", "Bb3"]),
+        ("A1", ["A2", "C#3", "E3", "A3"]),
+        ("A1", ["A2", "E3", "A3", "C4"]),
+        ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
+        ("C2", ["C3", "G3", "C4", "E4"]),
+        ("E1", ["E2", "G#2", "B2", "E3"]),
+    ]
+
+    # Bold menacing FM brass lead
+    melody = [
+        (0, "A4", 3), (3, "Bb4", 1), (4, "A4", 2), (6, "E4", 2),
+        (8, "F4", 3), (11, "G4", 1), (12, "F4", 2), (14, "D4", 2),
+        (16, "G4", 2), (18, "F4", 2), (20, "E4", 2), (22, "D4", 2),
+        (24, "E4", 4), (28, "C#4", 2), (30, "E4", 2),
+        (32, "A4", 2), (34, "C5", 2), (36, "Bb4", 2), (38, "A4", 2),
+        (40, "F4", 2), (42, "G4", 2), (44, "Bb4", 2), (46, "A4", 2),
+        (48, "G4", 3), (51, "A4", 1), (52, "G4", 2), (54, "E4", 2),
+        (56, "E4", 4), (60, "G#4", 2), (62, "B4", 2),
+    ]
+
+    for b_idx, (bass_root, arp_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        root_hz = note_freq(bass_root)
+
+        # Heavy stomping industrial 8th-note bass
+        for step in range(8):
+            if step in (0, 1, 3, 4, 6, 7):
+                mult = 2.0 if step == 7 else 1.0
+                add_bass_note(buf, t_bar + step * eighth, eighth * 0.78, root_hz * mult, 0.27, drive=2.3, release=0.06)
+
+        # Low brass power-chord hits on beat 1 and beat 3.5
+        for cn in arp_notes[:2]:
+            add_brass_stab(buf, t_bar, beat * 0.9, note_freq(cn), 0.11, drive=1.9)
+            add_brass_stab(buf, t_bar + 3.0 * beat, beat * 0.75, note_freq(cn), 0.09, drive=1.9)
+
+        # Driving molten 16th-note metallic arp
+        for step in range(16):
+            if step % 2 == 0 or step in (7, 15):
+                nn = arp_notes[step % len(arp_notes)]
+                add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.72, note_freq(nn), 0.08, duty=0.18, bright=1.15)
+
+        # Signature Forge Anvil strikes on beats 2 and 4 (alternating pitch slightly)
+        add_anvil_clang(buf, t_bar + 1.0 * beat, 0.19, pitch_scale=1.0)
+        add_anvil_clang(buf, t_bar + 3.0 * beat, 0.21, pitch_scale=0.92 if b_idx % 2 == 0 else 1.08)
+
+        # Pounding industrial percussion
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 3, 4, 6):
+                add_kick(buf, t_s, 0.26 if step in (0, 4) else 0.19)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.16, rng)
+            add_hat(buf, t_s, 0.06 if step % 2 == 0 else 0.035, rng)
+
+    # Gritty FM brass melody
+    for step, n_name, dur_steps in melody:
+        add_brass_stab(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.88,
+            note_freq(n_name),
+            0.20,
+            drive=1.8,
+        )
+
+    add_simple_delay(buf, beat * 0.5, feedback=0.18, mix=0.13)
+    smooth_loop_seam(buf, 5.0)
+    return normalize_buffer(buf, 0.82)
+
+
+def synth_astral_sanctum_theme() -> List[float]:
+    """
+    The Astral Sanctum (Floors 13-16): 8 bars at 116 BPM = 16.55 seconds exact.
+    Ethereal, eldritch arcane wizardry in F# minor / mystical Dorian:
+    shimmering detuned cosmic pads, cascading starry celesta arpeggios,
+    glassy bell-synth lead, and hypnotic pulsing arcane bass.
+    """
+    bpm = 116.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(606)
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    # 8-bar mystical F# minor progression: F#m - Dmaj7 - Bm7 - C#7 | F#m - E - Dmaj7 - C#7
+    chords = [
+        ("F#2", ["F#3", "A3", "C#4", "F#4", "A4"]),
+        ("D2", ["D3", "F#3", "A3", "C#4", "F#4"]),
+        ("B1", ["B2", "D3", "F#3", "A3", "D4"]),
+        ("C#2", ["C#3", "F3", "G#3", "B3", "F4"]),
+        ("F#2", ["F#3", "A3", "C#4", "E4", "A4"]),
+        ("E2", ["E3", "G#3", "B3", "E4", "G#4"]),
+        ("D2", ["D3", "F#3", "A3", "C#4", "E4"]),
+        ("C#2", ["C#3", "F3", "G#3", "C#4", "F4"]),
+    ]
+
+    # Floating arcane melody (layered glass bell + ethereal organ)
+    melody = [
+        (0, "C#5", 3), (3, "A4", 1), (4, "F#4", 2), (6, "G#4", 2),
+        (8, "A4", 4), (12, "F#4", 2), (14, "A4", 2),
+        (16, "B4", 3), (19, "D5", 1), (20, "C#5", 2), (22, "B4", 2),
+        (24, "G#4", 4), (28, "F4", 2), (30, "G#4", 2),
+        (32, "A4", 2), (34, "C#5", 2), (36, "E5", 2), (38, "C#5", 2),
+        (40, "B4", 3), (43, "A4", 1), (44, "G#4", 4),
+        (48, "F#4", 2), (50, "A4", 2), (52, "C#5", 2), (54, "A4", 2),
+        (56, "G#4", 4), (60, "C#5", 4),
+    ]
+
+    for b_idx, (bass_root, arp_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        root_hz = note_freq(bass_root)
+
+        # Hypnotic octave-pulsing arcane synth bass
+        for step in range(8):
+            mult = 1.0 if step % 2 == 0 else 2.0
+            add_bass_note(buf, t_bar + step * eighth, eighth * 0.72, root_hz * mult * 0.5, 0.21, drive=1.25, release=0.09)
+
+        # Lush shimmering cosmic pad chord
+        for cn in arp_notes[:4]:
+            add_astral_pad(buf, t_bar, bar * 0.94, note_freq(cn), 0.068)
+
+        # Cascading starry 16th-note celesta arpeggio
+        for step in range(16):
+            nn = arp_notes[step % len(arp_notes)]
+            hz = note_freq(nn)
+            add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.85, hz, 0.065, duty=0.5, bright=0.8)
+            if step % 2 == 0:
+                add_bell_chime(buf, t_bar + step * sixteenth, 0.28, hz * 2.0, 0.045)
+
+        # Crisp hypnotic astral percussion
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 4):
+                add_kick(buf, t_s, 0.19)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.10, rng)
+            add_hat(buf, t_s, 0.052 if step % 2 == 1 else 0.030, rng)
+
+    # Glassy ethereal lead
+    for step, n_name, dur_steps in melody:
+        hz = note_freq(n_name)
+        add_bell_chime(buf, step * eighth, dur_steps * eighth * 1.15, hz, 0.14)
+        add_fm_organ_note(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.92,
+            hz,
+            0.13,
+            mod_index=1.1,
+            mod_ratio=3.0,
+            attack=0.025,
+            release=0.18,
+        )
+
+    add_simple_delay(buf, beat * 0.75, feedback=0.28, mix=0.22)
+    smooth_loop_seam(buf, 6.0)
+    return normalize_buffer(buf, 0.80)
+
+
+def synth_ashen_ossuary_theme() -> List[float]:
+    """
+    The Ashen Ossuary (Floors 17-20): 8 bars at 132 BPM = 14.55 seconds exact.
+    High-stakes gothic Danse Macabre in B harmonic minor:
+    rattling bone-xylophone ostinato, solemn cathedral organ, galloping dark bass,
+    and urgent climactic percussion leading up to the Bone Dragon.
+    """
+    bpm = 132.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 8.0)
+    rng = random.Random(707)
+
+    eighth = beat * 0.5
+    sixteenth = beat * 0.25
+
+    # 8-bar urgent B harmonic minor progression: Bm - G - Em - F#7 | Bm - A - G - F#7
+    chords = [
+        ("B1", ["B2", "D3", "F#3", "B3"]),
+        ("G1", ["G2", "B2", "D3", "G3"]),
+        ("E1", ["E2", "G2", "B2", "E3"]),
+        ("F#1", ["F#2", "A#2", "C#3", "F#3"]),
+        ("B1", ["B2", "D3", "F#3", "B3"]),
+        ("A1", ["A2", "C#3", "E3", "A3"]),
+        ("G1", ["G2", "B2", "D3", "F#3"]),
+        ("F#1", ["F#2", "A#2", "C#3", "E3"]),
+    ]
+
+    # Dramatic soaring gothic lead
+    melody = [
+        (0, "F#4", 2), (2, "B4", 2), (4, "D5", 2), (6, "C#5", 2),
+        (8, "B4", 3), (11, "A4", 1), (12, "G4", 2), (14, "B4", 2),
+        (16, "E4", 2), (18, "G4", 2), (20, "B4", 2), (22, "A4", 2),
+        (24, "F#4", 4), (28, "A#4", 2), (30, "C#5", 2),
+        (32, "D5", 2), (34, "C#5", 2), (36, "B4", 2), (38, "F#4", 2),
+        (40, "A4", 2), (42, "G4", 2), (44, "F#4", 2), (46, "E4", 2),
+        (48, "G4", 3), (51, "F#4", 1), (52, "D4", 2), (54, "G4", 2),
+        (56, "F#4", 4), (60, "A#4", 4),
+    ]
+
+    for b_idx, (bass_root, arp_notes) in enumerate(chords):
+        t_bar = b_idx * bar
+        root_hz = note_freq(bass_root)
+
+        # Urgent galloping gothic bass
+        for step in range(16):
+            if step in (0, 2, 3, 4, 6, 8, 10, 11, 12, 14):
+                mult = 2.0 if step in (3, 11) else 1.0
+                add_bass_note(buf, t_bar + step * sixteenth, sixteenth * 0.85, root_hz * mult, 0.24, drive=2.0, release=0.06)
+
+        # Dark cathedral organ swells
+        for cn in arp_notes[:3]:
+            add_fm_organ_note(buf, t_bar, bar * 0.90, note_freq(cn), 0.062, mod_index=1.7, attack=0.02, release=0.14)
+
+        # Rattling bone-xylophone Danse Macabre 16th-note ostinato
+        for step in range(16):
+            nn = arp_notes[(step * 3) % len(arp_notes)]
+            hz = note_freq(nn) * 2.0
+            accent = 0.14 if step % 4 == 0 else 0.09
+            add_bone_xylophone(buf, t_bar + step * sixteenth, hz, accent)
+
+        # Climactic urgent percussion
+        for step in range(8):
+            t_s = t_bar + step * eighth
+            if step in (0, 1, 4, 6):
+                add_kick(buf, t_s, 0.24 if step in (0, 4) else 0.17)
+            if step in (2, 6):
+                add_snare(buf, t_s, 0.15, rng)
+            add_hat(buf, t_s, 0.058 if step % 2 == 0 else 0.038, rng)
+
+    # Soaring dramatic organ + harp-pluck doubled lead
+    for step, n_name, dur_steps in melody:
+        hz = note_freq(n_name)
+        add_fm_organ_note(
+            buf,
+            step * eighth,
+            dur_steps * eighth * 0.92,
+            hz,
+            0.19,
+            mod_index=2.4,
+            mod_ratio=2.0,
+            attack=0.012,
+            release=0.12,
+        )
+        add_bone_xylophone(buf, step * eighth, hz * 2.0, 0.07)
+
+    add_simple_delay(buf, beat * 0.5, feedback=0.22, mix=0.16)
+    smooth_loop_seam(buf, 5.0)
+    return normalize_buffer(buf, 0.82)
 
 
 # ---------------------------------------------------------------------------
@@ -1085,6 +1634,10 @@ def sfx_ui_confirm() -> List[float]:
 
 MUSIC_TRACKS: List[Tuple[str, Callable[[], List[float]]]] = [
     ("dungeon_theme.wav", synth_dungeon_theme),
+    ("blighted_cisterns_theme.wav", synth_blighted_cisterns_theme),
+    ("obsidian_foundry_theme.wav", synth_obsidian_foundry_theme),
+    ("astral_sanctum_theme.wav", synth_astral_sanctum_theme),
+    ("ashen_ossuary_theme.wav", synth_ashen_ossuary_theme),
     ("boss_theme.wav", synth_boss_theme),
     ("treasure_room.wav", synth_treasure_room),
     ("title_theme.wav", synth_title_theme),

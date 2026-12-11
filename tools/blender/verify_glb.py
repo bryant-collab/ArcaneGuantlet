@@ -32,6 +32,11 @@ EXPECTED_GLBS = [
     "gen_goblin_hut.glb",
     "gen_ritual_circle.glb",
     "gen_black_obelisk.glb",
+    # 4 biome floor hazard props
+    "hazard_spore_mushroom.glb",
+    "hazard_lava_rim.glb",
+    "hazard_arcane_rune.glb",
+    "hazard_bone_cluster.glb",
 ]
 
 

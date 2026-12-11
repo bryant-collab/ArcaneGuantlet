@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using ArcaneGuantlet.Combat;
 using ArcaneGuantlet.Core;
 using ArcaneGuantlet.Entities;
+using ArcaneGuantlet.Levels;
 using Godot;
 
 namespace ArcaneGuantlet.Audio;
@@ -14,9 +15,14 @@ public enum MusicTrack
 {
     None = 0,
     Title = 1,
+    /// <summary>The Sunken Keep biome theme (default dungeon theme).</summary>
     Dungeon = 2,
     Boss = 3,
     TreasureRoom = 4,
+    BlightedCisterns = 5,
+    ObsidianFoundry = 6,
+    AstralSanctum = 7,
+    AshenOssuary = 8,
 }
 
 /// <summary>
@@ -72,6 +78,10 @@ public partial class AudioManager : Node
     {
         [MusicTrack.Title] = "res://assets/audio/music/title_theme.wav",
         [MusicTrack.Dungeon] = "res://assets/audio/music/dungeon_theme.wav",
+        [MusicTrack.BlightedCisterns] = "res://assets/audio/music/blighted_cisterns_theme.wav",
+        [MusicTrack.ObsidianFoundry] = "res://assets/audio/music/obsidian_foundry_theme.wav",
+        [MusicTrack.AstralSanctum] = "res://assets/audio/music/astral_sanctum_theme.wav",
+        [MusicTrack.AshenOssuary] = "res://assets/audio/music/ashen_ossuary_theme.wav",
         [MusicTrack.Boss] = "res://assets/audio/music/boss_theme.wav",
         [MusicTrack.TreasureRoom] = "res://assets/audio/music/treasure_room.wav",
     };
@@ -476,8 +486,25 @@ public partial class AudioManager : Node
     }
 
     /// <summary>
+    /// Maps a <see cref="DungeonBiome"/> to its dedicated looping music track.
+    /// </summary>
+    public static MusicTrack GetMusicTrackForBiome(DungeonBiome biome)
+    {
+        return biome switch
+        {
+            DungeonBiome.SunkenKeep => MusicTrack.Dungeon,
+            DungeonBiome.BlightedCisterns => MusicTrack.BlightedCisterns,
+            DungeonBiome.ObsidianFoundry => MusicTrack.ObsidianFoundry,
+            DungeonBiome.AstralSanctum => MusicTrack.AstralSanctum,
+            DungeonBiome.AshenOssuary => MusicTrack.AshenOssuary,
+            DungeonBiome.GildedVault => MusicTrack.TreasureRoom,
+            _ => MusicTrack.Dungeon,
+        };
+    }
+
+    /// <summary>
     /// Updates continuous simulation-driven audio cues each frame:
-    /// - Automatic music selection between Dungeon, Boss, and TreasureRoom tracks.
+    /// - Automatic music selection across biome themes, Boss, and TreasureRoom tracks.
     /// - Periodic low-HP warning chime for the local player's hero.
     /// - Dramatic Reaper arrival sting when a new Reaper appears on the floor.
     /// </summary>
@@ -527,7 +554,7 @@ public partial class AudioManager : Node
             PlaySfx(SfxId.ReaperSting, volumeDb: 1.0f);
         }
 
-        // Switch music cleanly according to room / floor state.
+        // Switch music cleanly according to room / floor / biome state.
         MusicTrack desiredTrack;
         if (simulation.IsInTreasureRoom || (simulation.CurrentMap?.IsTreasureRoom ?? false))
         {
@@ -539,7 +566,9 @@ public partial class AudioManager : Node
         }
         else
         {
-            desiredTrack = MusicTrack.Dungeon;
+            DungeonBiome biome = simulation.CurrentMap?.Biome
+                ?? BiomeTheme.GetBiomeForFloor(simulation.CurrentFloor, isTreasureRoom: false);
+            desiredTrack = GetMusicTrackForBiome(biome);
         }
 
         if (CurrentMusicTrack != desiredTrack)

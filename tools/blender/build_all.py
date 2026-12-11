@@ -22,6 +22,7 @@ if SCRIPT_DIR not in sys.path:
 import common as C
 import build_dungeon_kit as kit
 import build_generators as gens
+import build_hazards as hazards
 
 
 def render_preview_sheet(preview_path: str) -> None:
@@ -130,10 +131,11 @@ def main() -> None:
             if idx + 1 < len(extra):
                 preview_path = extra[idx + 1]
 
-    print(f"[build_all] Exporting 13 GLB assets into {models_dir}")
+    print(f"[build_all] Exporting 17 GLB assets into {models_dir}")
     kit_files = kit.export_all_dungeon_kit(models_dir)
     gen_files = gens.export_all_generators(models_dir)
-    print(f"[build_all] Exported {len(kit_files)} dungeon pieces + {len(gen_files)} generators = {len(kit_files) + len(gen_files)} GLBs.")
+    haz_files = hazards.export_all_hazards(models_dir)
+    print(f"[build_all] Exported {len(kit_files)} dungeon pieces + {len(gen_files)} generators + {len(haz_files)} hazards = {len(kit_files) + len(gen_files) + len(haz_files)} GLBs.")
 
     if preview_path:
         render_preview_sheet(preview_path)

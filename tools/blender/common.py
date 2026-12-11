@@ -138,6 +138,30 @@ MATERIAL_SPECS: dict[str, dict] = {
         "emission": (0.68, 0.76, 1.0, 1.0),
         "emission_strength": 3.8,
     },
+    # Biome floor hazard materials
+    "mushroom_stem": {"color": (0.58, 0.68, 0.62, 1.0), "roughness": 0.84, "metallic": 0.0},
+    "mushroom_cap_dark": {"color": (0.06, 0.24, 0.26, 1.0), "roughness": 0.56, "metallic": 0.04},
+    "emissive_spore": {
+        "color": (0.20, 0.92, 0.76, 1.0),
+        "roughness": 0.35,
+        "metallic": 0.0,
+        "emission": (0.14, 0.95, 0.76, 1.0),
+        "emission_strength": 2.6,
+    },
+    "emissive_spore_spot": {
+        "color": (0.48, 1.0, 0.88, 1.0),
+        "roughness": 0.25,
+        "metallic": 0.0,
+        "emission": (0.32, 1.0, 0.84, 1.0),
+        "emission_strength": 3.6,
+    },
+    "emissive_soul": {
+        "color": (0.42, 0.92, 1.0, 1.0),
+        "roughness": 0.20,
+        "metallic": 0.0,
+        "emission": (0.26, 0.84, 1.0, 1.0),
+        "emission_strength": 3.2,
+    },
 }
 
 

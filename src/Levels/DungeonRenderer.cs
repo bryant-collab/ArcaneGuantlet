@@ -23,6 +23,14 @@ public partial class DungeonRenderer : Node3D
     public const string ExitStairsPath = "res://assets/models/exit_stairs.glb";
     public const string WallTorchPath = "res://assets/models/wall_torch.glb";
     public const string WallOccluderShaderPath = "res://assets/shaders/wall_occluder.gdshader";
+    public const string HazardSporeMushroomPath = "res://assets/models/hazard_spore_mushroom.glb";
+    public const string HazardLavaRimPath = "res://assets/models/hazard_lava_rim.glb";
+    public const string HazardArcaneRunePath = "res://assets/models/hazard_arcane_rune.glb";
+    public const string HazardBoneClusterPath = "res://assets/models/hazard_bone_cluster.glb";
+    public const string HazardSporeMossShaderPath = "res://assets/shaders/hazard_spore_moss.gdshader";
+    public const string HazardLavaPoolShaderPath = "res://assets/shaders/hazard_lava_pool.gdshader";
+    public const string HazardArcaneRuneShaderPath = "res://assets/shaders/hazard_arcane_rune.gdshader";
+    public const string HazardBoneAshShaderPath = "res://assets/shaders/hazard_bone_ash.gdshader";
 
     public const int MaxTorchLights = 16;
 
@@ -55,6 +63,8 @@ public partial class DungeonRenderer : Node3D
     private static readonly StringName ParamEmissionEnergy = new("emission_energy");
     private static readonly StringName ParamWallFade = new("wall_fade");
     private static readonly StringName ParamFadeMinY = new("fade_min_y");
+    private static readonly StringName ParamHazardPhase = new("phase");
+    private static readonly StringName ParamHazardArmed = new("armed");
 
     private const float WallFadeOutSpeed = 12.0f;
     private const float WallFadeInSpeed = 7.0f;
@@ -138,16 +148,32 @@ public partial class DungeonRenderer : Node3D
         public required float BaseScale { get; init; }
     }
 
+    private sealed class HazardMoteVisual
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public required float BaseX { get; init; }
+        public required float BaseZ { get; init; }
+        public required float PhaseOffset { get; init; }
+        public required float MaxHeight { get; init; }
+        public required float BaseScale { get; init; }
+    }
+
     private sealed class FloorHazardVisual
     {
         public required int Index { get; init; }
         public required BiomeHazardKind Kind { get; init; }
+        public required Vector2 WorldXZ { get; init; }
         public required Node3D Root { get; init; }
-        public StandardMaterial3D? GlowMaterial { get; init; }
-        public Color BaseEmission { get; init; }
-        public float BaseEmissionEnergy { get; init; }
+        public Node3D? PropNode { get; init; }
+        public Vector3 BasePropScale { get; init; } = Vector3.One;
+        public ShaderMaterial? SplotchShaderMaterial { get; init; }
+        public List<StandardMaterial3D>? GlowMaterials { get; init; }
+        public List<Color>? BaseEmissions { get; init; }
+        public List<float>? BaseEmissionEnergies { get; init; }
+        public List<HazardMoteVisual>? Motes { get; init; }
         public float Phase { get; init; }
         public bool IsArmed { get; set; }
+        public bool LastAppliedArmed { get; set; }
     }
 
     private bool _assetsLoaded;
@@ -164,6 +190,15 @@ public partial class DungeonRenderer : Node3D
     private PackedScene? _exitStairsScene;
     private PackedScene? _wallTorchScene;
     private Shader? _wallOccluderShader;
+    private PackedScene? _hazardSporeMushroomScene;
+    private PackedScene? _hazardLavaRimScene;
+    private PackedScene? _hazardArcaneRuneScene;
+    private PackedScene? _hazardBoneClusterScene;
+    private Shader? _hazardSporeMossShader;
+    private Shader? _hazardLavaPoolShader;
+    private Shader? _hazardArcaneRuneShader;
+    private Shader? _hazardBoneAshShader;
+    private SphereMesh? _hazardMoteMesh;
     private readonly Dictionary<StandardMaterial3D, ShaderMaterial> _wallFadeMaterialCache = new();
     private readonly Dictionary<(StandardMaterial3D Source, Color Tint), StandardMaterial3D> _biomeTintedMaterialCache = new();
     private readonly Dictionary<(Mesh Source, Color Tint), Mesh> _biomeTintedMeshCache = new();
@@ -794,6 +829,14 @@ public partial class DungeonRenderer : Node3D
         _exitStairsScene = ResourceLoader.Load<PackedScene>(ExitStairsPath);
         _wallTorchScene = ResourceLoader.Load<PackedScene>(WallTorchPath);
         _wallOccluderShader = ResourceLoader.Load<Shader>(WallOccluderShaderPath);
+        _hazardSporeMushroomScene = ResourceLoader.Load<PackedScene>(HazardSporeMushroomPath);
+        _hazardLavaRimScene = ResourceLoader.Load<PackedScene>(HazardLavaRimPath);
+        _hazardArcaneRuneScene = ResourceLoader.Load<PackedScene>(HazardArcaneRunePath);
+        _hazardBoneClusterScene = ResourceLoader.Load<PackedScene>(HazardBoneClusterPath);
+        _hazardSporeMossShader = ResourceLoader.Load<Shader>(HazardSporeMossShaderPath);
+        _hazardLavaPoolShader = ResourceLoader.Load<Shader>(HazardLavaPoolShaderPath);
+        _hazardArcaneRuneShader = ResourceLoader.Load<Shader>(HazardArcaneRuneShaderPath);
+        _hazardBoneAshShader = ResourceLoader.Load<Shader>(HazardBoneAshShaderPath);
 
         if (_wallOccluderShader == null)
         {
@@ -2472,6 +2515,14 @@ public partial class DungeonRenderer : Node3D
             return;
         }
 
+        _hazardMoteMesh ??= new SphereMesh
+        {
+            Radius = 0.032f,
+            Height = 0.064f,
+            RadialSegments = 6,
+            Rings = 4,
+        };
+
         var hazardsRoot = new Node3D { Name = "BiomeFloorHazards" };
         parent.AddChild(hazardsRoot);
 
@@ -2483,6 +2534,7 @@ public partial class DungeonRenderer : Node3D
                 continue;
             }
 
+            float phase = i * 1.43f;
             var root = new Node3D
             {
                 Name = $"FloorHazard_{spawn.Kind}_{i}",
@@ -2491,290 +2543,283 @@ public partial class DungeonRenderer : Node3D
             };
             hazardsRoot.AddChild(root);
 
-            StandardMaterial3D? glowMat = null;
-            Color baseEmission = Colors.Black;
-            float baseEnergy = 0.0f;
+            ShaderMaterial? splotchMat = BuildFloorSplotchQuad(root, spawn.Kind, spawn.Radius, phase);
 
-            switch (spawn.Kind)
+            Node3D? propNode = null;
+            Vector3 basePropScale = Vector3.One;
+            var glowMaterials = new List<StandardMaterial3D>(2);
+            var baseEmissions = new List<Color>(2);
+            var baseEnergies = new List<float>(2);
+
+            PackedScene? propScene = spawn.Kind switch
             {
-                case BiomeHazardKind.SporeMushroom:
-                    BuildSporeMushroomVisual(root, spawn.Radius, out glowMat, out baseEmission, out baseEnergy);
-                    break;
-                case BiomeHazardKind.LavaPool:
-                    BuildLavaPoolVisual(root, spawn.Radius, out glowMat, out baseEmission, out baseEnergy);
-                    break;
-                case BiomeHazardKind.ArcaneRune:
-                    BuildArcaneRuneVisual(root, spawn.Radius, out glowMat, out baseEmission, out baseEnergy);
-                    break;
-                case BiomeHazardKind.BoneCluster:
-                    BuildBoneClusterVisual(root, spawn.Radius);
-                    break;
+                BiomeHazardKind.SporeMushroom => _hazardSporeMushroomScene,
+                BiomeHazardKind.LavaPool => _hazardLavaRimScene,
+                BiomeHazardKind.ArcaneRune => _hazardArcaneRuneScene,
+                BiomeHazardKind.BoneCluster => _hazardBoneClusterScene,
+                _ => null,
+            };
+
+            float defaultRadius = spawn.Kind switch
+            {
+                BiomeHazardKind.SporeMushroom => 0.62f,
+                BiomeHazardKind.LavaPool => 0.86f,
+                BiomeHazardKind.ArcaneRune => 0.72f,
+                BiomeHazardKind.BoneCluster => 0.68f,
+                _ => 0.70f,
+            };
+
+            if (propScene != null)
+            {
+                float scaleFactor = Mathf.Clamp(spawn.Radius / defaultRadius, 0.65f, 1.45f);
+                basePropScale = new Vector3(scaleFactor, scaleFactor, scaleFactor);
+                propNode = InstantiateHazardProp(
+                    root,
+                    propScene,
+                    basePropScale,
+                    glowMaterials,
+                    baseEmissions,
+                    baseEnergies);
             }
+            else
+            {
+                BuildFallbackFloorHazard(
+                    root,
+                    spawn.Kind,
+                    spawn.Radius,
+                    glowMaterials,
+                    baseEmissions,
+                    baseEnergies);
+            }
+
+            List<HazardMoteVisual> motes = AddAmbientHazardMotes(root, spawn.Kind, spawn.Radius, i);
 
             _floorHazardVisuals.Add(new FloorHazardVisual
             {
                 Index = i,
                 Kind = spawn.Kind,
+                WorldXZ = spawn.Position,
                 Root = root,
-                GlowMaterial = glowMat,
-                BaseEmission = baseEmission,
-                BaseEmissionEnergy = baseEnergy,
-                Phase = i * 1.43f,
+                PropNode = propNode,
+                BasePropScale = basePropScale,
+                SplotchShaderMaterial = splotchMat,
+                GlowMaterials = glowMaterials.Count > 0 ? glowMaterials : null,
+                BaseEmissions = baseEmissions.Count > 0 ? baseEmissions : null,
+                BaseEmissionEnergies = baseEnergies.Count > 0 ? baseEnergies : null,
+                Motes = motes.Count > 0 ? motes : null,
+                Phase = phase,
             });
         }
     }
 
-    private static void BuildSporeMushroomVisual(
-        Node3D root,
-        float radius,
-        out StandardMaterial3D glowMat,
-        out Color baseEmission,
-        out float baseEnergy)
+    private ShaderMaterial? BuildFloorSplotchQuad(Node3D root, BiomeHazardKind kind, float radius, float phase)
     {
-        // Damp mossy splotch base on the floor
-        var mossMat = new StandardMaterial3D
+        Shader? shader = kind switch
         {
-            AlbedoColor = new Color(0.11f, 0.24f, 0.20f),
-            Roughness = 0.72f,
+            BiomeHazardKind.SporeMushroom => _hazardSporeMossShader,
+            BiomeHazardKind.LavaPool => _hazardLavaPoolShader,
+            BiomeHazardKind.ArcaneRune => _hazardArcaneRuneShader,
+            BiomeHazardKind.BoneCluster => _hazardBoneAshShader,
+            _ => null,
         };
-        var baseDisc = new MeshInstance3D
+
+        if (shader == null)
         {
-            Mesh = new CylinderMesh { TopRadius = radius * 0.92f, BottomRadius = radius, Height = 0.03f, RadialSegments = 10 },
-            MaterialOverride = mossMat,
+            return null;
+        }
+
+        float sizeMult = kind switch
+        {
+            BiomeHazardKind.SporeMushroom => 2.45f,
+            BiomeHazardKind.LavaPool => 2.28f,
+            BiomeHazardKind.ArcaneRune => 2.25f,
+            BiomeHazardKind.BoneCluster => 2.40f,
+            _ => 2.25f,
+        };
+
+        var mat = new ShaderMaterial { Shader = shader };
+        mat.SetShaderParameter(ParamHazardPhase, phase);
+        if (kind == BiomeHazardKind.ArcaneRune)
+        {
+            mat.SetShaderParameter(ParamHazardArmed, 0.0f);
+        }
+
+        float quadSize = radius * sizeMult;
+        var quad = new MeshInstance3D
+        {
+            Name = "SplotchDecal",
+            Mesh = new PlaneMesh { Size = new Vector2(quadSize, quadSize) },
+            MaterialOverride = mat,
             Position = new Vector3(0.0f, 0.015f, 0.0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
-        root.AddChild(baseDisc);
+        root.AddChild(quad);
+        return mat;
+    }
 
-        var stemMat = new StandardMaterial3D
+    private static Node3D InstantiateHazardProp(
+        Node3D root,
+        PackedScene scene,
+        Vector3 propScale,
+        List<StandardMaterial3D> glowMaterials,
+        List<Color> baseEmissions,
+        List<float> baseEnergies)
+    {
+        var propRoot = new Node3D
         {
-            AlbedoColor = new Color(0.76f, 0.86f, 0.80f),
-            Roughness = 0.85f,
+            Name = "HazardProp",
+            Scale = propScale,
         };
+        root.AddChild(propRoot);
 
-        baseEmission = new Color(0.18f, 0.96f, 0.76f);
-        baseEnergy = 2.0f;
-        glowMat = new StandardMaterial3D
+        Node instance = scene.Instantiate();
+        propRoot.AddChild(instance);
+        PrepareHazardPropRecursive(instance, glowMaterials, baseEmissions, baseEnergies);
+        return propRoot;
+    }
+
+    private static void PrepareHazardPropRecursive(
+        Node node,
+        List<StandardMaterial3D> glowMaterials,
+        List<Color> baseEmissions,
+        List<float> baseEnergies)
+    {
+        if (node is MeshInstance3D mi && mi.Mesh != null)
         {
-            AlbedoColor = new Color(0.26f, 0.94f, 0.78f),
-            EmissionEnabled = true,
-            Emission = baseEmission,
-            EmissionEnergyMultiplier = baseEnergy,
-            Roughness = 0.45f,
-        };
+            mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+            int surfaceCount = mi.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfaceCount; s++)
+            {
+                Material? mat = mi.GetActiveMaterial(s);
+                if (mat is StandardMaterial3D std && std.EmissionEnabled)
+                {
+                    var copy = (StandardMaterial3D)std.Duplicate();
+                    mi.SetSurfaceOverrideMaterial(s, copy);
+                    glowMaterials.Add(copy);
+                    baseEmissions.Add(copy.Emission);
+                    baseEnergies.Add(copy.EmissionEnergyMultiplier);
+                }
+            }
+        }
 
-        (Vector2 Offset, float Height, float CapRadius)[] cluster =
-        [
-            (new Vector2(0.0f, 0.0f), 0.36f, 0.28f),
-            (new Vector2(0.24f, 0.16f), 0.25f, 0.20f),
-            (new Vector2(-0.22f, -0.14f), 0.22f, 0.18f),
-        ];
-
-        for (int i = 0; i < cluster.Length; i++)
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
         {
-            (Vector2 off, float h, float capR) = cluster[i];
-            var stem = new MeshInstance3D
-            {
-                Mesh = new CylinderMesh { TopRadius = capR * 0.26f, BottomRadius = capR * 0.36f, Height = h, RadialSegments = 6 },
-                MaterialOverride = stemMat,
-                Position = new Vector3(off.X, h * 0.5f, off.Y),
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            };
-            root.AddChild(stem);
-
-            var cap = new MeshInstance3D
-            {
-                Mesh = new SphereMesh { Radius = capR, Height = capR * 1.1f, RadialSegments = 8, Rings = 5 },
-                MaterialOverride = glowMat,
-                Position = new Vector3(off.X, h + capR * 0.18f, off.Y),
-                Scale = new Vector3(1.0f, 0.62f, 1.0f),
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            };
-            root.AddChild(cap);
+            PrepareHazardPropRecursive(node.GetChild(i), glowMaterials, baseEmissions, baseEnergies);
         }
     }
 
-    private static void BuildLavaPoolVisual(
-        Node3D root,
-        float radius,
-        out StandardMaterial3D glowMat,
-        out Color baseEmission,
-        out float baseEnergy)
+    private List<HazardMoteVisual> AddAmbientHazardMotes(Node3D root, BiomeHazardKind kind, float radius, int seed)
     {
-        var crustMat = new StandardMaterial3D
+        (Color albedo, Color emission, float energy, float maxHeight, float moteScale) = kind switch
         {
-            AlbedoColor = new Color(0.14f, 0.09f, 0.08f),
-            Roughness = 0.92f,
+            BiomeHazardKind.SporeMushroom => (
+                new Color(0.45f, 1.0f, 0.88f),
+                new Color(0.20f, 0.98f, 0.80f),
+                3.2f,
+                0.78f,
+                1.05f),
+            BiomeHazardKind.LavaPool => (
+                new Color(1.0f, 0.78f, 0.25f),
+                new Color(1.0f, 0.48f, 0.08f),
+                4.0f,
+                0.85f,
+                0.85f),
+            BiomeHazardKind.ArcaneRune => (
+                new Color(0.95f, 0.65f, 1.0f),
+                new Color(0.84f, 0.30f, 1.0f),
+                3.8f,
+                0.82f,
+                0.90f),
+            BiomeHazardKind.BoneCluster => (
+                new Color(0.65f, 0.95f, 1.0f),
+                new Color(0.28f, 0.86f, 1.0f),
+                2.8f,
+                0.68f,
+                0.95f),
+            _ => (Colors.White, Colors.White, 2.0f, 0.60f, 0.8f),
         };
 
-        baseEmission = new Color(1.0f, 0.36f, 0.06f);
-        baseEnergy = 2.6f;
-        glowMat = new StandardMaterial3D
+        var moteMat = new StandardMaterial3D
         {
-            AlbedoColor = new Color(1.0f, 0.56f, 0.12f),
+            AlbedoColor = albedo,
             EmissionEnabled = true,
-            Emission = baseEmission,
-            EmissionEnergyMultiplier = baseEnergy,
-            Roughness = 0.35f,
+            Emission = emission,
+            EmissionEnergyMultiplier = energy,
+            Roughness = 0.2f,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
 
-        var crustDisc = new MeshInstance3D
+        const int moteCount = 3;
+        var list = new List<HazardMoteVisual>(moteCount);
+        for (int m = 0; m < moteCount; m++)
         {
-            Mesh = new CylinderMesh { TopRadius = radius * 1.04f, BottomRadius = radius * 1.10f, Height = 0.032f, RadialSegments = 12 },
-            MaterialOverride = crustMat,
-            Position = new Vector3(0.0f, 0.016f, 0.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(crustDisc);
+            float ang = (m * Mathf.Tau / moteCount) + seed * 0.73f;
+            float dist = radius * (0.28f + 0.34f * ((m + seed) % 3) * 0.5f);
+            float bx = Mathf.Cos(ang) * dist;
+            float bz = Mathf.Sin(ang) * dist;
 
-        var mainPool = new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = radius * 0.84f, BottomRadius = radius * 0.88f, Height = 0.044f, RadialSegments = 12 },
-            MaterialOverride = glowMat,
-            Position = new Vector3(0.0f, 0.022f, 0.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(mainPool);
-
-        // Two offset molten lobes so the lava reads as an organic splotch rather than a rigid circle.
-        var lobeA = new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = radius * 0.44f, BottomRadius = radius * 0.48f, Height = 0.042f, RadialSegments = 8 },
-            MaterialOverride = glowMat,
-            Position = new Vector3(radius * 0.46f, 0.021f, radius * 0.22f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(lobeA);
-
-        var lobeB = new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = radius * 0.38f, BottomRadius = radius * 0.42f, Height = 0.042f, RadialSegments = 8 },
-            MaterialOverride = glowMat,
-            Position = new Vector3(-radius * 0.42f, 0.021f, -radius * 0.26f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(lobeB);
-    }
-
-    private static void BuildArcaneRuneVisual(
-        Node3D root,
-        float radius,
-        out StandardMaterial3D glowMat,
-        out Color baseEmission,
-        out float baseEnergy)
-    {
-        var baseMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.11f, 0.08f, 0.20f),
-            Roughness = 0.65f,
-        };
-        var baseDisc = new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = radius * 0.96f, BottomRadius = radius, Height = 0.026f, RadialSegments = 12 },
-            MaterialOverride = baseMat,
-            Position = new Vector3(0.0f, 0.013f, 0.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(baseDisc);
-
-        baseEmission = new Color(0.82f, 0.30f, 1.0f);
-        baseEnergy = 2.4f;
-        glowMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.92f, 0.56f, 1.0f),
-            EmissionEnabled = true,
-            Emission = baseEmission,
-            EmissionEnergyMultiplier = baseEnergy,
-            Roughness = 0.3f,
-        };
-
-        var outerRing = new MeshInstance3D
-        {
-            Mesh = new TorusMesh { InnerRadius = radius * 0.72f, OuterRadius = radius * 0.88f, Rings = 14, RingSegments = 6 },
-            MaterialOverride = glowMat,
-            Position = new Vector3(0.0f, 0.036f, 0.0f),
-            Scale = new Vector3(1.0f, 0.22f, 1.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(outerRing);
-
-        // Crossed arcane rune bars inside the ring
-        var barA = new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(radius * 1.15f, 0.028f, radius * 0.14f) },
-            MaterialOverride = glowMat,
-            Position = new Vector3(0.0f, 0.036f, 0.0f),
-            Rotation = new Vector3(0.0f, Mathf.Pi * 0.25f, 0.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(barA);
-
-        var barB = new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(radius * 1.15f, 0.028f, radius * 0.14f) },
-            MaterialOverride = glowMat,
-            Position = new Vector3(0.0f, 0.036f, 0.0f),
-            Rotation = new Vector3(0.0f, -Mathf.Pi * 0.25f, 0.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(barB);
-    }
-
-    private static void BuildBoneClusterVisual(Node3D root, float radius)
-    {
-        var ashMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.22f, 0.23f, 0.25f),
-            Roughness = 0.94f,
-        };
-        var ashDisc = new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = radius * 0.92f, BottomRadius = radius, Height = 0.022f, RadialSegments = 10 },
-            MaterialOverride = ashMat,
-            Position = new Vector3(0.0f, 0.011f, 0.0f),
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        };
-        root.AddChild(ashDisc);
-
-        var boneMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.92f, 0.89f, 0.78f),
-            Roughness = 0.78f,
-        };
-
-        // Low-profile flat scattered bones (distinct from tall 3D Bone Pile generators)
-        (Vector3 Pos, float Yaw, float Len)[] bones =
-        [
-            (new Vector3(-0.18f, 0.048f, 0.12f), 0.45f, 0.68f),
-            (new Vector3(0.16f, 0.056f, -0.08f), -0.82f, 0.62f),
-            (new Vector3(0.04f, 0.064f, 0.24f), 1.32f, 0.52f),
-            (new Vector3(-0.24f, 0.048f, -0.20f), -0.25f, 0.56f),
-        ];
-
-        for (int i = 0; i < bones.Length; i++)
-        {
-            (Vector3 pos, float yaw, float len) = bones[i];
-            var bone = new MeshInstance3D
+            var mesh = new MeshInstance3D
             {
-                Mesh = new BoxMesh { Size = new Vector3(len, 0.065f, 0.095f) },
-                MaterialOverride = boneMat,
-                Position = pos,
-                Rotation = new Vector3(0.0f, yaw, 0.0f),
+                Mesh = _hazardMoteMesh,
+                MaterialOverride = moteMat,
+                Position = new Vector3(bx, 0.15f, bz),
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             };
-            root.AddChild(bone);
+            root.AddChild(mesh);
+            list.Add(new HazardMoteVisual
+            {
+                Mesh = mesh,
+                BaseX = bx,
+                BaseZ = bz,
+                PhaseOffset = m * 0.333f + (seed * 0.17f % 1.0f),
+                MaxHeight = maxHeight,
+                BaseScale = moteScale,
+            });
         }
 
-        // Small flat-resting skull cap accent
-        var skull = new MeshInstance3D
+        return list;
+    }
+
+    private static void BuildFallbackFloorHazard(
+        Node3D root,
+        BiomeHazardKind kind,
+        float radius,
+        List<StandardMaterial3D> glowMaterials,
+        List<Color> baseEmissions,
+        List<float> baseEnergies)
+    {
+        Color col = kind switch
         {
-            Mesh = new SphereMesh { Radius = 0.14f, Height = 0.22f, RadialSegments = 8, Rings = 5 },
-            MaterialOverride = boneMat,
-            Position = new Vector3(0.14f, 0.09f, 0.08f),
-            Scale = new Vector3(1.0f, 0.72f, 1.1f),
+            BiomeHazardKind.SporeMushroom => new Color(0.20f, 0.94f, 0.78f),
+            BiomeHazardKind.LavaPool => new Color(1.0f, 0.42f, 0.08f),
+            BiomeHazardKind.ArcaneRune => new Color(0.84f, 0.32f, 1.0f),
+            BiomeHazardKind.BoneCluster => new Color(0.90f, 0.88f, 0.78f),
+            _ => Colors.White,
+        };
+
+        var mat = new StandardMaterial3D
+        {
+            AlbedoColor = col,
+            EmissionEnabled = kind != BiomeHazardKind.BoneCluster,
+            Emission = col,
+            EmissionEnergyMultiplier = 2.2f,
+            Roughness = 0.5f,
+        };
+        var disc = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.85f, BottomRadius = radius, Height = 0.04f, RadialSegments = 10 },
+            MaterialOverride = mat,
+            Position = new Vector3(0.0f, 0.02f, 0.0f),
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
-        root.AddChild(skull);
+        root.AddChild(disc);
+        if (mat.EmissionEnabled)
+        {
+            glowMaterials.Add(mat);
+            baseEmissions.Add(col);
+            baseEnergies.Add(2.2f);
+        }
     }
 
     private void AnimateFloorHazards()
@@ -2782,27 +2827,118 @@ public partial class DungeonRenderer : Node3D
         for (int i = 0; i < _floorHazardVisuals.Count; i++)
         {
             FloorHazardVisual vis = _floorHazardVisuals[i];
-            if (!GodotObject.IsInstanceValid(vis.Root) || !vis.Root.Visible || vis.GlowMaterial == null)
+            if (!GodotObject.IsInstanceValid(vis.Root) || !vis.Root.Visible)
             {
                 continue;
             }
 
-            if (vis.Kind == BiomeHazardKind.ArcaneRune && vis.IsArmed)
+            if (_hasLastCameraFocus)
             {
-                // Rapid bright white-magenta strobe while armed before detonation.
-                float flash = 0.5f + 0.5f * Mathf.Sin(_elapsedTime * 36.0f);
-                vis.GlowMaterial.Emission = vis.BaseEmission.Lerp(Colors.White, flash * 0.85f);
-                vis.GlowMaterial.EmissionEnergyMultiplier = 4.2f + flash * 3.8f;
-                float s = 1.06f + flash * 0.14f;
-                vis.Root.Scale = new Vector3(s, 1.0f, s);
+                float dx = vis.WorldXZ.X - _lastCameraFocusXZ.X;
+                float dz = vis.WorldXZ.Y - _lastCameraFocusXZ.Y;
+                if (dx * dx + dz * dz > 30.0f * 30.0f)
+                {
+                    continue;
+                }
+            }
+
+            if (vis.Kind == BiomeHazardKind.ArcaneRune)
+            {
+                if (vis.SplotchShaderMaterial != null && vis.IsArmed != vis.LastAppliedArmed)
+                {
+                    vis.SplotchShaderMaterial.SetShaderParameter(ParamHazardArmed, vis.IsArmed ? 1.0f : 0.0f);
+                    vis.LastAppliedArmed = vis.IsArmed;
+                }
+
+                if (vis.IsArmed)
+                {
+                    float flash = 0.5f + 0.5f * Mathf.Sin(_elapsedTime * 36.0f);
+                    if (vis.GlowMaterials != null && vis.BaseEmissions != null)
+                    {
+                        for (int m = 0; m < vis.GlowMaterials.Count; m++)
+                        {
+                            vis.GlowMaterials[m].Emission = vis.BaseEmissions[m].Lerp(Colors.White, flash * 0.85f);
+                            vis.GlowMaterials[m].EmissionEnergyMultiplier = 4.4f + flash * 4.0f;
+                        }
+                    }
+
+                    float s = 1.06f + flash * 0.14f;
+                    vis.Root.Scale = new Vector3(s, 1.0f, s);
+                    if (vis.PropNode != null)
+                    {
+                        vis.PropNode.Rotation = new Vector3(0.0f, _elapsedTime * 5.2f + vis.Phase, 0.0f);
+                    }
+                }
+                else
+                {
+                    float pulse = Mathf.Sin(_elapsedTime * 2.8f + vis.Phase);
+                    ApplyStandardHazardPulse(vis, pulse, 0.55f);
+                    vis.Root.Scale = Vector3.One;
+                    if (vis.PropNode != null)
+                    {
+                        vis.PropNode.Rotation = new Vector3(0.0f, _elapsedTime * 0.45f + vis.Phase, 0.0f);
+                    }
+                }
+            }
+            else if (vis.Kind == BiomeHazardKind.SporeMushroom)
+            {
+                float pulse = Mathf.Sin(_elapsedTime * 2.4f + vis.Phase);
+                ApplyStandardHazardPulse(vis, pulse, 0.50f);
+                if (vis.PropNode != null)
+                {
+                    float breatheY = 1.0f + pulse * 0.045f;
+                    float breatheXZ = 1.0f - pulse * 0.022f;
+                    vis.PropNode.Scale = new Vector3(
+                        vis.BasePropScale.X * breatheXZ,
+                        vis.BasePropScale.Y * breatheY,
+                        vis.BasePropScale.Z * breatheXZ);
+                }
             }
             else
             {
-                float pulse = Mathf.Sin(_elapsedTime * 2.8f + vis.Phase);
-                vis.GlowMaterial.Emission = vis.BaseEmission;
-                vis.GlowMaterial.EmissionEnergyMultiplier = vis.BaseEmissionEnergy + pulse * 0.45f;
-                vis.Root.Scale = Vector3.One;
+                float pulse = Mathf.Sin(_elapsedTime * 2.6f + vis.Phase);
+                ApplyStandardHazardPulse(vis, pulse, 0.55f);
             }
+
+            // Animate rising ambient motes (spores / embers / arcane sparks / soul wisps)
+            if (vis.Motes != null)
+            {
+                float speed = vis.Kind switch
+                {
+                    BiomeHazardKind.ArcaneRune when vis.IsArmed => 1.85f,
+                    BiomeHazardKind.LavaPool => 0.62f,
+                    BiomeHazardKind.SporeMushroom => 0.36f,
+                    BiomeHazardKind.BoneCluster => 0.30f,
+                    _ => 0.48f,
+                };
+
+                for (int m = 0; m < vis.Motes.Count; m++)
+                {
+                    HazardMoteVisual mote = vis.Motes[m];
+                    float life = (_elapsedTime * speed + mote.PhaseOffset) % 1.0f;
+                    float sway = Mathf.Sin(_elapsedTime * 2.4f + vis.Phase + m * 2.1f) * 0.09f;
+                    float y = 0.08f + life * mote.MaxHeight;
+                    mote.Mesh.Position = new Vector3(mote.BaseX + sway, y, mote.BaseZ - sway * 0.7f);
+                    // Smooth fade-in and fade-out via scale envelope
+                    float env = Mathf.Sin(life * Mathf.Pi);
+                    float sc = mote.BaseScale * (0.25f + env * 0.95f);
+                    mote.Mesh.Scale = new Vector3(sc, sc, sc);
+                }
+            }
+        }
+    }
+
+    private static void ApplyStandardHazardPulse(FloorHazardVisual vis, float pulse, float amplitude)
+    {
+        if (vis.GlowMaterials == null || vis.BaseEmissions == null || vis.BaseEmissionEnergies == null)
+        {
+            return;
+        }
+
+        for (int m = 0; m < vis.GlowMaterials.Count; m++)
+        {
+            vis.GlowMaterials[m].Emission = vis.BaseEmissions[m];
+            vis.GlowMaterials[m].EmissionEnergyMultiplier = MathF.Max(0.2f, vis.BaseEmissionEnergies[m] + pulse * amplitude);
         }
     }
 }
