@@ -294,7 +294,8 @@ public static class DungeonGenerator
         }
 
         // 10. Decorative Pillars in larger procedural rooms (verified not to break connectivity).
-        PlacePillars(tiles, width, height, rooms, reservedTiles, heroSpawnTiles[0], exitTile, rng);
+        DungeonBiome biome = BiomeTheme.GetBiomeForFloor(floor);
+        PlacePillars(tiles, width, height, rooms, reservedTiles, heroSpawnTiles[0], exitTile, biome, rng);
 
         // 11. Connectivity & Soft-Lock Guarantee BEFORE entity/pickup finalization.
         EnsureExitReachableWithoutSoftLock(tiles, width, height, heroSpawnTiles[0], exitTile, pickups);
@@ -302,10 +303,13 @@ public static class DungeonGenerator
         // 12. Wall-mounted Torches (preserving handcrafted Boss Arena torches on boss floors).
         List<DungeonTorchPlacement> torches = PlaceTorches(tiles, width, height, rooms, preplacedTorches, rng);
 
-        // 13. Escalating Generators, Enemies, and Pickups.
+        // 13. Escalating Generators, Enemies, Pickups, and Biome Floor Splotches.
         PlaceGenerators(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, generators, rng);
         PlaceEnemies(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, generators, enemies, rng);
         PlaceFloorPickups(tiles, width, height, rooms, reservedTiles, isBossFloor, floor, clampedPlayers, generators, pickups, rng);
+
+        var hazards = new List<DungeonHazardSpawn>(16);
+        PlaceBiomeHazards(tiles, width, height, rooms, reservedTiles, biome, floor, generators, pickups, hazards, rng);
 
         // 14. Build immutable room descriptors and final DungeonMap.
         var finalRooms = new DungeonRoomRect[rooms.Count];
@@ -342,7 +346,8 @@ public static class DungeonGenerator
             enemySpawns: enemies.ToArray(),
             pickupSpawns: pickups.ToArray(),
             torchPlacements: torches.ToArray(),
-            rooms: finalRooms);
+            rooms: finalRooms,
+            hazardSpawns: hazards.ToArray());
     }
 
     private static ulong DeriveFloorSeed(ulong runSeed, int floorNumber)
@@ -1271,7 +1276,12 @@ public static class DungeonGenerator
         List<DungeonPickupSpawn> pickups,
         DeterministicRng rng)
     {
+        DungeonBiome biome = BiomeTheme.GetBiomeForFloor(floor);
         int targetCount = floor >= 4 ? 2 : 1;
+        if (biome is DungeonBiome.BlightedCisterns or DungeonBiome.ObsidianFoundry)
+        {
+            targetCount++;
+        }
         List<AlcoveCandidate> candidates = FindAlcoveCandidates(tiles, width, height, reservedTiles, alcoveW: 2, alcoveH: 2);
         Shuffle(candidates, rng);
 
@@ -1517,7 +1527,12 @@ public static class DungeonGenerator
         List<DungeonTeleporterPair> teleporters,
         DeterministicRng rng)
     {
+        DungeonBiome biome = BiomeTheme.GetBiomeForFloor(floor);
         int desiredPairs = floor >= 8 ? 2 : 1;
+        if (biome == DungeonBiome.AstralSanctum)
+        {
+            desiredPairs++;
+        }
         var eligibleRoomIndices = new List<int>(rooms.Count);
         for (int i = 0; i < rooms.Count; i++)
         {
@@ -1570,10 +1585,13 @@ public static class DungeonGenerator
         bool[] reservedTiles,
         Vector2I startTile,
         Vector2I exitTile,
+        DungeonBiome biome,
         DeterministicRng rng)
     {
         var distGrid = new int[width * height];
         var queue = new Queue<int>(width * height / 2);
+        bool densePillars = biome is DungeonBiome.ObsidianFoundry or DungeonBiome.AshenOssuary;
+        int maxPerRoom = densePillars ? 4 : 2;
 
         for (int i = 0; i < rooms.Count; i++)
         {
@@ -1591,16 +1609,26 @@ public static class DungeonGenerator
             // Candidate symmetric interior pillar spots inset by 2 tiles in spacious rooms
             // so players keep a full 2-tile maneuvering lane around every pillar.
             int inset = (room.Width >= 7 && room.Height >= 7) ? 2 : 1;
-            Vector2I[] spots =
-            [
-                new Vector2I(room.X + inset, room.Z + inset),
-                new Vector2I(room.X + room.Width - 1 - inset, room.Z + room.Height - 1 - inset),
-            ];
+            Vector2I[] spots = densePillars && room.Width >= 7 && room.Height >= 7
+                ? [
+                    new Vector2I(room.X + inset, room.Z + inset),
+                    new Vector2I(room.X + room.Width - 1 - inset, room.Z + room.Height - 1 - inset),
+                    new Vector2I(room.X + room.Width - 1 - inset, room.Z + inset),
+                    new Vector2I(room.X + inset, room.Z + room.Height - 1 - inset),
+                ]
+                : [
+                    new Vector2I(room.X + inset, room.Z + inset),
+                    new Vector2I(room.X + room.Width - 1 - inset, room.Z + room.Height - 1 - inset),
+                ];
 
             int placedInRoom = 0;
-            for (int s = 0; s < spots.Length && placedInRoom < 2; s++)
+            for (int s = 0; s < spots.Length && placedInRoom < maxPerRoom; s++)
             {
-                if (rng.NextInt(3) == 0)
+                if (!densePillars && rng.NextInt(3) == 0)
+                {
+                    continue;
+                }
+                if (densePillars && rng.NextInt(5) == 0)
                 {
                     continue;
                 }
@@ -2035,84 +2063,275 @@ public static class DungeonGenerator
         }
     }
 
+    private static void PlaceBiomeHazards(
+        DungeonTile[] tiles,
+        int width,
+        int height,
+        List<RoomDraft> rooms,
+        bool[] reservedTiles,
+        DungeonBiome biome,
+        int floor,
+        List<DungeonGeneratorSpawn> generators,
+        List<DungeonPickupSpawn> pickups,
+        List<DungeonHazardSpawn> hazards,
+        DeterministicRng rng)
+    {
+        BiomeHazardKind hazardKind = biome switch
+        {
+            DungeonBiome.BlightedCisterns => BiomeHazardKind.SporeMushroom,
+            DungeonBiome.ObsidianFoundry => BiomeHazardKind.LavaPool,
+            DungeonBiome.AstralSanctum => BiomeHazardKind.ArcaneRune,
+            DungeonBiome.AshenOssuary => BiomeHazardKind.BoneCluster,
+            _ => BiomeHazardKind.None,
+        };
+
+        if (hazardKind == BiomeHazardKind.None)
+        {
+            return;
+        }
+
+        float radius = hazardKind switch
+        {
+            BiomeHazardKind.SporeMushroom => 0.62f,
+            BiomeHazardKind.LavaPool => 0.86f,
+            BiomeHazardKind.ArcaneRune => 0.72f,
+            BiomeHazardKind.BoneCluster => 0.68f,
+            _ => 0.65f,
+        };
+
+        int targetCount = hazardKind == BiomeHazardKind.LavaPool
+            ? Math.Clamp(6 + (floor / 4), 6, 11)
+            : Math.Clamp(8 + (floor / 3), 8, 14);
+
+        // Collect strictly interior room tiles (inset >= 1 from room walls) so hazards never block doorways/corridors.
+        var candidates = new List<Vector2I>(64);
+        for (int i = 0; i < rooms.Count; i++)
+        {
+            RoomDraft room = rooms[i];
+            if (room.IsStartRoom || room.IsSecretRoom || room.IsBossRoom)
+            {
+                continue;
+            }
+
+            if (room.Width < 5 || room.Height < 5)
+            {
+                continue;
+            }
+
+            for (int gz = room.Z + 1; gz <= room.Z + room.Height - 2; gz++)
+            {
+                for (int gx = room.X + 1; gx <= room.X + room.Width - 2; gx++)
+                {
+                    int idx = gz * width + gx;
+                    if (tiles[idx].Kind != DungeonTileKind.Floor || reservedTiles[idx])
+                    {
+                        continue;
+                    }
+
+                    candidates.Add(new Vector2I(gx, gz));
+                }
+            }
+        }
+
+        Shuffle(candidates, rng);
+
+        const float minGeneratorDistSq = 1.9f * 1.9f;
+        const float minPickupDistSq = 1.35f * 1.35f;
+        const float minHazardDistSq = 2.75f * 2.75f;
+
+        for (int i = 0; i < candidates.Count && hazards.Count < targetCount; i++)
+        {
+            Vector2I tile = candidates[i];
+            Vector2 pos = GridToWorld(tile.X, tile.Y, width, height);
+
+            bool blocked = false;
+            for (int g = 0; g < generators.Count; g++)
+            {
+                if (generators[g].Position.DistanceSquaredTo(pos) < minGeneratorDistSq)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+
+            if (blocked)
+            {
+                continue;
+            }
+
+            for (int p = 0; p < pickups.Count; p++)
+            {
+                if (pickups[p].Position.DistanceSquaredTo(pos) < minPickupDistSq)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+
+            if (blocked)
+            {
+                continue;
+            }
+
+            for (int h = 0; h < hazards.Count; h++)
+            {
+                if (hazards[h].Position.DistanceSquaredTo(pos) < minHazardDistSq)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+
+            if (blocked)
+            {
+                continue;
+            }
+
+            hazards.Add(new DungeonHazardSpawn(hazardKind, pos, radius));
+        }
+    }
+
     private static GeneratorKind PickGeneratorKindForFloor(int floor, bool allowObelisk, DeterministicRng rng)
     {
+        DungeonBiome biome = BiomeTheme.GetBiomeForFloor(floor);
+
+        // Floors 1-4 (first Sunken Keep) stay within the introductory generator roster.
         if (floor <= 4)
         {
-            return rng.NextInt(3) switch
+            return rng.NextInt(10) switch
             {
-                0 => GeneratorKind.BonePile,
-                1 => GeneratorKind.HauntedCrypt,
+                < 4 => GeneratorKind.BonePile,
+                < 7 => GeneratorKind.HauntedCrypt,
                 _ => GeneratorKind.GoblinHut,
             };
         }
 
-        if (floor <= 12)
+        // Biome-weighted generator tables for floors 5+ and Endless Loop.
+        bool canObelisk = allowObelisk && floor >= 13;
+        return biome switch
         {
-            return rng.NextInt(5) switch
+            DungeonBiome.SunkenKeep => rng.NextInt(canObelisk ? 12 : 11) switch
             {
-                0 => GeneratorKind.BonePile,
-                1 => GeneratorKind.HauntedCrypt,
-                2 => GeneratorKind.GoblinHut,
-                3 => GeneratorKind.HellPortal,
-                _ => GeneratorKind.RitualCircle,
-            };
-        }
-
-        int roll = rng.NextInt(allowObelisk ? 6 : 5);
-        return roll switch
-        {
-            0 => GeneratorKind.BonePile,
-            1 => GeneratorKind.HauntedCrypt,
-            2 => GeneratorKind.GoblinHut,
-            3 => GeneratorKind.HellPortal,
-            4 => GeneratorKind.RitualCircle,
-            _ => GeneratorKind.BlackObelisk,
+                < 4 => GeneratorKind.BonePile,
+                < 7 => GeneratorKind.HauntedCrypt,
+                < 9 => GeneratorKind.GoblinHut,
+                9 => GeneratorKind.HellPortal,
+                10 => GeneratorKind.RitualCircle,
+                _ => GeneratorKind.BlackObelisk,
+            },
+            DungeonBiome.BlightedCisterns => rng.NextInt(canObelisk ? 12 : 11) switch
+            {
+                < 4 => GeneratorKind.BonePile,
+                < 7 => GeneratorKind.GoblinHut,
+                < 9 => GeneratorKind.HauntedCrypt,
+                9 => GeneratorKind.RitualCircle,
+                10 => GeneratorKind.HellPortal,
+                _ => GeneratorKind.BlackObelisk,
+            },
+            DungeonBiome.ObsidianFoundry => rng.NextInt(canObelisk ? 12 : 11) switch
+            {
+                < 5 => GeneratorKind.HellPortal,
+                < 8 => GeneratorKind.GoblinHut,
+                < 10 => GeneratorKind.BonePile,
+                10 => GeneratorKind.HauntedCrypt,
+                _ => GeneratorKind.BlackObelisk,
+            },
+            DungeonBiome.AstralSanctum => rng.NextInt(canObelisk ? 12 : 10) switch
+            {
+                < 5 => GeneratorKind.RitualCircle,
+                < 8 => GeneratorKind.HauntedCrypt,
+                8 => GeneratorKind.HellPortal,
+                9 => GeneratorKind.BonePile,
+                _ => GeneratorKind.BlackObelisk,
+            },
+            DungeonBiome.AshenOssuary => rng.NextInt(canObelisk ? 12 : 10) switch
+            {
+                < 4 => GeneratorKind.HauntedCrypt,
+                < 6 => GeneratorKind.BonePile,
+                < 8 => GeneratorKind.RitualCircle,
+                8 => GeneratorKind.HellPortal,
+                9 => GeneratorKind.GoblinHut,
+                _ => GeneratorKind.BlackObelisk,
+            },
+            _ => GeneratorKind.BonePile,
         };
     }
 
     private static EnemyKind PickEnemyKindForFloor(int floor, bool allowReaper, DeterministicRng rng)
     {
+        DungeonBiome biome = BiomeTheme.GetBiomeForFloor(floor);
+
+        // Floors 1-4 (first Sunken Keep) teach the classic core roster + early Kobold Pickpockets.
         if (floor <= 4)
         {
-            return rng.NextInt(4) switch
+            return rng.NextInt(floor >= 3 ? 10 : 8) switch
             {
-                0 or 1 => EnemyKind.Ghoul,
-                2 => EnemyKind.Wraith,
-                _ => EnemyKind.GoblinBomber,
+                < 4 => EnemyKind.Ghoul,
+                < 6 => EnemyKind.Wraith,
+                < 8 => EnemyKind.GoblinBomber,
+                _ => EnemyKind.KoboldPickpocket,
             };
         }
 
-        if (floor <= 12)
-        {
-            return rng.NextInt(9) switch
-            {
-                0 => EnemyKind.Ghoul,
-                1 => EnemyKind.Wraith,
-                2 => EnemyKind.GoblinBomber,
-                3 => EnemyKind.Hellhound,
-                4 => EnemyKind.CultistShade,
-                5 => EnemyKind.KoboldPickpocket,
-                6 => EnemyKind.BloodLeech,
-                7 => EnemyKind.CorrosiveSlime,
-                _ => EnemyKind.CursedHex,
-            };
-        }
+        bool canReaper = allowReaper && floor >= 15;
+        bool canArchmage = floor >= 13;
 
-        int roll = rng.NextInt(allowReaper && floor >= 15 ? 11 : 10);
-        return roll switch
+        return biome switch
         {
-            0 => EnemyKind.Ghoul,
-            1 => EnemyKind.Wraith,
-            2 => EnemyKind.GoblinBomber,
-            3 => EnemyKind.Hellhound,
-            4 => EnemyKind.CultistShade,
-            5 => EnemyKind.KoboldPickpocket,
-            6 => EnemyKind.BloodLeech,
-            7 => EnemyKind.CorrosiveSlime,
-            8 => EnemyKind.CursedHex,
-            9 => EnemyKind.CultArchmage,
-            _ => EnemyKind.Reaper,
+            DungeonBiome.SunkenKeep => rng.NextInt(canReaper ? 14 : 13) switch
+            {
+                < 4 => EnemyKind.Ghoul,
+                < 7 => EnemyKind.Wraith,
+                < 9 => EnemyKind.GoblinBomber,
+                9 or 10 => EnemyKind.KoboldPickpocket,
+                11 => EnemyKind.Hellhound,
+                12 => canArchmage ? EnemyKind.CultArchmage : EnemyKind.CultistShade,
+                _ => EnemyKind.Reaper,
+            },
+            DungeonBiome.BlightedCisterns => rng.NextInt(canReaper ? 15 : 14) switch
+            {
+                < 3 => EnemyKind.CorrosiveSlime,
+                < 6 => EnemyKind.BloodLeech,
+                < 9 => EnemyKind.Ghoul,
+                < 11 => EnemyKind.GoblinBomber,
+                11 => EnemyKind.Wraith,
+                12 => EnemyKind.KoboldPickpocket,
+                13 => EnemyKind.CursedHex,
+                _ => EnemyKind.Reaper,
+            },
+            DungeonBiome.ObsidianFoundry => rng.NextInt(canReaper ? 15 : 14) switch
+            {
+                < 5 => EnemyKind.Hellhound,
+                < 8 => EnemyKind.GoblinBomber,
+                < 10 => EnemyKind.Ghoul,
+                10 => EnemyKind.CorrosiveSlime,
+                11 => EnemyKind.KoboldPickpocket,
+                12 => EnemyKind.Wraith,
+                13 => canArchmage ? EnemyKind.CultArchmage : EnemyKind.CultistShade,
+                _ => EnemyKind.Reaper,
+            },
+            DungeonBiome.AstralSanctum => rng.NextInt(canReaper ? 15 : 13) switch
+            {
+                < 4 => EnemyKind.CultistShade,
+                < 7 => EnemyKind.CultArchmage,
+                < 9 => EnemyKind.CursedHex,
+                < 11 => EnemyKind.Wraith,
+                11 => EnemyKind.Hellhound,
+                12 => EnemyKind.KoboldPickpocket,
+                _ => EnemyKind.Reaper,
+            },
+            DungeonBiome.AshenOssuary => rng.NextInt(canReaper ? 16 : 13) switch
+            {
+                < 4 => EnemyKind.Wraith,
+                < 6 => EnemyKind.Ghoul,
+                < 8 => EnemyKind.CultArchmage,
+                < 10 => EnemyKind.Hellhound,
+                10 => EnemyKind.CursedHex,
+                11 => EnemyKind.CultistShade,
+                12 => EnemyKind.BloodLeech,
+                _ => EnemyKind.Reaper,
+            },
+            _ => EnemyKind.Ghoul,
         };
     }
 

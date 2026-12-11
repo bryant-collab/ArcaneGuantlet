@@ -246,7 +246,13 @@ public partial class HeroController : Node3D
         BodyActor.SetShadowstep(state.IsInvisibleToEnemies ? 1.0f : 0.0f);
         BodyActor.SetInvisShimmer(state.IsBlinkStoneActive ? 0.65f : 0.0f);
 
-        if (state.IsAegisWardActive)
+        if (state.IsConfused)
+        {
+            float confusePulse = 0.5f + 0.5f * MathF.Sin(_statusPulseTime * 1.8f);
+            Color confuseColor = new Color(0.24f, 0.98f, 0.82f, 1.0f).Lerp(new Color(0.86f, 0.36f, 1.0f, 1.0f), confusePulse);
+            BodyActor.SetTierVisuals(new Color(0.82f, 1.0f, 0.94f, 1.0f), 1.0f, confuseColor, 0.85f);
+        }
+        else if (state.IsAegisWardActive)
         {
             BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(1.00f, 0.84f, 0.24f, 1.0f), 0.78f);
         }

@@ -64,6 +64,14 @@ public sealed class EnemyProfile
     public float VisualHeightUnits { get; }
     public float ShadowRadius { get; }
     public string SpritePath { get; }
+    public string IdleBackSpritePath { get; }
+    public string IdleSideSpritePath { get; }
+    public string Walk1SpritePath { get; }
+    public string Walk2SpritePath { get; }
+    public string WalkBack1SpritePath { get; }
+    public string WalkBack2SpritePath { get; }
+    public string WalkSide1SpritePath { get; }
+    public string WalkSide2SpritePath { get; }
     public string? AttackSpritePath { get; }
     public Color DeathPuffColor { get; }
 
@@ -126,6 +134,17 @@ public sealed class EnemyProfile
         VisualHeightUnits = visualHeightUnits;
         ShadowRadius = shadowRadius;
         SpritePath = spritePath;
+        string spriteBase = spritePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            ? spritePath[..^4]
+            : spritePath;
+        IdleBackSpritePath = $"{spriteBase}_back.png";
+        IdleSideSpritePath = $"{spriteBase}_side.png";
+        Walk1SpritePath = $"{spriteBase}_walk_1.png";
+        Walk2SpritePath = $"{spriteBase}_walk_2.png";
+        WalkBack1SpritePath = $"{spriteBase}_walk_back_1.png";
+        WalkBack2SpritePath = $"{spriteBase}_walk_back_2.png";
+        WalkSide1SpritePath = $"{spriteBase}_walk_side_1.png";
+        WalkSide2SpritePath = $"{spriteBase}_walk_side_2.png";
         AttackSpritePath = attackSpritePath;
         DeathPuffColor = deathPuffColor;
         IsMeleeImmune = isMeleeImmune;
@@ -454,7 +473,7 @@ public static class EnemyData
     public static readonly EnemyProfile BoneDragon = new(
         kind: EnemyKind.BoneDragon,
         displayName: "Bone Dragon",
-        baseHealth: 700,
+        baseHealth: 1400,
         moveSpeed: 2.45f,
         baseContactDamage: 38,
         baseRangedDamage: 28,

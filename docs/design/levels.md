@@ -4,7 +4,7 @@
 
 ## Run Structure
 
-- **Campaign length:** **20 floors** by default, culminating in the **Bone Dragon** boss fight on Floor 20.
+- **Campaign length:** **20 floors** by default, spanning **5 distinct biomes (4 floors each)** and culminating in the **Bone Dragon** boss fight on Floor 20 (see [biomes.md](biomes.md)).
 - **Endless loop (optional):** After clearing Floor 20, players can optionally continue into endless looping tiers with escalating difficulty for high-score chasing.
 - **Generation:** **Hybrid** — 20 **procedurally generated** dungeon floors paired with **handcrafted boss rooms and bonus Treasure Rooms**.
 - **Anti-shortcut rule for Boss Floors:** Boss rooms are placed at the far end of the level so players must traverse the full floor rather than rushing straight to the boss.

@@ -12,7 +12,7 @@ public static class PotionConstants
 {
     public const float BloodrageDurationDrunk = 6.0f;
     public const float PetrifyDurationDrunk = 3.0f;
-    public const float SummonPitDurationDrunk = 8.0f;
+    public const float SummonPitDurationDrunk = 6.0f;
     public const float ShadowstepDurationDrunk = 3.0f;
 
     public const float BloodrageDamageMultiplier = 1.5f;
@@ -41,8 +41,8 @@ public static class PotionConstants
     public const float ShoulderImpMoveSpeed = 11.0f;
     public const float ShoulderImpPickupRadius = 0.45f;
     public const float ShoulderImpPerchSnapRadius = 0.20f;
-    public const float ShoulderImpFireInterval = 0.65f;
-    public const float ShoulderImpDamageFraction = 0.30f;
+    public const float ShoulderImpFireInterval = 1.15f;
+    public const float ShoulderImpDamageFraction = 0.20f;
     public const float ShoulderImpShotRadius = 0.16f;
     public const float ShoulderImpShotSpeed = 15.5f;
     public const float ShoulderImpShotLifetime = 1.35f;
@@ -50,6 +50,7 @@ public static class PotionConstants
 
     public const float DefaultPickupRadius = 0.45f;
     public const float ImpTurretFireInterval = 0.45f;
+    public const float ImpTurretDamageFraction = 0.60f;
     public const float ImpTurretMaxRange = 11.0f;
     public const float ImpTurretShotLifetime = 1.25f;
 
@@ -772,7 +773,7 @@ public sealed class PotionSystem
             FireCooldown = 0.15f,
             FireInterval = PotionConstants.ImpTurretFireInterval,
             MaxRange = PotionConstants.ImpTurretMaxRange,
-            Damage = malachar.ShotDamage,
+            Damage = Math.Max(1, (int)MathF.Round(malachar.ShotDamage * PotionConstants.ImpTurretDamageFraction, MidpointRounding.AwayFromZero)),
             ShotSpeed = malachar.ShotSpeed,
             ShotRadius = malachar.ShotRadius,
             ShotLifetime = PotionConstants.ImpTurretShotLifetime,

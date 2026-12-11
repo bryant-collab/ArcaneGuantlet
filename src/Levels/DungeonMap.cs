@@ -84,6 +84,23 @@ public readonly record struct DungeonTorchPlacement(
     Vector2 Position,
     Vector2 FacingNormal);
 
+/// <summary>
+/// Interactive biome-specific floor splotch / hazard types.
+/// </summary>
+public enum BiomeHazardKind : byte
+{
+    None = 0,
+    SporeMushroom = 1,
+    LavaPool = 2,
+    ArcaneRune = 3,
+    BoneCluster = 4,
+}
+
+public readonly record struct DungeonHazardSpawn(
+    BiomeHazardKind Kind,
+    Vector2 Position,
+    float Radius);
+
 public readonly record struct DungeonRoomRect(
     int X,
     int Z,
@@ -120,6 +137,7 @@ public sealed class DungeonMap
     private readonly DungeonPickupSpawn[] _pickupSpawns;
     private readonly DungeonTorchPlacement[] _torchPlacements;
     private readonly DungeonRoomRect[] _rooms;
+    private readonly DungeonHazardSpawn[] _hazardSpawns;
 
     public int FloorNumber { get; }
     public ulong FloorSeed { get; }
@@ -127,6 +145,7 @@ public sealed class DungeonMap
     public int Height { get; }
     public bool IsBossFloor { get; }
     public bool IsTreasureRoom { get; }
+    public DungeonBiome Biome => BiomeTheme.GetBiomeForFloor(FloorNumber, IsTreasureRoom);
     public Rect2 PlayableBounds { get; }
     public Vector2[] HeroSpawns { get; }
 
@@ -147,6 +166,7 @@ public sealed class DungeonMap
     public IReadOnlyList<DungeonPickupSpawn> PickupSpawns => _pickupSpawns;
     public IReadOnlyList<DungeonTorchPlacement> TorchPlacements => _torchPlacements;
     public IReadOnlyList<DungeonRoomRect> Rooms => _rooms;
+    public IReadOnlyList<DungeonHazardSpawn> HazardSpawns => _hazardSpawns;
 
     public DungeonMap(
         int floorNumber,
@@ -167,7 +187,8 @@ public sealed class DungeonMap
         DungeonEnemySpawn[] enemySpawns,
         DungeonPickupSpawn[] pickupSpawns,
         DungeonTorchPlacement[] torchPlacements,
-        DungeonRoomRect[] rooms)
+        DungeonRoomRect[] rooms,
+        DungeonHazardSpawn[]? hazardSpawns = null)
     {
         if (width < 3)
         {
@@ -196,6 +217,7 @@ public sealed class DungeonMap
         IsBossFloor = isBossFloor;
         IsTreasureRoom = isTreasureRoom;
         _tiles = tiles;
+        MarkExteriorBoundaryWalls();
         HeroSpawns = heroSpawns;
 
         ExitTile = exitTile;
@@ -217,6 +239,7 @@ public sealed class DungeonMap
         _pickupSpawns = pickupSpawns ?? Array.Empty<DungeonPickupSpawn>();
         _torchPlacements = torchPlacements ?? Array.Empty<DungeonTorchPlacement>();
         _rooms = rooms ?? Array.Empty<DungeonRoomRect>();
+        _hazardSpawns = hazardSpawns ?? Array.Empty<DungeonHazardSpawn>();
 
         // Playable bounds enclose interior tiles [1 .. Width-2] x [1 .. Height-2].
         Vector2 minTileCenter = GridToWorld(1, 1);
@@ -1131,6 +1154,164 @@ public sealed class DungeonMap
             DungeonTileKind.SecretWall => !tile.IsOpen,
             _ => false,
         };
+    }
+
+    /// <summary>
+    /// Marks all unrendered exterior rock tiles connected to the outer map border AND
+    /// the level boundary <see cref="DungeonTileKind.Wall"/> shell bordering them as
+    /// <see cref="DungeonTile.IsOuterPerimeter"/> so wall-phasing items (Blink Stone)
+    /// can pass through interior walls between rooms without escaping the level boundary.
+    /// </summary>
+    private void MarkExteriorBoundaryWalls()
+    {
+        int total = Width * Height;
+        var exteriorVoid = new bool[total];
+        var queue = new Queue<int>(Width * 2 + Height * 2);
+
+        for (int gz = 0; gz < Height; gz++)
+        {
+            int rowOffset = gz * Width;
+            bool zBorder = gz == 0 || gz == Height - 1;
+            for (int gx = 0; gx < Width; gx++)
+            {
+                if (!zBorder && gx != 0 && gx != Width - 1)
+                {
+                    continue;
+                }
+
+                int idx = rowOffset + gx;
+                _tiles[idx].IsOuterPerimeter = true;
+
+                if (IsFullyEnclosedWallTile(gx, gz))
+                {
+                    exteriorVoid[idx] = true;
+                    queue.Enqueue(idx);
+                }
+            }
+        }
+
+        ReadOnlySpan<int> cardDx = [-1, 1, 0, 0];
+        ReadOnlySpan<int> cardDz = [0, 0, -1, 1];
+
+        while (queue.Count > 0)
+        {
+            int curr = queue.Dequeue();
+            int cx = curr % Width;
+            int cz = curr / Width;
+
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = cx + cardDx[d];
+                int nz = cz + cardDz[d];
+                if (!InBounds(nx, nz))
+                {
+                    continue;
+                }
+
+                int nIdx = nz * Width + nx;
+                if (exteriorVoid[nIdx])
+                {
+                    continue;
+                }
+
+                if (IsFullyEnclosedWallTile(nx, nz))
+                {
+                    exteriorVoid[nIdx] = true;
+                    queue.Enqueue(nIdx);
+                }
+            }
+        }
+
+        for (int gz = 0; gz < Height; gz++)
+        {
+            int rowOffset = gz * Width;
+            for (int gx = 0; gx < Width; gx++)
+            {
+                int idx = rowOffset + gx;
+                if (exteriorVoid[idx])
+                {
+                    _tiles[idx].IsOuterPerimeter = true;
+                    continue;
+                }
+
+                if (_tiles[idx].Kind != DungeonTileKind.Wall || _tiles[idx].IsOuterPerimeter)
+                {
+                    continue;
+                }
+
+                bool touchesExterior = false;
+                for (int dz = -1; dz <= 1 && !touchesExterior; dz++)
+                {
+                    int nz = gz + dz;
+                    if ((uint)nz >= (uint)Height)
+                    {
+                        continue;
+                    }
+
+                    int nRow = nz * Width;
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dz == 0)
+                        {
+                            continue;
+                        }
+
+                        int nx = gx + dx;
+                        if ((uint)nx < (uint)Width && exteriorVoid[nRow + nx])
+                        {
+                            touchesExterior = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (touchesExterior)
+                {
+                    _tiles[idx].IsOuterPerimeter = true;
+                }
+            }
+        }
+    }
+
+    private bool IsFullyEnclosedWallTile(int gx, int gz)
+    {
+        DungeonTileKind selfKind = _tiles[gz * Width + gx].Kind;
+        if (selfKind != DungeonTileKind.Wall && selfKind != DungeonTileKind.Void)
+        {
+            return false;
+        }
+
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            int nz = gz + dz;
+            if ((uint)nz >= (uint)Height)
+            {
+                continue;
+            }
+
+            int nRow = nz * Width;
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dz == 0)
+                {
+                    continue;
+                }
+
+                int nx = gx + dx;
+                if ((uint)nx >= (uint)Width)
+                {
+                    continue;
+                }
+
+                DungeonTileKind nk = _tiles[nRow + nx].Kind;
+                if (nk != DungeonTileKind.Wall && nk != DungeonTileKind.Void)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private static Vector2 PushCircleOutOfTile(

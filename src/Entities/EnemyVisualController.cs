@@ -29,9 +29,42 @@ public partial class EnemyVisualController : Node3D
     private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
     private const string SmokePuffShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
 
-    private readonly Dictionary<EnemyKind, Texture2D?> _enemyBaseTextures = new();
-    private readonly Dictionary<EnemyKind, Texture2D?> _enemyAttackTextures = new();
+    private readonly Dictionary<EnemyKind, EnemySpriteSet> _enemySprites = new();
     private readonly Dictionary<GeneratorKind, PackedScene?> _generatorScenes = new();
+
+    private sealed class EnemySpriteSet
+    {
+        public Texture2D? Idle { get; init; }
+        public Texture2D? IdleBack { get; init; }
+        public Texture2D? IdleSide { get; init; }
+        public Texture2D? Walk1 { get; init; }
+        public Texture2D? Walk2 { get; init; }
+        public Texture2D? WalkBack1 { get; init; }
+        public Texture2D? WalkBack2 { get; init; }
+        public Texture2D? WalkSide1 { get; init; }
+        public Texture2D? WalkSide2 { get; init; }
+        public Texture2D? Attack { get; init; }
+
+        public bool HasDirectionalOrWalkSprites =>
+            IdleBack != null
+            || IdleSide != null
+            || Walk1 != null
+            || Walk2 != null
+            || WalkBack1 != null
+            || WalkBack2 != null
+            || WalkSide1 != null
+            || WalkSide2 != null;
+
+        public bool HasWalkFramesForFacing(CardinalDirection facing)
+        {
+            return facing switch
+            {
+                CardinalDirection.North => WalkBack1 != null || WalkBack2 != null,
+                CardinalDirection.East or CardinalDirection.West => WalkSide1 != null || WalkSide2 != null,
+                _ => Walk1 != null || Walk2 != null,
+            };
+        }
+    }
 
     private Node3D? _enemyContainer;
     private Node3D? _generatorContainer;
@@ -114,6 +147,8 @@ public partial class EnemyVisualController : Node3D
         public required BillboardActor Actor { get; init; }
         public required EnemyKind Kind { get; init; }
         public int LastTier { get; set; }
+        public CardinalDirection Facing { get; set; } = CardinalDirection.South;
+        public Texture2D? ActiveTexture { get; set; }
         public bool ShowingAttackPose { get; set; }
         public bool IsPetrified { get; set; }
         public float HitRecoilTimer { get; set; }
@@ -212,11 +247,19 @@ public partial class EnemyVisualController : Node3D
         for (int i = 0; i < enemyProfiles.Count; i++)
         {
             EnemyProfile profile = enemyProfiles[i];
-            _enemyBaseTextures[profile.Kind] = ResourceLoader.Load<Texture2D>(profile.SpritePath);
-            if (!string.IsNullOrEmpty(profile.AttackSpritePath))
+            _enemySprites[profile.Kind] = new EnemySpriteSet
             {
-                _enemyAttackTextures[profile.Kind] = ResourceLoader.Load<Texture2D>(profile.AttackSpritePath);
-            }
+                Idle = LoadOptionalTextureIfExists(profile.SpritePath),
+                IdleBack = LoadOptionalTextureIfExists(profile.IdleBackSpritePath),
+                IdleSide = LoadOptionalTextureIfExists(profile.IdleSideSpritePath),
+                Walk1 = LoadOptionalTextureIfExists(profile.Walk1SpritePath),
+                Walk2 = LoadOptionalTextureIfExists(profile.Walk2SpritePath),
+                WalkBack1 = LoadOptionalTextureIfExists(profile.WalkBack1SpritePath),
+                WalkBack2 = LoadOptionalTextureIfExists(profile.WalkBack2SpritePath),
+                WalkSide1 = LoadOptionalTextureIfExists(profile.WalkSide1SpritePath),
+                WalkSide2 = LoadOptionalTextureIfExists(profile.WalkSide2SpritePath),
+                Attack = LoadOptionalTextureIfExists(profile.AttackSpritePath),
+            };
         }
 
         IReadOnlyList<GeneratorProfile> genProfiles = GeneratorData.Profiles;
@@ -454,9 +497,6 @@ public partial class EnemyVisualController : Node3D
 
             entry.Actor.Position = new Vector3(interpPos.X, posY, interpPos.Y);
 
-            float facingX = profile.SpriteFacesLeft ? -enemy.FacingDirection.X : enemy.FacingDirection.X;
-            entry.Actor.SetFacingFromX(facingX);
-
             if (enemy.Kind == EnemyKind.CursedHex)
             {
                 // Distinct pulsing violet arcane rim glow for the Cursed Hex rune.
@@ -480,15 +520,73 @@ public partial class EnemyVisualController : Node3D
             bool wantsAttackPose = !string.IsNullOrEmpty(profile.AttackSpritePath)
                 && enemy.AttackPoseTimer > 0.0f
                 && !isFrozenByPetrify;
-            if (wantsAttackPose != entry.ShowingAttackPose)
+
+            _enemySprites.TryGetValue(enemy.Kind, out EnemySpriteSet? spriteSet);
+            bool hasWalkFrames = false;
+
+            if (spriteSet != null && spriteSet.HasDirectionalOrWalkSprites)
             {
-                entry.ShowingAttackPose = wantsAttackPose;
-                Texture2D? tex = wantsAttackPose
-                    && _enemyAttackTextures.TryGetValue(enemy.Kind, out Texture2D? attackTex)
-                    && attackTex != null
-                    ? attackTex
-                    : GetBaseEnemyTexture(enemy.Kind);
-                entry.Actor.SetTexture(tex);
+                if (!isFrozenByPetrify)
+                {
+                    Vector2 faceDir = enemy.FacingDirection;
+                    if (!wantsAttackPose && enemy.IsMoving)
+                    {
+                        Vector2 moveDelta = enemy.Position - enemy.PrevPosition;
+                        if (moveDelta.LengthSquared() > 0.000001f)
+                        {
+                            faceDir = moveDelta;
+                        }
+                    }
+
+                    entry.Facing = BillboardActor.ResolveCardinalDirection(faceDir, entry.Facing);
+                }
+
+                Texture2D? desiredTexture;
+                bool effectiveFlip;
+
+                if (wantsAttackPose && spriteSet.Attack != null)
+                {
+                    desiredTexture = spriteSet.Attack;
+                    float attackFacingX = profile.SpriteFacesLeft ? -enemy.FacingDirection.X : enemy.FacingDirection.X;
+                    effectiveFlip = MathF.Abs(attackFacingX) > 0.01f
+                        ? attackFacingX < 0.0f
+                        : entry.Facing == CardinalDirection.West;
+                    entry.ShowingAttackPose = true;
+                }
+                else if (enemy.IsMoving && !isFrozenByPetrify)
+                {
+                    desiredTexture = ResolveEnemyWalkPose(spriteSet, entry.Facing, enemy.WalkTime, out effectiveFlip);
+                    hasWalkFrames = spriteSet.HasWalkFramesForFacing(entry.Facing);
+                    entry.ShowingAttackPose = false;
+                }
+                else
+                {
+                    desiredTexture = ResolveEnemyIdlePose(spriteSet, entry.Facing, out effectiveFlip);
+                    entry.ShowingAttackPose = false;
+                }
+
+                if (!ReferenceEquals(desiredTexture, entry.ActiveTexture))
+                {
+                    entry.ActiveTexture = desiredTexture;
+                    entry.Actor.SetTexture(desiredTexture);
+                }
+
+                entry.Actor.SetFlipH(effectiveFlip);
+            }
+            else
+            {
+                float facingX = profile.SpriteFacesLeft ? -enemy.FacingDirection.X : enemy.FacingDirection.X;
+                entry.Actor.SetFacingFromX(facingX);
+
+                if (wantsAttackPose != entry.ShowingAttackPose)
+                {
+                    entry.ShowingAttackPose = wantsAttackPose;
+                    Texture2D? tex = wantsAttackPose && spriteSet?.Attack != null
+                        ? spriteSet.Attack
+                        : GetBaseEnemyTexture(enemy.Kind);
+                    entry.ActiveTexture = tex;
+                    entry.Actor.SetTexture(tex);
+                }
             }
 
             // Status shaders: full Petrify (1.0) for frozen enemies, partial (0.55) for slowed Slime/Bone Dragon.
@@ -536,7 +634,7 @@ public partial class EnemyVisualController : Node3D
 
             if (!isFrozenByPetrify)
             {
-                entry.Actor.UpdateWalkAnimation(enemy.WalkTime, enemy.IsMoving, delta);
+                entry.Actor.UpdateWalkAnimation(enemy.WalkTime, enemy.IsMoving, delta, hasWalkFrames);
             }
         }
 
@@ -620,13 +718,139 @@ public partial class EnemyVisualController : Node3D
 
         ApplyEnemyTierVisuals(actor, enemy.Tier);
 
+        Texture2D? baseTex = GetBaseEnemyTexture(enemy.Kind);
+        CardinalDirection initialFacing = BillboardActor.ResolveCardinalDirection(
+            enemy.FacingDirection,
+            CardinalDirection.South);
+
         return new EnemyVisualEntry
         {
             Actor = actor,
             Kind = enemy.Kind,
             LastTier = enemy.Tier,
+            Facing = initialFacing,
+            ActiveTexture = baseTex,
             ShowingAttackPose = false,
         };
+    }
+
+    private static Texture2D? ResolveEnemyWalkPose(
+        EnemySpriteSet sprites,
+        CardinalDirection facing,
+        float walkTime,
+        out bool flipH)
+    {
+        Texture2D? idleTex;
+        Texture2D? walk1Tex;
+        Texture2D? walk2Tex;
+
+        switch (facing)
+        {
+            case CardinalDirection.North:
+                flipH = false;
+                idleTex = sprites.IdleBack ?? sprites.Idle;
+                walk1Tex = sprites.WalkBack1;
+                walk2Tex = sprites.WalkBack2;
+                break;
+
+            case CardinalDirection.East:
+                flipH = false;
+                idleTex = sprites.IdleSide ?? sprites.Idle;
+                walk1Tex = sprites.WalkSide1;
+                walk2Tex = sprites.WalkSide2;
+                break;
+
+            case CardinalDirection.West:
+                flipH = true;
+                idleTex = sprites.IdleSide ?? sprites.Idle;
+                walk1Tex = sprites.WalkSide1;
+                walk2Tex = sprites.WalkSide2;
+                break;
+
+            case CardinalDirection.South:
+            default:
+                flipH = false;
+                idleTex = sprites.Idle;
+                walk1Tex = sprites.Walk1;
+                walk2Tex = sprites.Walk2;
+                break;
+        }
+
+        if (walk1Tex == null && walk2Tex == null)
+        {
+            return idleTex;
+        }
+
+        // 4-phase stride cycle matching HeroController.ResolveWalkPose.
+        float phase = ((walkTime % Mathf.Tau) + Mathf.Tau) % Mathf.Tau;
+        if (phase >= Mathf.Pi * 0.15f && phase < Mathf.Pi * 0.85f)
+        {
+            return walk1Tex ?? walk2Tex ?? idleTex;
+        }
+
+        if (phase >= Mathf.Pi * 1.15f && phase < Mathf.Pi * 1.85f)
+        {
+            return walk2Tex ?? walk1Tex ?? idleTex;
+        }
+
+        return idleTex;
+    }
+
+    private static Texture2D? ResolveEnemyIdlePose(
+        EnemySpriteSet sprites,
+        CardinalDirection facing,
+        out bool flipH)
+    {
+        switch (facing)
+        {
+            case CardinalDirection.North:
+                flipH = false;
+                return sprites.IdleBack ?? sprites.Idle;
+
+            case CardinalDirection.East:
+                flipH = false;
+                return sprites.IdleSide ?? sprites.Idle;
+
+            case CardinalDirection.West:
+                flipH = true;
+                return sprites.IdleSide ?? sprites.Idle;
+
+            case CardinalDirection.South:
+            default:
+                flipH = false;
+                return sprites.Idle;
+        }
+    }
+
+    private static Texture2D? LoadOptionalTextureIfExists(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return null;
+        }
+
+        if (ResourceLoader.Exists(path))
+        {
+            Texture2D? loaded = ResourceLoader.Load<Texture2D>(path);
+            if (loaded != null)
+            {
+                return loaded;
+            }
+        }
+
+        // Fallback for newly added PNGs that have not yet been imported by the Godot editor.
+        string globalPath = ProjectSettings.GlobalizePath(path);
+        if (System.IO.File.Exists(globalPath))
+        {
+            var image = new Image();
+            if (image.Load(globalPath) == Error.Ok)
+            {
+                image.GenerateMipmaps();
+                return ImageTexture.CreateFromImage(image);
+            }
+        }
+
+        return null;
     }
 
     private static void ApplyEnemyTierVisuals(BillboardActor actor, int tier)
@@ -641,7 +865,7 @@ public partial class EnemyVisualController : Node3D
 
     private Texture2D? GetBaseEnemyTexture(EnemyKind kind)
     {
-        return _enemyBaseTextures.TryGetValue(kind, out Texture2D? tex) ? tex : null;
+        return _enemySprites.TryGetValue(kind, out EnemySpriteSet? set) ? set.Idle : null;
     }
 
     private void SyncGenerators(IReadOnlyList<SimGeneratorState> generators, float delta)

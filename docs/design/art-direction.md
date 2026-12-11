@@ -11,7 +11,7 @@
 ## Environment (3D Low-Poly)
 
 - Modular 3D low-poly stone walls, floors, pillars, doorways, traps, and props built for **Godot 4.7**.
-- Stylized painterly stone textures paired with Godot's real-time 3D lighting, warm torch point lights, soft shadows, and subtle atmospheric fog.
+- Stylized painterly stone textures paired with Godot's real-time 3D lighting, biome-themed floor/wall/pillar color & roughness, torch/brazier point lights, soft shadows, and subtle atmospheric fog (see [biomes.md](biomes.md) for per-biome palettes and the Phase 2 texture/prop roadmap).
 - **Generators** (Haunted Crypt, Bone Pile, Hell Portal, Goblin Hut, Ritual Circle, Black Obelisk) are 3D low-poly landmarks with glowing emissive accents that visually step down across **3 tiers** as they take damage.
 
 ## Characters & Enemies (Stylized 2D Cutouts)

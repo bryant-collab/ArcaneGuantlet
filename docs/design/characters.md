@@ -35,7 +35,7 @@
 |---|---|---|---|
 | Troll Berserker | Low | **Bloodrage:** +50% melee & shot damage, +50% move speed for 6s | **Troll Hide:** food restores +25% more health |
 | Gargoyle | Medium | **Petrify:** surviving enemies frozen 3s | **Stone Form:** after standing still 0.5s, take 50% less damage and gain +30% mana/stamina regen while not attacking |
-| Demonologist | Very High | **Summon Pit:** an imp turret remains for 8s | **Imp Fetch:** imp auto-collects treasure within 1 tile |
+| Demonologist | Very High | **Summon Pit:** an imp turret remains for 6s | **Imp Fetch:** imp auto-collects treasure within 1 tile |
 | Shadow Elf | Medium | **Shadowstep:** invisible to enemies for 3s | **Venom Blades:** surviving dagger targets take +10 damage after 1s |
 
 ## Character Details
@@ -59,9 +59,9 @@
 
 ### Demonologist (Wizard / Yellow)
 - **Look:** Hooded cultist in sulfur-yellow robes with a small imp familiar on one shoulder.
-- **Projectile:** Fireball. Hard-hitting ranged blast (+20% base shot damage bonus) that deals **50% splash damage** to all enemies within **1.5 tiles** of impact.
+- **Projectile:** Fireball. Hard-hitting ranged blast that deals **40% splash damage** to all enemies within **1 tile** of impact.
 - **Melee:** Feeble staff jab. Very weak.
-- **Potion — Summon Pit:** A hellmouth opens and swallows the screen, the **strongest potion damage** in the game. A **stationary imp turret** stays behind for **8 seconds**, firing at the nearest enemy.
+- **Potion — Summon Pit:** A hellmouth opens and swallows the screen, the **strongest potion damage** in the game. A **stationary imp turret** stays behind for **6 seconds**, firing at the nearest enemy.
 - **Passive — Imp Fetch:** The shoulder imp auto-grabs **treasure within 1 tile**. It does not take keys, food, or potions, so those remain fair to share.
 - **Announcer:** "Demonologist shot the food!"
 
@@ -81,7 +81,7 @@ As in the original, shooting a potion on the floor sets it off immediately at re
 |---|---|---|
 | Troll Berserker | Bloodrage 6s | Bloodrage 3s |
 | Gargoyle | Petrify 3s | Petrify 1.5s |
-| Demonologist | Imp turret 8s | Imp turret 4s |
+| Demonologist | Imp turret 6s | Imp turret 3s |
 | Shadow Elf | Shadowstep 3s | Shadowstep 1.5s |
 
 ## Shadowstep Aggro Rule

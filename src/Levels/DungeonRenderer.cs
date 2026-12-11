@@ -34,6 +34,18 @@ public partial class DungeonRenderer : Node3D
     /// </summary>
     public const float OccludedWallTransparency = 0.75f;
 
+    /// <summary>
+    /// Gentler max Bayer dither fade for freestanding interior pillars so they remain
+    /// clearly readable as solid obstacles while still revealing entities behind them.
+    /// </summary>
+    public const float OccludedPillarTransparency = 0.45f;
+
+    /// <summary>
+    /// World-Y height (in meters) below which a fading pillar's stepped stone plinth
+    /// remains 100% opaque so its floor footprint is always clearly visible.
+    /// </summary>
+    public const float PillarOpaqueBaseHeight = 0.55f;
+
     private static readonly StringName ParamAlbedoColor = new("albedo_color");
     private static readonly StringName ParamAlbedoTex = new("albedo_tex");
     private static readonly StringName ParamUseAlbedoTex = new("use_albedo_tex");
@@ -42,6 +54,7 @@ public partial class DungeonRenderer : Node3D
     private static readonly StringName ParamEmissionColor = new("emission_color");
     private static readonly StringName ParamEmissionEnergy = new("emission_energy");
     private static readonly StringName ParamWallFade = new("wall_fade");
+    private static readonly StringName ParamFadeMinY = new("fade_min_y");
 
     private const float WallFadeOutSpeed = 12.0f;
     private const float WallFadeInSpeed = 7.0f;
@@ -94,6 +107,7 @@ public partial class DungeonRenderer : Node3D
         public required float HalfExtent { get; init; }
         public required float Height { get; init; }
         public required bool IsSecretWall { get; init; }
+        public bool IsPillar { get; init; }
         public required List<SwappableOccluderMesh> Meshes { get; init; }
         public BatchKind BatchKind { get; init; } = BatchKind.None;
         public MultiMeshBatch? Batch { get; set; }
@@ -124,8 +138,23 @@ public partial class DungeonRenderer : Node3D
         public required float BaseScale { get; init; }
     }
 
+    private sealed class FloorHazardVisual
+    {
+        public required int Index { get; init; }
+        public required BiomeHazardKind Kind { get; init; }
+        public required Node3D Root { get; init; }
+        public StandardMaterial3D? GlowMaterial { get; init; }
+        public Color BaseEmission { get; init; }
+        public float BaseEmissionEnergy { get; init; }
+        public float Phase { get; init; }
+        public bool IsArmed { get; set; }
+    }
+
     private bool _assetsLoaded;
     private bool _environmentBuilt;
+    private Godot.Environment? _environment;
+    private DirectionalLight3D? _directionalLight;
+    private BiomeTheme _currentTheme = BiomeTheme.ForBiome(DungeonBiome.SunkenKeep);
     private Texture2D? _floorTexture;
     private PackedScene? _wallSegmentScene;
     private PackedScene? _wallCrackedScene;
@@ -136,6 +165,8 @@ public partial class DungeonRenderer : Node3D
     private PackedScene? _wallTorchScene;
     private Shader? _wallOccluderShader;
     private readonly Dictionary<StandardMaterial3D, ShaderMaterial> _wallFadeMaterialCache = new();
+    private readonly Dictionary<(StandardMaterial3D Source, Color Tint), StandardMaterial3D> _biomeTintedMaterialCache = new();
+    private readonly Dictionary<(Mesh Source, Color Tint), Mesh> _biomeTintedMeshCache = new();
 
     private BoxMesh? _fallbackWallMesh;
     private BoxMesh? _fallbackDoorMesh;
@@ -162,6 +193,7 @@ public partial class DungeonRenderer : Node3D
 
     private readonly List<TorchVisual> _torches = new(24);
     private readonly List<AnimatedRingVisual> _animatedRings = new(16);
+    private readonly List<FloorHazardVisual> _floorHazardVisuals = new(16);
     private readonly Dictionary<Vector2I, Node3D> _crackedWallNodes = new(8);
     private readonly Dictionary<Vector2I, Node3D> _secretWallNodes = new(8);
     private readonly Dictionary<int, List<Node3D>> _doorGroupNodes = new(8);
@@ -226,6 +258,8 @@ public partial class DungeonRenderer : Node3D
             float scale = ring.BaseScale * (1.0f + pulse * 0.04f);
             ring.Mesh.Scale = new Vector3(scale, 0.18f, scale);
         }
+
+        AnimateFloorHazards();
     }
 
     /// <summary>
@@ -238,6 +272,8 @@ public partial class DungeonRenderer : Node3D
         EnsureInitialized();
 
         _currentMap = map;
+        _currentTheme = BiomeTheme.ForFloor(map.FloorNumber, map.IsTreasureRoom);
+        ApplyBiomeEnvironment(_currentTheme);
         ClearCurrentFloorGeometry();
 
         _wallGridWidth = map.Width;
@@ -260,6 +296,28 @@ public partial class DungeonRenderer : Node3D
         BuildStoneFloor(_floorGeometryRoot, map);
         BuildTileGeometry(_floorGeometryRoot, map);
         BuildTorches(_floorGeometryRoot, map);
+        BuildFloorHazards(_floorGeometryRoot, map);
+    }
+
+    /// <summary>
+    /// Synchronizes procedural biome floor splotches with deterministic simulation state
+    /// (hiding destroyed mushrooms/runes/bones and triggering armed rune telegraph flashes).
+    /// </summary>
+    public void SyncFloorHazards(IReadOnlyList<SimFloorHazard> hazards)
+    {
+        int count = Math.Min(_floorHazardVisuals.Count, hazards.Count);
+        for (int i = 0; i < count; i++)
+        {
+            FloorHazardVisual vis = _floorHazardVisuals[i];
+            SimFloorHazard sim = hazards[i];
+            if (!GodotObject.IsInstanceValid(vis.Root))
+            {
+                continue;
+            }
+
+            vis.Root.Visible = !sim.IsDestroyed;
+            vis.IsArmed = sim.IsArmed;
+        }
     }
 
     /// <summary>
@@ -750,41 +808,54 @@ public partial class DungeonRenderer : Node3D
 
     private void BuildEnvironmentAndLighting()
     {
-        var env = new Godot.Environment
+        _environment = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Color,
-            BackgroundColor = new Color(0.03f, 0.035f, 0.055f),
             AmbientLightSource = Godot.Environment.AmbientSource.Color,
-            AmbientLightColor = new Color(0.22f, 0.25f, 0.36f),
-            AmbientLightEnergy = 0.75f,
             TonemapMode = Godot.Environment.ToneMapper.Aces,
             GlowEnabled = true,
-            GlowIntensity = 0.45f,
-            GlowBloom = 0.15f,
             FogEnabled = true,
-            FogLightColor = new Color(0.06f, 0.07f, 0.11f),
-            FogDensity = 0.014f,
         };
 
         var worldEnv = new WorldEnvironment
         {
             Name = "WorldEnvironment",
-            Environment = env,
+            Environment = _environment,
         };
         AddChild(worldEnv);
 
-        var dirLight = new DirectionalLight3D
+        _directionalLight = new DirectionalLight3D
         {
             Name = "Moonlight",
-            LightColor = new Color(0.62f, 0.70f, 0.92f),
-            LightEnergy = 0.55f,
             ShadowEnabled = true,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
             DirectionalShadowMaxDistance = 42.0f,
             DirectionalShadowFadeStart = 0.85f,
             RotationDegrees = new Vector3(-55.0f, -25.0f, 0.0f),
         };
-        AddChild(dirLight);
+        AddChild(_directionalLight);
+
+        ApplyBiomeEnvironment(_currentTheme);
+    }
+
+    private void ApplyBiomeEnvironment(BiomeTheme theme)
+    {
+        if (_environment != null)
+        {
+            _environment.BackgroundColor = theme.BackgroundColor;
+            _environment.AmbientLightColor = theme.AmbientLightColor;
+            _environment.AmbientLightEnergy = theme.AmbientLightEnergy;
+            _environment.FogLightColor = theme.FogLightColor;
+            _environment.FogDensity = theme.FogDensity;
+            _environment.GlowIntensity = theme.GlowIntensity;
+            _environment.GlowBloom = theme.GlowBloom;
+        }
+
+        if (_directionalLight != null)
+        {
+            _directionalLight.LightColor = theme.DirectionalLightColor;
+            _directionalLight.LightEnergy = theme.DirectionalLightEnergy;
+        }
     }
 
     private void ClearCurrentFloorGeometry()
@@ -802,6 +873,7 @@ public partial class DungeonRenderer : Node3D
         _hasLastCameraFocus = false;
         _torches.Clear();
         _animatedRings.Clear();
+        _floorHazardVisuals.Clear();
         _crackedWallNodes.Clear();
         _secretWallNodes.Clear();
         _doorGroupNodes.Clear();
@@ -822,9 +894,11 @@ public partial class DungeonRenderer : Node3D
         var floorMat = new StandardMaterial3D
         {
             AlbedoTexture = _floorTexture,
-            AlbedoColor = _floorTexture != null ? Colors.White : new Color(0.18f, 0.18f, 0.22f),
+            AlbedoColor = _floorTexture != null
+                ? _currentTheme.FloorTint
+                : _currentTheme.FloorTint * new Color(0.18f, 0.18f, 0.22f),
             Uv1Scale = new Vector3(map.Width * 0.64f, map.Height * 0.64f, 1.0f),
-            Roughness = 0.88f,
+            Roughness = _currentTheme.FloorRoughness,
             TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps,
         };
 
@@ -907,6 +981,7 @@ public partial class DungeonRenderer : Node3D
                                 tilePos,
                                 CreateFallbackWallMesh,
                                 modelScale: new Vector3(1.0f, 1.0f, 2.0f));
+                            ApplyBiomeTintRecursive(wallNode, _currentTheme.WallTint);
                             tilesRoot.AddChild(wallNode);
                             RegisterOccludableWall(
                                 gx,
@@ -939,6 +1014,7 @@ public partial class DungeonRenderer : Node3D
                             crackedNode.Rotation = new Vector3(0.0f, Mathf.Pi * 0.5f, 0.0f);
                         }
 
+                        ApplyBiomeTintRecursive(crackedNode, _currentTheme.WallTint);
                         tilesRoot.AddChild(crackedNode);
                         _crackedWallNodes[new Vector2I(gx, gz)] = crackedNode;
                         RegisterOccludableWall(
@@ -968,6 +1044,7 @@ public partial class DungeonRenderer : Node3D
 
                         // Subtle recessed scale and cool-stone seam glint so attentive players can spot false walls.
                         secretNode.Scale = new Vector3(0.97f, 0.99f, 0.97f);
+                        ApplyBiomeTintRecursive(secretNode, _currentTheme.WallTint);
                         AddSecretWallSubtleHint(secretNode);
                         tilesRoot.AddChild(secretNode);
                         _secretWallNodes[new Vector2I(gx, gz)] = secretNode;
@@ -1016,6 +1093,7 @@ public partial class DungeonRenderer : Node3D
                                 $"Pillar_{gx}_{gz}",
                                 tilePos,
                                 CreateFallbackPillarMesh);
+                            ApplyBiomeTintRecursive(pillarNode, _currentTheme.PillarTint);
                             tilesRoot.AddChild(pillarNode);
                             RegisterOccludableWall(
                                 gx,
@@ -1024,7 +1102,8 @@ public partial class DungeonRenderer : Node3D
                                 halfExtent: 0.62f,
                                 height: PillarOccluderHeight,
                                 isSecretWall: false,
-                                pillarNode);
+                                pillarNode,
+                                isPillar: true);
                         }
 
                         break;
@@ -1163,7 +1242,7 @@ public partial class DungeonRenderer : Node3D
         {
             foreach (KeyValuePair<Vector2I, List<(Transform3D Transform, OccludableWallEntry Entry)>> kv in wallChunks)
             {
-                BuildChunkMultiMeshBatch(tilesRoot, $"WallChunk_{kv.Key.X}_{kv.Key.Y}", wallTemplate, kv.Value);
+                BuildChunkMultiMeshBatch(tilesRoot, $"WallChunk_{kv.Key.X}_{kv.Key.Y}", wallTemplate, kv.Value, _currentTheme.WallTint);
             }
         }
 
@@ -1171,7 +1250,7 @@ public partial class DungeonRenderer : Node3D
         {
             foreach (KeyValuePair<Vector2I, List<(Transform3D Transform, OccludableWallEntry Entry)>> kv in pillarChunks)
             {
-                BuildChunkMultiMeshBatch(tilesRoot, $"PillarChunk_{kv.Key.X}_{kv.Key.Y}", pillarTemplate, kv.Value);
+                BuildChunkMultiMeshBatch(tilesRoot, $"PillarChunk_{kv.Key.X}_{kv.Key.Y}", pillarTemplate, kv.Value, _currentTheme.PillarTint);
             }
         }
     }
@@ -1197,11 +1276,11 @@ public partial class DungeonRenderer : Node3D
 
         _flameMat ??= new StandardMaterial3D
         {
-            AlbedoColor = new Color(1.0f, 0.72f, 0.22f),
             EmissionEnabled = true,
-            Emission = new Color(1.0f, 0.52f, 0.12f),
-            EmissionEnergyMultiplier = 3.2f,
         };
+        _flameMat.AlbedoColor = _currentTheme.TorchFlameAlbedo;
+        _flameMat.Emission = _currentTheme.TorchFlameEmission;
+        _flameMat.EmissionEnergyMultiplier = _currentTheme.TorchFlameEmissionEnergy;
 
         int activeLights = 0;
         for (int i = 0; i < placements.Count; i++)
@@ -1225,6 +1304,7 @@ public partial class DungeonRenderer : Node3D
             {
                 Node model = _wallTorchScene.Instantiate();
                 DisableShadowsRecursive(model);
+                ApplyTorchFlameThemeRecursive(model, _currentTheme);
                 torchRoot.AddChild(model);
             }
             else
@@ -1240,16 +1320,16 @@ public partial class DungeonRenderer : Node3D
                 torchRoot.AddChild(flame);
             }
 
-            const float baseEnergy = 2.4f;
+            float baseEnergy = _currentTheme.TorchBaseEnergy;
             OmniLight3D? light = null;
             if (activeLights < MaxTorchLights)
             {
                 light = new OmniLight3D
                 {
                     Name = "TorchLight",
-                    LightColor = new Color(1.0f, 0.62f, 0.26f),
+                    LightColor = _currentTheme.TorchLightColor,
                     LightEnergy = baseEnergy,
-                    OmniRange = 8.0f,
+                    OmniRange = _currentTheme.TorchOmniRange,
                     OmniAttenuation = 1.35f,
                     DistanceFadeEnabled = true,
                     DistanceFadeBegin = 24.0f,
@@ -1517,6 +1597,7 @@ public partial class DungeonRenderer : Node3D
             HalfExtent = halfExtent,
             Height = height,
             IsSecretWall = false,
+            IsPillar = batchKind == BatchKind.Pillar,
             Meshes = new List<SwappableOccluderMesh>(2),
             BatchKind = batchKind,
             BatchIndex = batchIndex,
@@ -1535,7 +1616,8 @@ public partial class DungeonRenderer : Node3D
         float halfExtent,
         float height,
         bool isSecretWall,
-        Node3D root)
+        Node3D root,
+        bool isPillar = false)
     {
         if (_wallGrid == null || (uint)gx >= (uint)_wallGridWidth || (uint)gz >= (uint)_wallGridHeight)
         {
@@ -1557,6 +1639,7 @@ public partial class DungeonRenderer : Node3D
             HalfExtent = halfExtent,
             Height = height,
             IsSecretWall = isSecretWall,
+            IsPillar = isPillar,
             Meshes = meshes,
         };
 
@@ -1666,11 +1749,12 @@ public partial class DungeonRenderer : Node3D
         }
     }
 
-    private static void BuildChunkMultiMeshBatch(
+    private void BuildChunkMultiMeshBatch(
         Node3D parent,
         string namePrefix,
         List<GlbSubMesh> template,
-        List<(Transform3D Transform, OccludableWallEntry Entry)> items)
+        List<(Transform3D Transform, OccludableWallEntry Entry)> items,
+        Color tint)
     {
         var instances = new List<MultiMeshInstance3D>(template.Count);
         var locals = new List<Transform3D>(template.Count);
@@ -1679,10 +1763,11 @@ public partial class DungeonRenderer : Node3D
         for (int s = 0; s < template.Count; s++)
         {
             GlbSubMesh sub = template[s];
+            Mesh mesh = GetOrCreateTintedMesh(sub.Mesh, tint);
             var mm = new MultiMesh
             {
                 TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-                Mesh = sub.Mesh,
+                Mesh = mesh,
                 InstanceCount = count,
             };
 
@@ -1767,6 +1852,8 @@ public partial class DungeonRenderer : Node3D
                 tileTransform.Origin,
                 CreateFallbackPillarMesh);
 
+        Color fadeTint = kind == BatchKind.Wall ? _currentTheme.WallTint : _currentTheme.PillarTint;
+        ApplyBiomeTintRecursive(fadeRoot, fadeTint);
         _fadePoolRoot.AddChild(fadeRoot);
         var fadeMeshes = new List<MeshInstance3D>(4);
         CollectAndPrepareOccluderMeshes(fadeRoot, fadeMeshes);
@@ -2082,7 +2169,13 @@ public partial class DungeonRenderer : Node3D
             for (int gx = gxStart; gx <= gxEnd; gx++)
             {
                 OccludableWallEntry? entry = _wallGrid[rowOffset + gx];
-                if (entry == null || entry.IsRemoved || entry.TargetTransparency >= OccludedWallTransparency)
+                if (entry == null || entry.IsRemoved)
+                {
+                    continue;
+                }
+
+                float maxTransparency = entry.IsPillar ? OccludedPillarTransparency : OccludedWallTransparency;
+                if (entry.TargetTransparency >= maxTransparency)
                 {
                     continue;
                 }
@@ -2092,17 +2185,22 @@ public partial class DungeonRenderer : Node3D
                     continue;
                 }
 
-                // Only fade walls that lie South of (in front of) the entity toward the camera.
+                // Only fade walls/pillars that lie South of (in front of) the entity toward the camera.
                 if (entry.WorldCenter.Y <= entityPos.Y)
                 {
                     continue;
                 }
 
-                float padX = entry.HalfExtent + entityRadius;
-                float padZ = entry.HalfExtent + 0.15f;
-                if (RayIntersectsWallBox(rayOrigin, rayDelta, entry.WorldCenter, padX, padZ, entry.Height))
+                float padX = entry.IsPillar
+                    ? entry.HalfExtent + entityRadius * 0.35f
+                    : entry.HalfExtent + entityRadius;
+                float padZ = entry.IsPillar
+                    ? entry.HalfExtent * 0.85f
+                    : entry.HalfExtent + 0.15f;
+                float minY = entry.IsPillar ? PillarOpaqueBaseHeight : 0.0f;
+                if (RayIntersectsWallBox(rayOrigin, rayDelta, entry.WorldCenter, padX, padZ, minY, entry.Height))
                 {
-                    entry.TargetTransparency = OccludedWallTransparency;
+                    entry.TargetTransparency = maxTransparency;
                 }
             }
         }
@@ -2114,6 +2212,7 @@ public partial class DungeonRenderer : Node3D
         Vector2 wallCenter,
         float padX,
         float padZ,
+        float minY,
         float wallHeight)
     {
         float tMin = 0.0f;
@@ -2124,7 +2223,7 @@ public partial class DungeonRenderer : Node3D
             return false;
         }
 
-        if (!ClipSlab(rayOrigin.Y, rayDelta.Y, 0.0f, wallHeight, ref tMin, ref tMax))
+        if (!ClipSlab(rayOrigin.Y, rayDelta.Y, minY, wallHeight, ref tMin, ref tMax))
         {
             return false;
         }
@@ -2181,6 +2280,7 @@ public partial class DungeonRenderer : Node3D
 
                 if (entry.ActiveFadeNode != null)
                 {
+                    float fadeMinY = entry.IsPillar ? PillarOpaqueBaseHeight : 0.0f;
                     List<MeshInstance3D> fadeMeshes = entry.ActiveFadeNode.Meshes;
                     for (int i = 0; i < fadeMeshes.Count; i++)
                     {
@@ -2188,6 +2288,7 @@ public partial class DungeonRenderer : Node3D
                         if (GodotObject.IsInstanceValid(mesh))
                         {
                             mesh.SetInstanceShaderParameter(ParamWallFade, transparency);
+                            mesh.SetInstanceShaderParameter(ParamFadeMinY, fadeMinY);
                         }
                     }
                 }
@@ -2238,13 +2339,469 @@ public partial class DungeonRenderer : Node3D
 
         if (fading)
         {
+            float fadeMinY = entry.IsPillar ? PillarOpaqueBaseHeight : 0.0f;
             for (int i = 0; i < meshes.Count; i++)
             {
                 SwappableOccluderMesh item = meshes[i];
                 if (GodotObject.IsInstanceValid(item.Mesh))
                 {
                     item.Mesh.SetInstanceShaderParameter(ParamWallFade, transparency);
+                    item.Mesh.SetInstanceShaderParameter(ParamFadeMinY, fadeMinY);
                 }
+            }
+        }
+    }
+
+    private StandardMaterial3D GetOrCreateTintedMaterial(StandardMaterial3D source, Color tint)
+    {
+        if (tint == Colors.White)
+        {
+            return source;
+        }
+
+        (StandardMaterial3D Source, Color Tint) key = (source, tint);
+        if (_biomeTintedMaterialCache.TryGetValue(key, out StandardMaterial3D? cached))
+        {
+            return cached;
+        }
+
+        var copy = (StandardMaterial3D)source.Duplicate(false);
+        Color baseColor = source.AlbedoColor;
+        copy.AlbedoColor = new Color(
+            baseColor.R * tint.R,
+            baseColor.G * tint.G,
+            baseColor.B * tint.B,
+            baseColor.A);
+        _biomeTintedMaterialCache[key] = copy;
+        return copy;
+    }
+
+    private Mesh GetOrCreateTintedMesh(Mesh source, Color tint)
+    {
+        if (tint == Colors.White)
+        {
+            return source;
+        }
+
+        (Mesh Source, Color Tint) key = (source, tint);
+        if (_biomeTintedMeshCache.TryGetValue(key, out Mesh? cached))
+        {
+            return cached;
+        }
+
+        var meshCopy = (Mesh)source.Duplicate(false);
+        int surfaceCount = meshCopy.GetSurfaceCount();
+        for (int s = 0; s < surfaceCount; s++)
+        {
+            if (meshCopy.SurfaceGetMaterial(s) is StandardMaterial3D std)
+            {
+                meshCopy.SurfaceSetMaterial(s, GetOrCreateTintedMaterial(std, tint));
+            }
+        }
+
+        _biomeTintedMeshCache[key] = meshCopy;
+        return meshCopy;
+    }
+
+    private void ApplyBiomeTintRecursive(Node node, Color tint)
+    {
+        if (tint == Colors.White)
+        {
+            return;
+        }
+
+        if (node is MeshInstance3D meshInst)
+        {
+            if (meshInst.MaterialOverride is StandardMaterial3D overrideStd)
+            {
+                meshInst.MaterialOverride = GetOrCreateTintedMaterial(overrideStd, tint);
+            }
+            else if (meshInst.Mesh != null)
+            {
+                int surfaceCount = meshInst.Mesh.GetSurfaceCount();
+                for (int s = 0; s < surfaceCount; s++)
+                {
+                    Material? active = meshInst.GetSurfaceOverrideMaterial(s) ?? meshInst.Mesh.SurfaceGetMaterial(s);
+                    if (active is StandardMaterial3D std && !std.EmissionEnabled)
+                    {
+                        meshInst.SetSurfaceOverrideMaterial(s, GetOrCreateTintedMaterial(std, tint));
+                    }
+                }
+            }
+        }
+
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            ApplyBiomeTintRecursive(node.GetChild(i), tint);
+        }
+    }
+
+    private void ApplyTorchFlameThemeRecursive(Node node, BiomeTheme theme)
+    {
+        if (theme.Biome == DungeonBiome.SunkenKeep)
+        {
+            return;
+        }
+
+        if (node is MeshInstance3D meshInst && meshInst.Mesh != null)
+        {
+            int surfaceCount = meshInst.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfaceCount; s++)
+            {
+                Material? active = meshInst.GetSurfaceOverrideMaterial(s) ?? meshInst.Mesh.SurfaceGetMaterial(s);
+                if (active is StandardMaterial3D std && std.EmissionEnabled)
+                {
+                    meshInst.SetSurfaceOverrideMaterial(s, _flameMat);
+                }
+            }
+        }
+
+        int childCount = node.GetChildCount();
+        for (int i = 0; i < childCount; i++)
+        {
+            ApplyTorchFlameThemeRecursive(node.GetChild(i), theme);
+        }
+    }
+
+    private void BuildFloorHazards(Node3D parent, DungeonMap map)
+    {
+        IReadOnlyList<DungeonHazardSpawn> spawns = map.HazardSpawns;
+        if (spawns.Count == 0)
+        {
+            return;
+        }
+
+        var hazardsRoot = new Node3D { Name = "BiomeFloorHazards" };
+        parent.AddChild(hazardsRoot);
+
+        for (int i = 0; i < spawns.Count; i++)
+        {
+            DungeonHazardSpawn spawn = spawns[i];
+            if (spawn.Kind == BiomeHazardKind.None)
+            {
+                continue;
+            }
+
+            var root = new Node3D
+            {
+                Name = $"FloorHazard_{spawn.Kind}_{i}",
+                Position = new Vector3(spawn.Position.X, 0.0f, spawn.Position.Y),
+                Rotation = new Vector3(0.0f, (i * 1.17f) % Mathf.Tau, 0.0f),
+            };
+            hazardsRoot.AddChild(root);
+
+            StandardMaterial3D? glowMat = null;
+            Color baseEmission = Colors.Black;
+            float baseEnergy = 0.0f;
+
+            switch (spawn.Kind)
+            {
+                case BiomeHazardKind.SporeMushroom:
+                    BuildSporeMushroomVisual(root, spawn.Radius, out glowMat, out baseEmission, out baseEnergy);
+                    break;
+                case BiomeHazardKind.LavaPool:
+                    BuildLavaPoolVisual(root, spawn.Radius, out glowMat, out baseEmission, out baseEnergy);
+                    break;
+                case BiomeHazardKind.ArcaneRune:
+                    BuildArcaneRuneVisual(root, spawn.Radius, out glowMat, out baseEmission, out baseEnergy);
+                    break;
+                case BiomeHazardKind.BoneCluster:
+                    BuildBoneClusterVisual(root, spawn.Radius);
+                    break;
+            }
+
+            _floorHazardVisuals.Add(new FloorHazardVisual
+            {
+                Index = i,
+                Kind = spawn.Kind,
+                Root = root,
+                GlowMaterial = glowMat,
+                BaseEmission = baseEmission,
+                BaseEmissionEnergy = baseEnergy,
+                Phase = i * 1.43f,
+            });
+        }
+    }
+
+    private static void BuildSporeMushroomVisual(
+        Node3D root,
+        float radius,
+        out StandardMaterial3D glowMat,
+        out Color baseEmission,
+        out float baseEnergy)
+    {
+        // Damp mossy splotch base on the floor
+        var mossMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.11f, 0.24f, 0.20f),
+            Roughness = 0.72f,
+        };
+        var baseDisc = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.92f, BottomRadius = radius, Height = 0.03f, RadialSegments = 10 },
+            MaterialOverride = mossMat,
+            Position = new Vector3(0.0f, 0.015f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(baseDisc);
+
+        var stemMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.76f, 0.86f, 0.80f),
+            Roughness = 0.85f,
+        };
+
+        baseEmission = new Color(0.18f, 0.96f, 0.76f);
+        baseEnergy = 2.0f;
+        glowMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.26f, 0.94f, 0.78f),
+            EmissionEnabled = true,
+            Emission = baseEmission,
+            EmissionEnergyMultiplier = baseEnergy,
+            Roughness = 0.45f,
+        };
+
+        (Vector2 Offset, float Height, float CapRadius)[] cluster =
+        [
+            (new Vector2(0.0f, 0.0f), 0.36f, 0.28f),
+            (new Vector2(0.24f, 0.16f), 0.25f, 0.20f),
+            (new Vector2(-0.22f, -0.14f), 0.22f, 0.18f),
+        ];
+
+        for (int i = 0; i < cluster.Length; i++)
+        {
+            (Vector2 off, float h, float capR) = cluster[i];
+            var stem = new MeshInstance3D
+            {
+                Mesh = new CylinderMesh { TopRadius = capR * 0.26f, BottomRadius = capR * 0.36f, Height = h, RadialSegments = 6 },
+                MaterialOverride = stemMat,
+                Position = new Vector3(off.X, h * 0.5f, off.Y),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(stem);
+
+            var cap = new MeshInstance3D
+            {
+                Mesh = new SphereMesh { Radius = capR, Height = capR * 1.1f, RadialSegments = 8, Rings = 5 },
+                MaterialOverride = glowMat,
+                Position = new Vector3(off.X, h + capR * 0.18f, off.Y),
+                Scale = new Vector3(1.0f, 0.62f, 1.0f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(cap);
+        }
+    }
+
+    private static void BuildLavaPoolVisual(
+        Node3D root,
+        float radius,
+        out StandardMaterial3D glowMat,
+        out Color baseEmission,
+        out float baseEnergy)
+    {
+        var crustMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.14f, 0.09f, 0.08f),
+            Roughness = 0.92f,
+        };
+
+        baseEmission = new Color(1.0f, 0.36f, 0.06f);
+        baseEnergy = 2.6f;
+        glowMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(1.0f, 0.56f, 0.12f),
+            EmissionEnabled = true,
+            Emission = baseEmission,
+            EmissionEnergyMultiplier = baseEnergy,
+            Roughness = 0.35f,
+        };
+
+        var crustDisc = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 1.04f, BottomRadius = radius * 1.10f, Height = 0.032f, RadialSegments = 12 },
+            MaterialOverride = crustMat,
+            Position = new Vector3(0.0f, 0.016f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(crustDisc);
+
+        var mainPool = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.84f, BottomRadius = radius * 0.88f, Height = 0.044f, RadialSegments = 12 },
+            MaterialOverride = glowMat,
+            Position = new Vector3(0.0f, 0.022f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(mainPool);
+
+        // Two offset molten lobes so the lava reads as an organic splotch rather than a rigid circle.
+        var lobeA = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.44f, BottomRadius = radius * 0.48f, Height = 0.042f, RadialSegments = 8 },
+            MaterialOverride = glowMat,
+            Position = new Vector3(radius * 0.46f, 0.021f, radius * 0.22f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(lobeA);
+
+        var lobeB = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.38f, BottomRadius = radius * 0.42f, Height = 0.042f, RadialSegments = 8 },
+            MaterialOverride = glowMat,
+            Position = new Vector3(-radius * 0.42f, 0.021f, -radius * 0.26f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(lobeB);
+    }
+
+    private static void BuildArcaneRuneVisual(
+        Node3D root,
+        float radius,
+        out StandardMaterial3D glowMat,
+        out Color baseEmission,
+        out float baseEnergy)
+    {
+        var baseMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.11f, 0.08f, 0.20f),
+            Roughness = 0.65f,
+        };
+        var baseDisc = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.96f, BottomRadius = radius, Height = 0.026f, RadialSegments = 12 },
+            MaterialOverride = baseMat,
+            Position = new Vector3(0.0f, 0.013f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(baseDisc);
+
+        baseEmission = new Color(0.82f, 0.30f, 1.0f);
+        baseEnergy = 2.4f;
+        glowMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.92f, 0.56f, 1.0f),
+            EmissionEnabled = true,
+            Emission = baseEmission,
+            EmissionEnergyMultiplier = baseEnergy,
+            Roughness = 0.3f,
+        };
+
+        var outerRing = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = radius * 0.72f, OuterRadius = radius * 0.88f, Rings = 14, RingSegments = 6 },
+            MaterialOverride = glowMat,
+            Position = new Vector3(0.0f, 0.036f, 0.0f),
+            Scale = new Vector3(1.0f, 0.22f, 1.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(outerRing);
+
+        // Crossed arcane rune bars inside the ring
+        var barA = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(radius * 1.15f, 0.028f, radius * 0.14f) },
+            MaterialOverride = glowMat,
+            Position = new Vector3(0.0f, 0.036f, 0.0f),
+            Rotation = new Vector3(0.0f, Mathf.Pi * 0.25f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(barA);
+
+        var barB = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(radius * 1.15f, 0.028f, radius * 0.14f) },
+            MaterialOverride = glowMat,
+            Position = new Vector3(0.0f, 0.036f, 0.0f),
+            Rotation = new Vector3(0.0f, -Mathf.Pi * 0.25f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(barB);
+    }
+
+    private static void BuildBoneClusterVisual(Node3D root, float radius)
+    {
+        var ashMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.22f, 0.23f, 0.25f),
+            Roughness = 0.94f,
+        };
+        var ashDisc = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.92f, BottomRadius = radius, Height = 0.022f, RadialSegments = 10 },
+            MaterialOverride = ashMat,
+            Position = new Vector3(0.0f, 0.011f, 0.0f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(ashDisc);
+
+        var boneMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.92f, 0.89f, 0.78f),
+            Roughness = 0.78f,
+        };
+
+        // Low-profile flat scattered bones (distinct from tall 3D Bone Pile generators)
+        (Vector3 Pos, float Yaw, float Len)[] bones =
+        [
+            (new Vector3(-0.18f, 0.048f, 0.12f), 0.45f, 0.68f),
+            (new Vector3(0.16f, 0.056f, -0.08f), -0.82f, 0.62f),
+            (new Vector3(0.04f, 0.064f, 0.24f), 1.32f, 0.52f),
+            (new Vector3(-0.24f, 0.048f, -0.20f), -0.25f, 0.56f),
+        ];
+
+        for (int i = 0; i < bones.Length; i++)
+        {
+            (Vector3 pos, float yaw, float len) = bones[i];
+            var bone = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(len, 0.065f, 0.095f) },
+                MaterialOverride = boneMat,
+                Position = pos,
+                Rotation = new Vector3(0.0f, yaw, 0.0f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            root.AddChild(bone);
+        }
+
+        // Small flat-resting skull cap accent
+        var skull = new MeshInstance3D
+        {
+            Mesh = new SphereMesh { Radius = 0.14f, Height = 0.22f, RadialSegments = 8, Rings = 5 },
+            MaterialOverride = boneMat,
+            Position = new Vector3(0.14f, 0.09f, 0.08f),
+            Scale = new Vector3(1.0f, 0.72f, 1.1f),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        root.AddChild(skull);
+    }
+
+    private void AnimateFloorHazards()
+    {
+        for (int i = 0; i < _floorHazardVisuals.Count; i++)
+        {
+            FloorHazardVisual vis = _floorHazardVisuals[i];
+            if (!GodotObject.IsInstanceValid(vis.Root) || !vis.Root.Visible || vis.GlowMaterial == null)
+            {
+                continue;
+            }
+
+            if (vis.Kind == BiomeHazardKind.ArcaneRune && vis.IsArmed)
+            {
+                // Rapid bright white-magenta strobe while armed before detonation.
+                float flash = 0.5f + 0.5f * Mathf.Sin(_elapsedTime * 36.0f);
+                vis.GlowMaterial.Emission = vis.BaseEmission.Lerp(Colors.White, flash * 0.85f);
+                vis.GlowMaterial.EmissionEnergyMultiplier = 4.2f + flash * 3.8f;
+                float s = 1.06f + flash * 0.14f;
+                vis.Root.Scale = new Vector3(s, 1.0f, s);
+            }
+            else
+            {
+                float pulse = Mathf.Sin(_elapsedTime * 2.8f + vis.Phase);
+                vis.GlowMaterial.Emission = vis.BaseEmission;
+                vis.GlowMaterial.EmissionEnergyMultiplier = vis.BaseEmissionEnergy + pulse * 0.45f;
+                vis.Root.Scale = Vector3.One;
             }
         }
     }

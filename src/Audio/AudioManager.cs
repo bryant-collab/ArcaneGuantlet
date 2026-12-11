@@ -392,7 +392,21 @@ public partial class AudioManager : Node
                 break;
 
             case SimEventKind.BombExploded:
+            case SimEventKind.HazardExploded:
                 PlaySfx(SfxId.BombExplode, volumeDb: 0.5f);
+                break;
+
+            case SimEventKind.HazardTriggered:
+                PlaySfx(
+                    simEvent.Value == (int)ArcaneGuantlet.Levels.BiomeHazardKind.ArcaneRune
+                        ? SfxId.LowHpChime
+                        : SfxId.GeneratorCrack,
+                    volumeDb: -2.5f,
+                    pitchScale: simEvent.Value == (int)ArcaneGuantlet.Levels.BiomeHazardKind.SporeMushroom ? 1.25f : 1.0f);
+                break;
+
+            case SimEventKind.HazardDestroyed:
+                PlaySfx(SfxId.GeneratorCrack, volumeDb: -3.5f, pitchScale: 1.15f);
                 break;
 
             case SimEventKind.StoneFormHit:

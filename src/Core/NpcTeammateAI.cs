@@ -980,6 +980,25 @@ public sealed class NpcTeammateAI
             }
         }
 
+        IReadOnlyList<SimFloorHazard> floorHazards = simulation.FloorHazards;
+        for (int h = 0; h < floorHazards.Count; h++)
+        {
+            SimFloorHazard hazard = floorHazards[h];
+            if (hazard.IsDestroyed)
+            {
+                continue;
+            }
+
+            float avoidRadius = hazard.Kind == BiomeHazardKind.ArcaneRune && hazard.IsArmed
+                ? GameSimulation.ArcaneRuneBlastRadius + 0.35f
+                : hazard.Radius + 0.55f;
+            if (probe1.DistanceSquaredTo(hazard.Position) < avoidRadius * avoidRadius)
+            {
+                score -= 0.92f;
+                break;
+            }
+        }
+
         return MathF.Max(0.05f, score);
     }
 

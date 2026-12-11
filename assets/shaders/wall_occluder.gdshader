@@ -10,6 +10,13 @@ uniform vec4 emission_color : source_color = vec4(0.0, 0.0, 0.0, 1.0);
 uniform float emission_energy : hint_range(0.0, 16.0) = 0.0;
 
 instance uniform float wall_fade : hint_range(0.0, 1.0) = 0.0;
+instance uniform float fade_min_y = 0.0;
+
+varying float v_world_y;
+
+void vertex() {
+	v_world_y = (MODEL_MATRIX * vec4(VERTEX, 1.0)).y;
+}
 
 float bayer4x4(vec2 frag_xy) {
 	int x = int(floor(mod(frag_xy.x, 4.0)));
@@ -25,9 +32,15 @@ float bayer4x4(vec2 frag_xy) {
 
 void fragment() {
 	if (wall_fade > 0.001) {
-		float threshold = bayer4x4(FRAGCOORD.xy);
-		if (wall_fade > threshold) {
-			discard;
+		float effective_fade = wall_fade;
+		if (fade_min_y > 0.001) {
+			effective_fade *= smoothstep(fade_min_y, fade_min_y + 0.30, v_world_y);
+		}
+		if (effective_fade > 0.001) {
+			float threshold = bayer4x4(FRAGCOORD.xy);
+			if (effective_fade > threshold) {
+				discard;
+			}
 		}
 	}
 

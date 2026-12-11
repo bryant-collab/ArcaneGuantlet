@@ -13,7 +13,7 @@ Four distinct heroes fight through **20 procedurally generated dungeon floors** 
 - **4 Distinct Heroes (1 per Player, No Duplicates):**
   - **Grokk (Troll Berserker — Red):** Strongest melee, **Bloodrage** potion (+50% dmg 6s), **Troll Hide** (+25% food heal).
   - **Vesper (Gargoyle — Blue):** Highest armor, **Petrify** potion (freezes enemies 3s), **Stone Form** (50% less damage after standing still 0.5s).
-  - **Malachar (Demonologist — Yellow):** Strongest magic & shot power, **Summon Pit** potion (8s Imp Turret), **Imp Fetch** (auto-grabs nearby Gold Hoards).
+  - **Malachar (Demonologist — Yellow):** Strongest magic & shot power, **Summon Pit** potion (6s Imp Turret), **Imp Fetch** (auto-grabs nearby Gold Hoards).
   - **Nyx (Shadow Elf Assassin — Green):** Fastest move & shot speed, **Shadowstep** potion (invisible 3s, aggro shifts to teammates), **Venom Blades** (+10 delayed poison dmg).
 - **Host-Authoritative Online Co-op:** 1 player per PC (solo or online), shared-screen camera, ENet UDP behind a swap-ready `INetTransport` (ready for future Steam relay integration), UPnP join codes, 60 Hz client inputs, 30 Hz packed horde snapshots, and deterministic rules (no random procs).
 - **Retro Dark-Fantasy Presentation:** Classic Gauntlet **right-hand HUD sidebar** for all 4 heroes, **synthesized dark-fantasy retro music & SFX**, non-text flashing HUD alert icons with audio chimes, and a **local high-score table** with player display names entered in the lobby.
@@ -28,6 +28,7 @@ Read the relevant design docs before working on any subsystem:
 | [docs/design/enemies.md](docs/design/enemies.md) | 6 core enemies + 6 generators (3 tiers), 6 extra enemies, Bone Dragon boss, ability interactions |
 | [docs/design/items.md](docs/design/items.md) | Health drain, core pickups, inventory & dropping, 6 upgrades, 6 amulets, co-op & solo death/revive |
 | [docs/design/levels.md](docs/design/levels.md) | 20 procedural floors, handcrafted boss/treasure rooms, classic Gauntlet gimmicks, endless loop |
+| [docs/design/biomes.md](docs/design/biomes.md) | 5 dark-fantasy dungeon biomes (4 floors each), lighting/palettes, enemy weighting, Phase 2 asset roadmap |
 | [docs/design/multiplayer.md](docs/design/multiplayer.md) | Godot 4.7 C# architecture, ENet + UPnP join codes, shared screen, lobby flow, disconnect rules |
 | [docs/design/art-direction.md](docs/design/art-direction.md) | 2.5D dark-fantasy no-gore style, cutout animation approach, shaders, Blender 5.2 3D assets |
 | [docs/design/controls-audio-ui.md](docs/design/controls-audio-ui.md) | Twin-stick/mouse controls, synthesized retro audio, HUD alert icons, classic sidebar, high scores |

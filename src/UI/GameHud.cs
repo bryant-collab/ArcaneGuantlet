@@ -921,7 +921,8 @@ public partial class GameHud : CanvasLayer
         _bossNameLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         bossHeader.AddChild(_bossNameLabel);
 
-        _bossHpValueLabel = CreateStyledLabel("700 / 700", 12, TextPrimary, HorizontalAlignment.Right);
+        int defaultBossHp = EnemyData.BoneDragon.BaseHealth;
+        _bossHpValueLabel = CreateStyledLabel($"{defaultBossHp} / {defaultBossHp}", 12, TextPrimary, HorizontalAlignment.Right);
         bossHeader.AddChild(_bossHpValueLabel);
 
         _bossHpBar = new ProgressBar
@@ -932,8 +933,8 @@ public partial class GameHud : CanvasLayer
             CustomMinimumSize = new Vector2(0.0f, 14.0f),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             MinValue = 0.0,
-            MaxValue = 700.0,
-            Value = 700.0,
+            MaxValue = defaultBossHp,
+            Value = defaultBossHp,
         };
         _bossHpBar.AddThemeStyleboxOverride("background", CreateFlatBox(StoneInsetBg, 3, GoldMuted, 1));
         _bossHpBar.AddThemeStyleboxOverride("fill", CreateFlatBox(BossBarFillColor, 3));
@@ -2863,6 +2864,7 @@ public partial class GameHud : CanvasLayer
         }
 
         bool isBossFloor = hasLivingBoss || (simulation.CurrentMap?.IsBossFloor ?? false);
+        BiomeTheme biomeTheme = BiomeTheme.ForFloor(simulation.CurrentFloor, simulation.IsInTreasureRoom);
 
         if (simulation.IsInTreasureRoom)
         {
@@ -2895,7 +2897,7 @@ public partial class GameHud : CanvasLayer
                     ? $"ENDLESS FLOOR {simulation.CurrentFloor} — BOSS"
                     : $"ENDLESS FLOOR {simulation.CurrentFloor}";
                 _floorLabel.AddThemeColorOverride(ThemeFontColor, isBossFloor ? new Color(1.0f, 0.62f, 0.36f, 1.0f) : GoldBright);
-                _floorPlaqueStyle.BorderColor = isBossFloor ? new Color(0.86f, 0.34f, 0.28f, 0.95f) : GoldTrim;
+                _floorPlaqueStyle.BorderColor = isBossFloor ? new Color(0.86f, 0.34f, 0.28f, 0.95f) : biomeTheme.HudAccentColor;
             }
             else if (isBossFloor)
             {
@@ -2907,28 +2909,33 @@ public partial class GameHud : CanvasLayer
             {
                 _floorLabel.Text = $"FLOOR {simulation.CurrentFloor}";
                 _floorLabel.AddThemeColorOverride(ThemeFontColor, GoldBright);
-                _floorPlaqueStyle.BorderColor = GoldTrim;
+                _floorPlaqueStyle.BorderColor = biomeTheme.HudAccentColor;
             }
         }
 
         if (simulation.IsAwaitingSoloContinue)
         {
             _floorSubLabel.Text = $"CONTINUE AVAILABLE ({simulation.NextSoloContinueCost:N0} PTS)";
+            _floorSubLabel.AddThemeColorOverride(ThemeFontColor, GoldBright);
             _floorSubLabel.Visible = true;
         }
         else if (simulation.IsCampaignVictoryPromptActive)
         {
             _floorSubLabel.Text = "CAMPAIGN CLEARED";
+            _floorSubLabel.AddThemeColorOverride(ThemeFontColor, GoldBright);
             _floorSubLabel.Visible = true;
         }
         else if (simulation.IsRunOver)
         {
             _floorSubLabel.Text = "RUN OVER";
+            _floorSubLabel.AddThemeColorOverride(ThemeFontColor, HpCriticalColor);
             _floorSubLabel.Visible = true;
         }
         else
         {
-            _floorSubLabel.Visible = false;
+            _floorSubLabel.Text = biomeTheme.HudLabel;
+            _floorSubLabel.AddThemeColorOverride(ThemeFontColor, biomeTheme.HudAccentColor);
+            _floorSubLabel.Visible = true;
         }
     }
 

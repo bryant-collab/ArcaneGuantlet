@@ -582,6 +582,7 @@ public partial class GameRoot : Node3D
             Camera.SetFollowTargets(_livingHeroPositions);
         }
 
+        Dungeon.SyncFloorHazards(Simulation.FloorHazards);
         Dungeon.UpdateWallTransparency(Camera, Simulation, alpha, dt);
 
         Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
@@ -1746,6 +1747,7 @@ public partial class GameRoot : Node3D
             Camera.SetFollowTargets(_livingHeroPositions);
         }
 
+        Dungeon.SyncFloorHazards(Simulation.FloorHazards);
         Dungeon.UpdateWallTransparency(Camera, Simulation, alpha: 1.0f, dt);
 
         Hud?.SyncFromSimulation(Simulation, localSlot, clampedDelta);
@@ -2110,6 +2112,36 @@ public partial class GameRoot : Node3D
 
                 case SimEventKind.EndlessLoopStarted:
                     GD.Print($"[ArcaneGuantlet] ENDLESS LOOP STARTED — Descending to Floor {ev.Value}!");
+                    break;
+
+                case SimEventKind.HazardTriggered:
+                {
+                    BiomeHazardKind kind = (BiomeHazardKind)ev.Value;
+                    Color puffColor = kind switch
+                    {
+                        BiomeHazardKind.SporeMushroom => new Color(0.28f, 0.96f, 0.80f, 0.92f),
+                        BiomeHazardKind.LavaPool => new Color(1.00f, 0.44f, 0.12f, 0.88f),
+                        BiomeHazardKind.ArcaneRune => new Color(0.86f, 0.42f, 1.00f, 0.92f),
+                        BiomeHazardKind.BoneCluster => new Color(0.88f, 0.86f, 0.76f, 0.90f),
+                        _ => Colors.White,
+                    };
+                    SpawnImpactPuff(ev.Position, puffColor, 0.34f, 1.25f);
+                    break;
+                }
+
+                case SimEventKind.HazardDestroyed:
+                {
+                    BiomeHazardKind kind = (BiomeHazardKind)ev.Value;
+                    Color puffColor = kind == BiomeHazardKind.SporeMushroom
+                        ? new Color(0.26f, 0.88f, 0.74f, 0.86f)
+                        : new Color(0.88f, 0.85f, 0.76f, 0.88f);
+                    SpawnImpactPuff(ev.Position, puffColor, 0.28f, 1.05f);
+                    break;
+                }
+
+                case SimEventKind.HazardExploded:
+                    SpawnImpactPuff(ev.Position, new Color(0.92f, 0.44f, 1.00f, 0.98f), 0.46f, 2.35f);
+                    Camera?.AddShake(0.20f);
                     break;
 
                 case SimEventKind.EnemyDamaged:

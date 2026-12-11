@@ -51,6 +51,32 @@ public enum SimEventKind : byte
     TreasureRoomEnded = 35,
     CampaignVictory = 36,
     EndlessLoopStarted = 37,
+    HazardTriggered = 38,
+    HazardDestroyed = 39,
+    HazardExploded = 40,
+}
+
+/// <summary>
+/// Deterministic runtime state for a biome-specific floor splotch / hazard.
+/// </summary>
+public sealed class SimFloorHazard
+{
+    public int Index { get; }
+    public BiomeHazardKind Kind { get; }
+    public Vector2 Position { get; }
+    public float Radius { get; }
+    public bool IsDestroyed { get; internal set; }
+    public bool IsArmed { get; internal set; }
+    public float ArmTimer { get; internal set; }
+    public int TriggeredBySlot { get; internal set; } = -1;
+
+    internal SimFloorHazard(int index, BiomeHazardKind kind, Vector2 position, float radius)
+    {
+        Index = index;
+        Kind = kind;
+        Position = position;
+        Radius = radius;
+    }
 }
 
 /// <summary>
@@ -231,6 +257,13 @@ public sealed class SimHeroState
     /// <summary>True while the hero remains on an arrival teleporter pad and must step off to re-arm it.</summary>
     public bool IsOnTeleporterPad { get; internal set; }
 
+    /// <summary>Remaining seconds of reversed movement controls from stepping on a Fungal Spore Mushroom.</summary>
+    public float ConfusedTimer { get; internal set; }
+    public bool IsConfused => ConfusedTimer > 0.0f;
+
+    /// <summary>Per-hero burn tick cooldown when standing in Volcanic Lava Splotches.</summary>
+    internal float LavaTickCooldown { get; set; }
+
     internal void ClearPermanentUpgrades()
     {
         IronbarkStacks = 0;
@@ -401,12 +434,25 @@ public sealed class GameSimulation
 
     public IReadOnlyList<SimHeroState> Heroes => _heroes;
     public IReadOnlyList<SimSoulStone> SoulStones => _soulStones;
+    public IReadOnlyList<SimFloorHazard> FloorHazards => _floorHazards;
     public ProjectileSystem Projectiles { get; } = new();
     public PotionSystem Potions { get; } = new();
     public EnemySystem Enemies { get; } = new();
     public GeneratorSystem Generators { get; } = new();
     public TryFindNearestTurretTarget? TurretTargetProvider { get; set; }
     public IReadOnlyList<SimEvent> Events => _events;
+
+    public const float MushroomConfuseDuration = 2.75f;
+    public const float LavaTickInterval = 0.45f;
+    public const int LavaHeroDamage = 8;
+    public const int LavaEnemyDamage = 12;
+    public const float ArcaneRuneArmDuration = 0.55f;
+    public const float ArcaneRuneBlastRadius = 2.65f;
+    public const int ArcaneRuneHeroDamage = 24;
+    public const int ArcaneRuneEnemyDamage = 55;
+
+    private readonly List<SimFloorHazard> _floorHazards = new(16);
+    private float _lavaEnemyTickTimer;
 
     public GameSimulation(ulong seed, Rect2 playableBounds)
     {
@@ -469,6 +515,7 @@ public sealed class GameSimulation
         CurrentMap = map;
         CurrentFloor = map.FloorNumber;
         DungeonMutationVersion = 0;
+        PopulateFloorHazardsFromMap(map);
         SetPlayableBounds(map.PlayableBounds);
         RoomExitPosition = map.ExitPosition;
 
@@ -555,6 +602,8 @@ public sealed class GameSimulation
             hero.ClearMeleeSwingHits();
             hero.TeleporterCooldown = 0.0f;
             hero.IsOnTeleporterPad = false;
+            hero.ConfusedTimer = 0.0f;
+            hero.LavaTickCooldown = 0.0f;
 
             if (hero.IsAlive)
             {
@@ -1056,6 +1105,7 @@ public sealed class GameSimulation
         CurrentMap = map;
         CurrentFloor = map.FloorNumber;
         DungeonMutationVersion = 0;
+        PopulateFloorHazardsFromMap(map);
         SetPlayableBounds(map.PlayableBounds);
         RoomExitPosition = map.ExitPosition;
 
@@ -1970,6 +2020,8 @@ public sealed class GameSimulation
         hero.RegenShimmerTimer = 0.0f;
         hero.TeleporterCooldown = 0.0f;
         hero.IsOnTeleporterPad = false;
+        hero.ConfusedTimer = 0.0f;
+        hero.LavaTickCooldown = 0.0f;
         hero.IsMoving = false;
         hero.LastButtons = InputButtons.None;
 
@@ -2441,11 +2493,22 @@ public sealed class GameSimulation
                 }
             }
 
+            if (hero.ConfusedTimer > 0.0f)
+            {
+                hero.ConfusedTimer = MathF.Max(0.0f, hero.ConfusedTimer - FixedDelta);
+            }
+
+            if (hero.LavaTickCooldown > 0.0f)
+            {
+                hero.LavaTickCooldown = MathF.Max(0.0f, hero.LavaTickCooldown - FixedDelta);
+            }
+
             PlayerInput rawInput = i < inputs.Length ? inputs[i] : PlayerInput.Empty;
             PlayerInput input = rawInput.Sanitize();
+            Vector2 moveInput = hero.IsConfused ? -input.Move : input.Move;
             HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
 
-            float moveLenSq = input.Move.LengthSquared();
+            float moveLenSq = moveInput.LengthSquared();
             if (hero.IsMeleeDashing)
             {
                 StepHeroMeleeDash(hero, profile, sharedScreenBounds);
@@ -2453,9 +2516,9 @@ public sealed class GameSimulation
             else if (moveLenSq > MotionEpsilonSq)
             {
                 hero.IsMoving = true;
-                hero.MoveDirection = input.Move;
+                hero.MoveDirection = moveInput;
                 float effectiveMoveSpeed = GetHeroMoveSpeed(hero);
-                Vector2 desiredPosition = hero.Position + input.Move * (effectiveMoveSpeed * FixedDelta);
+                Vector2 desiredPosition = hero.Position + moveInput * (effectiveMoveSpeed * FixedDelta);
                 hero.Position = ResolveHeroMovementPosition(hero, desiredPosition, sharedScreenBounds);
                 float walkSpeedScale = hero.IsBloodrageActive ? PotionConstants.BloodrageMoveSpeedMultiplier : 1.0f;
                 hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * walkSpeedScale * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
@@ -2565,6 +2628,7 @@ public sealed class GameSimulation
 
         Potions.StepFloorPickups(FixedDelta);
         ResolveFloorPickups();
+        StepFloorHazards();
         StepSoulStones();
         Potions.StepImpTurrets(FixedDelta, Projectiles, TurretTargetProvider);
         StepMalacharShoulderImp();
@@ -2576,6 +2640,7 @@ public sealed class GameSimulation
         ResolveLobbedBombImpacts();
         ResolveSplashProjectileWallImpacts();
         ResolveProjectileFloorPickupCollisions();
+        ResolveProjectileFloorHazardCollisions();
         ResolvePotionBlastsAndPetrify();
         ResolveProjectileEnemyAndGeneratorCollisions();
         ResolveProjectileHeroCollisions();
@@ -3069,6 +3134,21 @@ public sealed class GameSimulation
                         ApplyDungeonTileDamage(cell, meleeDamage, hero.SlotIndex);
                     }
                 }
+            }
+        }
+
+        // Allow melee swings to clear Spore Mushrooms / Scattered Bones harmlessly, or arm Arcane Runes.
+        for (int h = 0; h < _floorHazards.Count; h++)
+        {
+            SimFloorHazard hazard = _floorHazards[h];
+            if (hazard.IsDestroyed || hazard.Kind == BiomeHazardKind.LavaPool)
+            {
+                continue;
+            }
+
+            if (IsInsideMeleeArc(hero.Position, swingDir, attackRange, arcCos, hazard.Position, hazard.Radius))
+            {
+                ApplyHeroAttackToFloorHazard(hazard, hero.SlotIndex);
             }
         }
 
@@ -4593,8 +4673,8 @@ public sealed class GameSimulation
                 hero.ShoulderImpPosition = perchPos;
             }
 
-            // Fire green fel bolts from the imp's live world position even while moving.
-            if (hero.ShoulderImpCooldown > 0.0f)
+            // Fire green fel bolts only while perched on Malachar's shoulder (not while out fetching gold).
+            if (hero.IsShoulderImpDetached || hero.ShoulderImpCooldown > 0.0f)
             {
                 continue;
             }
@@ -4994,6 +5074,407 @@ public sealed class GameSimulation
 
         float invLen = 1.0f / MathF.Sqrt(lenSq);
         return new Vector2(x * invLen, y * invLen);
+    }
+
+    private void PopulateFloorHazardsFromMap(DungeonMap map)
+    {
+        _floorHazards.Clear();
+        _lavaEnemyTickTimer = 0.0f;
+        IReadOnlyList<DungeonHazardSpawn> spawns = map.HazardSpawns;
+        for (int i = 0; i < spawns.Count; i++)
+        {
+            DungeonHazardSpawn s = spawns[i];
+            if (s.Kind == BiomeHazardKind.None)
+            {
+                continue;
+            }
+
+            _floorHazards.Add(new SimFloorHazard(i, s.Kind, s.Position, s.Radius));
+        }
+    }
+
+    private void StepFloorHazards()
+    {
+        if (_floorHazards.Count == 0)
+        {
+            return;
+        }
+
+        _lavaEnemyTickTimer += FixedDelta;
+        bool triggerLavaEnemyTick = false;
+        if (_lavaEnemyTickTimer >= LavaTickInterval)
+        {
+            _lavaEnemyTickTimer -= LavaTickInterval;
+            triggerLavaEnemyTick = true;
+        }
+
+        for (int h = 0; h < _floorHazards.Count; h++)
+        {
+            SimFloorHazard hazard = _floorHazards[h];
+            if (hazard.IsDestroyed)
+            {
+                continue;
+            }
+
+            switch (hazard.Kind)
+            {
+                case BiomeHazardKind.SporeMushroom:
+                {
+                    float triggerRadius = hazard.Radius * 0.85f;
+                    for (int s = 0; s < MaxPlayers; s++)
+                    {
+                        SimHeroState hero = _heroes[s];
+                        if (!hero.IsActive || !hero.IsAlive)
+                        {
+                            continue;
+                        }
+
+                        float hitDist = hero.CollisionRadius + triggerRadius;
+                        if (hero.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+                        {
+                            hero.ConfusedTimer = MushroomConfuseDuration;
+                            hazard.IsDestroyed = true;
+                            _events.Add(new SimEvent(
+                                SimEventKind.HazardTriggered,
+                                SourceSlot: hero.SlotIndex,
+                                TargetSlot: hazard.Index,
+                                Position: hazard.Position,
+                                Direction: Vector2.Zero,
+                                Value: (int)BiomeHazardKind.SporeMushroom,
+                                HeroClass: hero.HeroClass));
+                            break;
+                        }
+                    }
+
+                    break;
+                }
+
+                case BiomeHazardKind.LavaPool:
+                {
+                    float burnRadius = hazard.Radius * 0.90f;
+                    for (int s = 0; s < MaxPlayers; s++)
+                    {
+                        SimHeroState hero = _heroes[s];
+                        if (!hero.IsActive || !hero.IsAlive || hero.LavaTickCooldown > 0.0f)
+                        {
+                            continue;
+                        }
+
+                        float hitDist = hero.CollisionRadius + burnRadius;
+                        if (hero.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+                        {
+                            hero.LavaTickCooldown = LavaTickInterval;
+                            ApplyDamageToHero(hero.SlotIndex, LavaHeroDamage, ignoreArmor: false, sourceSlot: -1);
+                            _events.Add(new SimEvent(
+                                SimEventKind.HazardTriggered,
+                                SourceSlot: -1,
+                                TargetSlot: hero.SlotIndex,
+                                Position: hazard.Position,
+                                Direction: Vector2.Zero,
+                                Value: (int)BiomeHazardKind.LavaPool,
+                                HeroClass: hero.HeroClass));
+                        }
+                    }
+
+                    if (triggerLavaEnemyTick)
+                    {
+                        IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
+                        for (int e = 0; e < enemies.Count; e++)
+                        {
+                            SimEnemyState enemy = enemies[e];
+                            if (!enemy.IsAlive)
+                            {
+                                continue;
+                            }
+
+                            // Hellhounds are fire-immune; Wraiths/Reapers/BoneDragons/Slimes hover or are unkillable.
+                            if (enemy.Kind is EnemyKind.Hellhound
+                                or EnemyKind.Wraith
+                                or EnemyKind.Reaper
+                                or EnemyKind.BoneDragon
+                                or EnemyKind.CorrosiveSlime)
+                            {
+                                continue;
+                            }
+
+                            float hitDist = enemy.CollisionRadius + burnRadius;
+                            if (enemy.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+                            {
+                                int dealt = Enemies.ApplyDamage(
+                                    enemy,
+                                    LavaEnemyDamage,
+                                    isMelee: false,
+                                    isPotion: false,
+                                    appliesVenom: false,
+                                    sourceSlot: -1,
+                                    out bool wasKilled,
+                                    out int scoreReward);
+                                if (dealt > 0)
+                                {
+                                    OnEnemyDamagedInternal(enemy, -1, dealt, wasKilled, scoreReward);
+                                }
+                            }
+                        }
+                    }
+
+                    break;
+                }
+
+                case BiomeHazardKind.ArcaneRune:
+                {
+                    if (!hazard.IsArmed)
+                    {
+                        float triggerRadius = hazard.Radius * 0.85f;
+                        for (int s = 0; s < MaxPlayers; s++)
+                        {
+                            SimHeroState hero = _heroes[s];
+                            if (!hero.IsActive || !hero.IsAlive || hero.IsInvisibleToEnemies)
+                            {
+                                continue;
+                            }
+
+                            float hitDist = hero.CollisionRadius + triggerRadius;
+                            if (hero.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+                            {
+                                hazard.IsArmed = true;
+                                hazard.ArmTimer = ArcaneRuneArmDuration;
+                                hazard.TriggeredBySlot = hero.SlotIndex;
+                                _events.Add(new SimEvent(
+                                    SimEventKind.HazardTriggered,
+                                    SourceSlot: hero.SlotIndex,
+                                    TargetSlot: hazard.Index,
+                                    Position: hazard.Position,
+                                    Direction: Vector2.Zero,
+                                    Value: (int)BiomeHazardKind.ArcaneRune,
+                                    HeroClass: hero.HeroClass));
+                                break;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        hazard.ArmTimer -= FixedDelta;
+                        if (hazard.ArmTimer <= 0.0f)
+                        {
+                            DetonateArcaneRune(hazard);
+                        }
+                    }
+
+                    break;
+                }
+
+                case BiomeHazardKind.BoneCluster:
+                {
+                    float triggerRadius = hazard.Radius * 0.85f;
+                    for (int s = 0; s < MaxPlayers; s++)
+                    {
+                        SimHeroState hero = _heroes[s];
+                        if (!hero.IsActive || !hero.IsAlive || hero.IsInvisibleToEnemies)
+                        {
+                            continue;
+                        }
+
+                        float hitDist = hero.CollisionRadius + triggerRadius;
+                        if (hero.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+                        {
+                            hazard.IsDestroyed = true;
+                            WakeBoneClusterUndead(hazard, hero);
+                            _events.Add(new SimEvent(
+                                SimEventKind.HazardTriggered,
+                                SourceSlot: hero.SlotIndex,
+                                TargetSlot: hazard.Index,
+                                Position: hazard.Position,
+                                Direction: Vector2.Zero,
+                                Value: (int)BiomeHazardKind.BoneCluster,
+                                HeroClass: hero.HeroClass));
+                            break;
+                        }
+                    }
+
+                    break;
+                }
+            }
+        }
+    }
+
+    private void ResolveProjectileFloorHazardCollisions()
+    {
+        if (_floorHazards.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<SimProjectile> projectiles = Projectiles.Projectiles;
+        for (int p = 0; p < projectiles.Count; p++)
+        {
+            SimProjectile proj = projectiles[p];
+            if (!proj.IsActive)
+            {
+                continue;
+            }
+
+            if (proj.OwnerKind != ProjectileOwnerKind.Hero && proj.OwnerKind != ProjectileOwnerKind.ImpTurret)
+            {
+                continue;
+            }
+
+            for (int h = 0; h < _floorHazards.Count; h++)
+            {
+                SimFloorHazard hazard = _floorHazards[h];
+                if (hazard.IsDestroyed || hazard.Kind == BiomeHazardKind.LavaPool)
+                {
+                    continue;
+                }
+
+                if (hazard.Kind == BiomeHazardKind.ArcaneRune && hazard.IsArmed)
+                {
+                    continue;
+                }
+
+                float hitRadius = proj.Radius + hazard.Radius * 0.85f;
+                if (proj.Position.DistanceSquaredTo(hazard.Position) <= hitRadius * hitRadius)
+                {
+                    Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: -1);
+                    ApplyHeroAttackToFloorHazard(hazard, proj.OwnerSlot);
+                    break;
+                }
+            }
+        }
+    }
+
+    private void ApplyHeroAttackToFloorHazard(SimFloorHazard hazard, int attackerSlot)
+    {
+        if (hazard.IsDestroyed || hazard.Kind == BiomeHazardKind.LavaPool)
+        {
+            return;
+        }
+
+        if (hazard.Kind == BiomeHazardKind.ArcaneRune)
+        {
+            if (!hazard.IsArmed)
+            {
+                hazard.IsArmed = true;
+                hazard.ArmTimer = ArcaneRuneArmDuration;
+                hazard.TriggeredBySlot = attackerSlot;
+                _events.Add(new SimEvent(
+                    SimEventKind.HazardTriggered,
+                    SourceSlot: attackerSlot,
+                    TargetSlot: hazard.Index,
+                    Position: hazard.Position,
+                    Direction: Vector2.Zero,
+                    Value: (int)BiomeHazardKind.ArcaneRune));
+            }
+
+            return;
+        }
+
+        // SporeMushroom and BoneCluster are cleanly destroyed when shot or meleed.
+        hazard.IsDestroyed = true;
+        _events.Add(new SimEvent(
+            SimEventKind.HazardDestroyed,
+            SourceSlot: attackerSlot,
+            TargetSlot: hazard.Index,
+            Position: hazard.Position,
+            Direction: Vector2.Zero,
+            Value: (int)hazard.Kind));
+    }
+
+    private void DetonateArcaneRune(SimFloorHazard hazard)
+    {
+        hazard.IsDestroyed = true;
+        hazard.IsArmed = false;
+
+        _events.Add(new SimEvent(
+            SimEventKind.HazardExploded,
+            SourceSlot: hazard.TriggeredBySlot,
+            TargetSlot: hazard.Index,
+            Position: hazard.Position,
+            Direction: Vector2.Zero,
+            Value: (int)BiomeHazardKind.ArcaneRune));
+
+        for (int s = 0; s < MaxPlayers; s++)
+        {
+            SimHeroState hero = _heroes[s];
+            if (!hero.IsActive || !hero.IsAlive)
+            {
+                continue;
+            }
+
+            float hitDist = ArcaneRuneBlastRadius + hero.CollisionRadius;
+            if (hero.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+            {
+                ApplyDamageToHero(hero.SlotIndex, ArcaneRuneHeroDamage, ignoreArmor: false, sourceSlot: -1);
+            }
+        }
+
+        IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
+        for (int e = 0; e < enemies.Count; e++)
+        {
+            SimEnemyState enemy = enemies[e];
+            if (!enemy.IsAlive || enemy.Kind == EnemyKind.Reaper || EnemyData.GetProfile(enemy.Kind).IsUnkillable)
+            {
+                continue;
+            }
+
+            float hitDist = ArcaneRuneBlastRadius + enemy.CollisionRadius;
+            if (enemy.Position.DistanceSquaredTo(hazard.Position) <= hitDist * hitDist)
+            {
+                int dealt = Enemies.ApplyDamage(
+                    enemy,
+                    ArcaneRuneEnemyDamage,
+                    isMelee: false,
+                    isPotion: false,
+                    appliesVenom: false,
+                    sourceSlot: hazard.TriggeredBySlot,
+                    out bool wasKilled,
+                    out int scoreReward);
+                if (dealt > 0)
+                {
+                    OnEnemyDamagedInternal(enemy, hazard.TriggeredBySlot, dealt, wasKilled, scoreReward);
+                }
+            }
+        }
+    }
+
+    private void WakeBoneClusterUndead(SimFloorHazard hazard, SimHeroState triggerHero)
+    {
+        int spawnCount = Rng.NextInt(2) == 0 ? 1 : 2;
+        int tier = Math.Clamp(1 + (CurrentFloor - 1) / 6, 1, 3);
+        int playerCount = Math.Max(1, ActivePlayerCount);
+
+        Vector2 awayDir = hazard.Position - triggerHero.Position;
+        if (awayDir.LengthSquared() <= MotionEpsilonSq)
+        {
+            awayDir = Vector2.Right;
+        }
+        else
+        {
+            awayDir = awayDir.Normalized();
+        }
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            float angleOffset = i == 0 ? 0.35f : -0.35f;
+            float cos = MathF.Cos(angleOffset);
+            float sin = MathF.Sin(angleOffset);
+            Vector2 dir = new(awayDir.X * cos - awayDir.Y * sin, awayDir.X * sin + awayDir.Y * cos);
+            Vector2 desiredPos = hazard.Position + dir * 1.35f;
+            if (CurrentMap != null && !CurrentMap.IsWalkableWorldPosition(desiredPos, 0.45f))
+            {
+                desiredPos = CurrentMap.FindNearestWalkablePosition(hazard.Position, 0.45f);
+            }
+
+            SimEnemyState spawned = Enemies.Spawn(
+                EnemyKind.Ghoul,
+                tier,
+                desiredPos,
+                PlayableBounds,
+                Rng,
+                sourceGeneratorId: 0,
+                playerCount: playerCount);
+            // Brief emerge grace so woken undead never deal unfair instant frame-1 contact damage.
+            spawned.AttackCooldown = 0.65f;
+        }
     }
 
     private static void ValidateSlot(int slot)
