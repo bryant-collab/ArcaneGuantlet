@@ -30,18 +30,18 @@ public static class MultiplayerBalance
         {
             return count switch
             {
-                2 => 1.65f,
-                3 => 2.30f,
-                4 => 3.00f,
+                2 => 1.80f,
+                3 => 2.60f,
+                4 => 3.40f,
                 _ => 1.00f,
             };
         }
 
         return count switch
         {
-            2 => 1.20f,
-            3 => 1.40f,
-            4 => 1.60f,
+            2 => 1.50f,
+            3 => 2.00f,
+            4 => 2.50f,
             _ => 1.00f,
         };
     }

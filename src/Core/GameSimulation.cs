@@ -960,6 +960,7 @@ public sealed class GameSimulation
         hero.DisconnectedSavedHealth = 0;
         hero.Score = 0;
         hero.Gold = 0;
+        Enemies.RescaleForPlayerCount(Math.Max(1, ActivePlayerCount));
         return hero;
     }
 
@@ -985,6 +986,7 @@ public sealed class GameSimulation
         }
 
         DespawnHero(slot);
+        Enemies.RescaleForPlayerCount(Math.Max(1, ActivePlayerCount));
 
         bool anyActive = false;
         bool anyAlive = false;

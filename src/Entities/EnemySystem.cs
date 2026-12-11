@@ -886,6 +886,42 @@ public sealed class EnemySystem
     }
 
     /// <summary>
+    /// Rescales living enemies' max health (preserving each enemy's current health fraction)
+    /// and Reaper drain caps when the active player count changes mid-floor (e.g. co-op drop-in or leave).
+    /// </summary>
+    public void RescaleForPlayerCount(int playerCount)
+    {
+        int clampedPlayers = MultiplayerBalance.ClampPlayerCount(playerCount);
+        for (int i = 0; i < _enemies.Count; i++)
+        {
+            SimEnemyState enemy = _enemies[i];
+            if (!enemy.IsAlive)
+            {
+                continue;
+            }
+
+            EnemyProfile profile = EnemyData.GetProfile(enemy.Kind);
+            if (!profile.IsImmuneToShotsAndMelee && !profile.IsUnkillable)
+            {
+                int newMaxHp = EnemyData.ComputeMaxHealth(enemy.Kind, enemy.Tier, clampedPlayers);
+                if (newMaxHp != enemy.MaxHealth)
+                {
+                    float healthRatio = enemy.MaxHealth > 0
+                        ? Math.Clamp((float)enemy.Health / enemy.MaxHealth, 0.0f, 1.0f)
+                        : 1.0f;
+                    enemy.MaxHealth = newMaxHp;
+                    enemy.Health = Math.Clamp((int)MathF.Round(newMaxHp * healthRatio), 1, newMaxHp);
+                }
+            }
+
+            if (profile.BaseDrainCap > 0)
+            {
+                enemy.DrainCap = EnemyData.ComputeDrainCap(enemy.Kind, enemy.Tier, clampedPlayers);
+            }
+        }
+    }
+
+    /// <summary>
     /// Deterministic target provider for Malachar's Imp Turret.
     /// Excludes dead enemies, invisible Cultist Shades, and The Reaper.
     /// </summary>
