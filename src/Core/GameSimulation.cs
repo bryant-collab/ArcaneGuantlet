@@ -4186,8 +4186,9 @@ public sealed class GameSimulation
 
     private bool TryTriggerHeroTeleporter(SimHeroState hero)
     {
-        if (CurrentMap == null)
+        if (CurrentMap == null || hero.IsNpc)
         {
+            hero.IsOnTeleporterPad = false;
             return false;
         }
 
