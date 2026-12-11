@@ -53,6 +53,10 @@ public sealed class NpcTeammateAI
         public float LastSteerAngle;
         public int LastFloor = -1;
         public bool HasAnchor;
+        public int ConsecutiveStuckCount;
+        public bool[]? BfsVisited;
+        public int[]? BfsNext;
+        public readonly Queue<Vector2I> BfsQueue = new(64);
 
         public void Reset(int slotIndex)
         {
@@ -66,6 +70,7 @@ public sealed class NpcTeammateAI
             LastSteerAngle = 0.0f;
             LastFloor = -1;
             HasAnchor = false;
+            ConsecutiveStuckCount = 0;
         }
     }
 
@@ -127,6 +132,7 @@ public sealed class NpcTeammateAI
             brain.StuckTimer = 0.0f;
             brain.DetourTimer = 0.0f;
             brain.HasAnchor = false;
+            brain.ConsecutiveStuckCount = 0;
         }
 
         float dt = GameSimulation.FixedDelta;
@@ -151,7 +157,8 @@ public sealed class NpcTeammateAI
         DungeonMap? map = simulation.CurrentMap;
         Rect2? sharedBounds = GameSimulation.ComputeSharedScreenBounds(simulation.Heroes);
 
-        // 1. Find human leader (or nearest living teammate) to stay cohesive on the shared screen.
+        // 1. Find human leader (or assigned NPC party leader) to stay cohesive on the shared screen.
+        bool isNpcPartyLeader = simulation.HasActiveNpcPartyLeader && simulation.NpcPartyLeaderSlot == slotIndex;
         bool hasLeader = TryFindLeaderPosition(simulation, slotIndex, slots, out Vector2 leaderPos, out bool leaderIsHuman);
         float distToLeader = hasLeader ? hero.Position.DistanceTo(leaderPos) : 0.0f;
 
@@ -216,6 +223,7 @@ public sealed class NpcTeammateAI
         //    (f) Helpful pickups (food, upgrades, amulets, keys, vials, gold)
         //    (g) Formation follow around leader
         Vector2 desiredMove = Vector2.Zero;
+        bool hasPathWaypoint = false;
         bool holdPositionForRevive = false;
         bool holdPositionForStoneForm = false;
 
@@ -225,10 +233,15 @@ public sealed class NpcTeammateAI
             && TryFindBestPickup(simulation, hero, hasLeader ? leaderPos : hero.Position, foodOnly: true, out urgentFoodPos);
 
         // If any teammate is already waiting at the exit (and no living human leader is still in play,
-        // or the exit is nearby), prioritize navigating straight to the unlocked exit.
-        bool exitWaiting = simulation.ExitedHeroCount > 0 && map != null && !map.IsExitLocked;
+        // or the exit is nearby), prioritize navigating straight to the active unlocked exit (or warp).
+        Vector2? activeExitPos = simulation.ActiveExitTargetPosition;
+        Vector2I? activeExitTile = simulation.ActiveExitTargetTile;
+        bool exitWaiting = simulation.ExitedHeroCount > 0
+            && map != null
+            && activeExitPos.HasValue
+            && activeExitTile.HasValue;
         bool mustHeadToExit = exitWaiting
-            && (!hasLeader || !leaderIsHuman || hero.Position.DistanceSquaredTo(map!.ExitPosition) <= 8.5f * 8.5f);
+            && (isNpcPartyLeader || !hasLeader || !leaderIsHuman || hero.Position.DistanceSquaredTo(activeExitPos!.Value) <= 8.5f * 8.5f);
 
         if (closestReaperDist < ReaperAvoidRange && reaperRepel.LengthSquared() > 0.0001f)
         {
@@ -238,17 +251,37 @@ public sealed class NpcTeammateAI
                 desiredMove = (desiredMove + (leaderPos - hero.Position).Normalized() * 0.65f).Normalized();
             }
         }
-        else if (mustHeadToExit && map != null)
+        else if (mustHeadToExit && map != null && activeExitPos.HasValue && activeExitTile.HasValue)
         {
-            Vector2 exitTarget = TryFindNextStepTowardTile(map, hero.Position, map.ExitTile, hero.IgnoresInteriorWalls, out Vector2 waypoint)
-                ? waypoint
-                : map.ExitPosition;
-            Vector2 toExit = exitTarget - hero.Position;
-            desiredMove = toExit.LengthSquared() > 0.001f ? toExit.Normalized() : Vector2.Zero;
+            desiredMove = ComputeExitNavigationMove(
+                simulation,
+                map,
+                hero,
+                brain,
+                activeExitPos.Value,
+                activeExitTile.Value,
+                out hasPathWaypoint,
+                out SimGeneratorState? blockingGenerator);
+
+            // If an alive generator is directly blocking our only path to the exit, prioritize destroying it.
+            if (blockingGenerator != null)
+            {
+                float blockDist = hero.Position.DistanceTo(blockingGenerator.Position);
+                if (blockDist <= GeneratorEngageRange)
+                {
+                    hasCombatTarget = true;
+                    targetPos = blockingGenerator.Position;
+                    targetDist = blockDist;
+                    targetRadius = blockingGenerator.CollisionRadius;
+                    targetHasLos = map.HasProjectileLineOfSight(hero.Position, blockingGenerator.Position, 0.22f);
+                    targetIsMeleeImmune = false;
+                    targetIsGenerator = true;
+                }
+            }
         }
         else if (hasLeader && leaderIsHuman && distToLeader > HardLeashDistance)
         {
-            desiredMove = (leaderPos - hero.Position).Normalized();
+            desiredMove = ComputeMoveTowardTarget(simulation, map, hero, brain, leaderPos, out hasPathWaypoint);
         }
         else if (hasSoulStone && (!hasLeader || !leaderIsHuman || stoneDist <= ReviveSearchRange))
         {
@@ -259,13 +292,12 @@ public sealed class NpcTeammateAI
             }
             else
             {
-                desiredMove = (stonePos - hero.Position).Normalized();
+                desiredMove = ComputeMoveTowardTarget(simulation, map, hero, brain, stonePos, out hasPathWaypoint);
             }
         }
         else if (urgentFood)
         {
-            Vector2 toFood = urgentFoodPos - hero.Position;
-            desiredMove = toFood.LengthSquared() > 0.04f ? toFood.Normalized() : Vector2.Zero;
+            desiredMove = ComputeMoveTowardTarget(simulation, map, hero, brain, urgentFoodPos, out hasPathWaypoint);
         }
         else if (hasCombatTarget && (!hasLeader || !leaderIsHuman || distToLeader <= SoftLeashDistance + 1.5f))
         {
@@ -283,8 +315,7 @@ public sealed class NpcTeammateAI
         }
         else if (TryFindBestPickup(simulation, hero, hasLeader ? leaderPos : hero.Position, foodOnly: false, out Vector2 pickupPos))
         {
-            Vector2 toPickup = pickupPos - hero.Position;
-            desiredMove = toPickup.LengthSquared() > 0.04f ? toPickup.Normalized() : Vector2.Zero;
+            desiredMove = ComputeMoveTowardTarget(simulation, map, hero, brain, pickupPos, out hasPathWaypoint);
         }
         else if (hasLeader)
         {
@@ -292,12 +323,12 @@ public sealed class NpcTeammateAI
             Vector2 toFormation = formationTarget - hero.Position;
             if (toFormation.LengthSquared() > 0.85f * 0.85f)
             {
-                desiredMove = toFormation.Normalized();
+                desiredMove = ComputeMoveTowardTarget(simulation, map, hero, brain, formationTarget, out hasPathWaypoint);
             }
         }
 
         // Gentle pull toward leader if getting near soft leash while fighting
-        if (!holdPositionForRevive && hasLeader && leaderIsHuman && distToLeader > SoftLeashDistance)
+        if (!holdPositionForRevive && !mustHeadToExit && hasLeader && leaderIsHuman && distToLeader > SoftLeashDistance)
         {
             Vector2 toLeader = (leaderPos - hero.Position).Normalized();
             float pullWeight = Math.Clamp((distToLeader - SoftLeashDistance) / (HardLeashDistance - SoftLeashDistance), 0.25f, 0.85f);
@@ -311,12 +342,13 @@ public sealed class NpcTeammateAI
         if (!holdPositionForRevive && !holdPositionForStoneForm && desiredMove.LengthSquared() > 0.001f)
         {
             UpdateStuckDetector(hero.Position, brain, dt);
-            finalMove = SteerAroundObstacles(simulation, map, hero, desiredMove, sharedBounds, brain);
+            finalMove = SteerAroundObstacles(simulation, map, hero, desiredMove, sharedBounds, brain, hasPathWaypoint);
         }
         else
         {
             brain.StuckTimer = 0.0f;
             brain.HasAnchor = false;
+            brain.ConsecutiveStuckCount = 0;
         }
 
         // 5. Aim and combat action buttons (Fire / Melee / Potion).
@@ -359,7 +391,7 @@ public sealed class NpcTeammateAI
             {
                 // Strafe perpendicular to clear line of sight around teammate when Friendly Fire is On.
                 Vector2 strafe = new(-aimDir.Y * brain.StrafeSign, aimDir.X * brain.StrafeSign);
-                finalMove = SteerAroundObstacles(simulation, map, hero, strafe, sharedBounds, brain);
+                finalMove = SteerAroundObstacles(simulation, map, hero, strafe, sharedBounds, brain, hasPathWaypoint: false);
             }
         }
         else if (finalMove.LengthSquared() > 0.01f)
@@ -438,6 +470,23 @@ public sealed class NpcTeammateAI
         {
             leaderPos = bestHumanPos;
             leaderIsHuman = true;
+            return true;
+        }
+
+        // When no human hero is in play, respect the simulation's designated NPC party leader
+        // instead of mutual nearest-NPC following (which can cause NPCs to stall around each other).
+        if (simulation.HasActiveNpcPartyLeader)
+        {
+            int npcLeaderSlot = simulation.NpcPartyLeaderSlot;
+            if (npcLeaderSlot == selfSlot)
+            {
+                leaderPos = Vector2.Zero;
+                leaderIsHuman = false;
+                return false;
+            }
+
+            leaderPos = simulation.Heroes[npcLeaderSlot].Position;
+            leaderIsHuman = false;
             return true;
         }
 
@@ -899,8 +948,13 @@ public sealed class NpcTeammateAI
             float movedSq = currentPos.DistanceSquaredTo(brain.StuckAnchor);
             if (movedSq < StuckProgressThresholdSq)
             {
+                brain.ConsecutiveStuckCount = Math.Min(brain.ConsecutiveStuckCount + 1, 12);
                 brain.DetourSign = -brain.DetourSign;
                 brain.DetourTimer = DetourDurationSeconds;
+            }
+            else
+            {
+                brain.ConsecutiveStuckCount = 0;
             }
 
             brain.StuckAnchor = currentPos;
@@ -914,13 +968,24 @@ public sealed class NpcTeammateAI
         SimHeroState hero,
         Vector2 desiredDir,
         Rect2? sharedBounds,
-        SlotBrainState brain)
+        SlotBrainState brain,
+        bool hasPathWaypoint)
     {
-        Vector2 baseDir = desiredDir.Normalized();
+        Vector2 normalizedDesired = desiredDir.Normalized();
+        Vector2 baseDir = normalizedDesired;
         if (brain.DetourTimer > 0.0f)
         {
-            // Rotate desired direction toward our detour tangent to smoothly clear corners.
-            baseDir = Rotate(baseDir, brain.DetourSign * 1.15f);
+            // When following a valid BFS path waypoint, only apply a detour rotation if the
+            // direct waypoint direction is actually obstructed — otherwise detouring in a corridor
+            // turns the NPC into the wall and causes back-and-forth oscillation.
+            float directClearance = hasPathWaypoint
+                ? EvaluateDirectionClearance(simulation, map, hero, normalizedDesired, sharedBounds)
+                : 0.0f;
+            if (!hasPathWaypoint || directClearance < 0.45f)
+            {
+                float detourAngle = hasPathWaypoint ? 0.72f : 1.15f;
+                baseDir = Rotate(baseDir, brain.DetourSign * detourAngle);
+            }
         }
 
         float bestScore = float.MinValue;
@@ -938,9 +1003,10 @@ public sealed class NpcTeammateAI
                 continue;
             }
 
-            float align = cand.Dot(desiredDir);
+            float align = cand.Dot(normalizedDesired);
+            float reversePenalty = align < -0.15f ? -1.4f : 0.0f;
             float continuityBonus = 1.0f - MathF.Min(1.0f, MathF.Abs(angle - brain.LastSteerAngle) / MathF.PI);
-            float score = align * 2.2f + clearance * 1.6f + continuityBonus * 0.25f;
+            float score = align * 2.4f + clearance * 1.6f + continuityBonus * 0.25f + reversePenalty;
 
             if (score > bestScore)
             {
@@ -961,8 +1027,8 @@ public sealed class NpcTeammateAI
         Vector2 dir,
         Rect2? sharedBounds)
     {
-        float probe1Dist = 0.95f;
-        float probe2Dist = 1.85f;
+        float probe1Dist = MathF.Max(0.58f, hero.CollisionRadius * 1.4f);
+        float probe2Dist = MathF.Max(1.25f, hero.CollisionRadius * 3.0f);
         Vector2 probe1 = hero.Position + dir * probe1Dist;
         Vector2 probe2 = hero.Position + dir * probe2Dist;
 
@@ -1036,6 +1102,19 @@ public sealed class NpcTeammateAI
 
         if (map != null && !map.IsWalkableWorldPosition(point, hero.CollisionRadius, hero.IgnoresInteriorWalls))
         {
+            if (hero.Keys > 0)
+            {
+                Vector2I cell = map.WorldToGrid(point);
+                if (map.InBounds(cell.X, cell.Y))
+                {
+                    DungeonTile tile = map.GetTile(cell.X, cell.Y);
+                    if (tile.Kind == DungeonTileKind.LockedDoor && !tile.IsOpen && !tile.IsOuterPerimeter)
+                    {
+                        return true;
+                    }
+                }
+            }
+
             return false;
         }
 
@@ -1058,15 +1137,253 @@ public sealed class NpcTeammateAI
         return true;
     }
 
-    private static bool TryFindNextStepTowardTile(
+    private static Vector2 ComputeExitNavigationMove(
+        GameSimulation simulation,
         DungeonMap map,
-        Vector2 fromWorld,
+        SimHeroState hero,
+        SlotBrainState brain,
+        Vector2 exitWorld,
+        Vector2I exitTile,
+        out bool hasPathWaypoint,
+        out SimGeneratorState? blockingGenerator)
+    {
+        blockingGenerator = null;
+
+        // 1. Direct unobstructed line to exit (when nearby) avoids unnecessary grid detours.
+        if (hero.Position.DistanceSquaredTo(exitWorld) <= 6.5f * 6.5f
+            && HasClearDirectPath(simulation, map, hero, exitWorld, checkGenerators: true))
+        {
+            hasPathWaypoint = true;
+            Vector2 direct = exitWorld - hero.Position;
+            return direct.LengthSquared() > 0.001f ? direct.Normalized() : Vector2.Zero;
+        }
+
+        // 2. BFS avoiding alive generators and locked doors.
+        if (TryFindNextStepTowardTile(
+                simulation,
+                map,
+                hero,
+                brain,
+                exitTile,
+                avoidGenerators: true,
+                allowLockedDoors: false,
+                out Vector2 waypoint))
+        {
+            hasPathWaypoint = true;
+            Vector2 toWp = waypoint - hero.Position;
+            return toWp.LengthSquared() > 0.001f ? toWp.Normalized() : Vector2.Zero;
+        }
+
+        // 3. Fallback: BFS allowing tiles occupied by alive generators so we can walk up and destroy them.
+        if (TryFindNextStepTowardTile(
+                simulation,
+                map,
+                hero,
+                brain,
+                exitTile,
+                avoidGenerators: false,
+                allowLockedDoors: false,
+                out waypoint))
+        {
+            hasPathWaypoint = true;
+            blockingGenerator = FindGeneratorNearPoint(simulation, waypoint, 1.8f);
+            Vector2 toWp = waypoint - hero.Position;
+            return toWp.LengthSquared() > 0.001f ? toWp.Normalized() : Vector2.Zero;
+        }
+
+        // 4. Fallback: if we carry a Bone Key, allow routing through a locked door so bumping it unlocks it.
+        if (hero.Keys > 0
+            && TryFindNextStepTowardTile(
+                simulation,
+                map,
+                hero,
+                brain,
+                exitTile,
+                avoidGenerators: false,
+                allowLockedDoors: true,
+                out waypoint))
+        {
+            hasPathWaypoint = true;
+            Vector2 toWp = waypoint - hero.Position;
+            return toWp.LengthSquared() > 0.001f ? toWp.Normalized() : Vector2.Zero;
+        }
+
+        // 5. Fallback: trapped behind a locked door with 0 keys — seek any reachable Bone Key on the floor.
+        if (hero.Keys == 0 && TryFindReachableBoneKey(simulation, map, hero, brain, out Vector2 keyWaypoint))
+        {
+            hasPathWaypoint = true;
+            Vector2 toKey = keyWaypoint - hero.Position;
+            return toKey.LengthSquared() > 0.001f ? toKey.Normalized() : Vector2.Zero;
+        }
+
+        hasPathWaypoint = false;
+        Vector2 fallback = exitWorld - hero.Position;
+        return fallback.LengthSquared() > 0.001f ? fallback.Normalized() : Vector2.Zero;
+    }
+
+    private static Vector2 ComputeMoveTowardTarget(
+        GameSimulation simulation,
+        DungeonMap? map,
+        SimHeroState hero,
+        SlotBrainState brain,
+        Vector2 targetWorld,
+        out bool hasPathWaypoint)
+    {
+        Vector2 toTarget = targetWorld - hero.Position;
+        if (toTarget.LengthSquared() <= 0.04f)
+        {
+            hasPathWaypoint = false;
+            return Vector2.Zero;
+        }
+
+        if (map == null || HasClearDirectPath(simulation, map, hero, targetWorld, checkGenerators: true))
+        {
+            hasPathWaypoint = false;
+            return toTarget.Normalized();
+        }
+
+        Vector2I targetTile = map.WorldToGrid(targetWorld);
+        if (TryFindNextStepTowardTile(
+                simulation,
+                map,
+                hero,
+                brain,
+                targetTile,
+                avoidGenerators: true,
+                allowLockedDoors: false,
+                out Vector2 waypoint)
+            || TryFindNextStepTowardTile(
+                simulation,
+                map,
+                hero,
+                brain,
+                targetTile,
+                avoidGenerators: false,
+                allowLockedDoors: hero.Keys > 0,
+                out waypoint))
+        {
+            hasPathWaypoint = true;
+            Vector2 toWp = waypoint - hero.Position;
+            return toWp.LengthSquared() > 0.001f ? toWp.Normalized() : toTarget.Normalized();
+        }
+
+        hasPathWaypoint = false;
+        return toTarget.Normalized();
+    }
+
+    private static bool HasClearDirectPath(
+        GameSimulation simulation,
+        DungeonMap map,
+        SimHeroState hero,
+        Vector2 targetWorld,
+        bool checkGenerators)
+    {
+        Vector2 delta = targetWorld - hero.Position;
+        float dist = delta.Length();
+        if (dist <= 0.25f)
+        {
+            return true;
+        }
+
+        int steps = Math.Clamp((int)MathF.Ceiling(dist / 0.55f), 1, 28);
+        for (int s = 1; s <= steps; s++)
+        {
+            float t = (float)s / steps;
+            Vector2 sample = hero.Position + delta * t;
+            if (!map.IsWalkableWorldPosition(sample, hero.CollisionRadius, hero.IgnoresInteriorWalls))
+            {
+                return false;
+            }
+
+            if (checkGenerators && !hero.IgnoresInteriorWalls && FindGeneratorNearPoint(simulation, sample, hero.CollisionRadius + 0.1f) != null)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static SimGeneratorState? FindGeneratorNearPoint(GameSimulation simulation, Vector2 point, float extraRadius)
+    {
+        IReadOnlyList<SimGeneratorState> generators = simulation.Generators.Generators;
+        for (int i = 0; i < generators.Count; i++)
+        {
+            SimGeneratorState gen = generators[i];
+            if (!gen.IsAlive)
+            {
+                continue;
+            }
+
+            float minDist = gen.CollisionRadius + extraRadius;
+            if (point.DistanceSquaredTo(gen.Position) < minDist * minDist)
+            {
+                return gen;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryFindReachableBoneKey(
+        GameSimulation simulation,
+        DungeonMap map,
+        SimHeroState hero,
+        SlotBrainState brain,
+        out Vector2 keyWaypoint)
+    {
+        keyWaypoint = Vector2.Zero;
+        float bestDistSq = float.MaxValue;
+        Vector2 bestKeyPos = Vector2.Zero;
+        bool foundKey = false;
+
+        IReadOnlyList<SimFloorPickup> pickups = simulation.Potions.FloorPickups;
+        for (int i = 0; i < pickups.Count; i++)
+        {
+            SimFloorPickup p = pickups[i];
+            if (!p.IsActive || p.Kind != FloorPickupKind.BoneKey)
+            {
+                continue;
+            }
+
+            float distSq = hero.Position.DistanceSquaredTo(p.Position);
+            if (distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                bestKeyPos = p.Position;
+                foundKey = true;
+            }
+        }
+
+        if (!foundKey)
+        {
+            return false;
+        }
+
+        Vector2I keyTile = map.WorldToGrid(bestKeyPos);
+        return TryFindNextStepTowardTile(
+            simulation,
+            map,
+            hero,
+            brain,
+            keyTile,
+            avoidGenerators: false,
+            allowLockedDoors: false,
+            out keyWaypoint);
+    }
+
+    private static bool TryFindNextStepTowardTile(
+        GameSimulation simulation,
+        DungeonMap map,
+        SimHeroState hero,
+        SlotBrainState brain,
         Vector2I targetTile,
-        bool ignoresInteriorWalls,
+        bool avoidGenerators,
+        bool allowLockedDoors,
         out Vector2 nextWaypoint)
     {
         nextWaypoint = map.GridToWorld(targetTile.X, targetTile.Y);
-        Vector2I startTile = map.WorldToGrid(fromWorld);
+        Vector2I startTile = map.WorldToGrid(hero.Position);
         if (startTile == targetTile)
         {
             return true;
@@ -1085,12 +1402,41 @@ public sealed class NpcTeammateAI
             return false;
         }
 
-        // BFS backwards from targetTile to startTile so we get the next step directly without reconstructing the full list.
-        var visited = new bool[total];
-        var nextTowardGoal = new int[total];
-        Array.Fill(nextTowardGoal, -1);
+        if (brain.BfsVisited == null || brain.BfsVisited.Length < total)
+        {
+            brain.BfsVisited = new bool[total];
+            brain.BfsNext = new int[total];
+        }
 
-        var queue = new Queue<Vector2I>(64);
+        bool[] visited = brain.BfsVisited;
+        int[] nextTowardGoal = brain.BfsNext!;
+        Array.Clear(visited, 0, total);
+        Array.Fill(nextTowardGoal, -1, 0, total);
+
+        Queue<Vector2I> queue = brain.BfsQueue;
+        queue.Clear();
+
+        // Mark alive generator tiles as visited (blocked) when avoidGenerators is requested.
+        if (avoidGenerators && !hero.IgnoresInteriorWalls)
+        {
+            IReadOnlyList<SimGeneratorState> generators = simulation.Generators.Generators;
+            for (int g = 0; g < generators.Count; g++)
+            {
+                SimGeneratorState gen = generators[g];
+                if (!gen.IsAlive)
+                {
+                    continue;
+                }
+
+                Vector2I genTile = map.WorldToGrid(gen.Position);
+                if (map.InBounds(genTile.X, genTile.Y) && genTile != startTile && genTile != targetTile)
+                {
+                    visited[genTile.Y * width + genTile.X] = true;
+                }
+            }
+        }
+
+        // BFS backwards from targetTile to startTile so we get the next steps directly without reconstructing the full list.
         int targetIdx = targetTile.Y * width + targetTile.X;
         visited[targetIdx] = true;
         queue.Enqueue(targetTile);
@@ -1105,15 +1451,38 @@ public sealed class NpcTeammateAI
             int curIdx = cur.Y * width + cur.X;
             if (curIdx == startIdx)
             {
-                int stepIdx = nextTowardGoal[startIdx];
-                if (stepIdx >= 0)
+                int step1Idx = nextTowardGoal[startIdx];
+                if (step1Idx < 0)
                 {
-                    int sx = stepIdx % width;
-                    int sz = stepIdx / width;
-                    nextWaypoint = map.GridToWorld(sx, sz);
                     return true;
                 }
 
+                Vector2 step1World = map.GridToWorld(step1Idx % width, step1Idx / width);
+
+                // String-pull 1 tile ahead when directly walkable for smoother cornering.
+                int step2Idx = nextTowardGoal[step1Idx];
+                if (step2Idx >= 0)
+                {
+                    Vector2 step2World = map.GridToWorld(step2Idx % width, step2Idx / width);
+                    if (HasClearDirectPath(simulation, map, hero, step2World, checkGenerators: avoidGenerators))
+                    {
+                        nextWaypoint = step2World;
+                        return true;
+                    }
+                }
+
+                // If slightly stuck clipping a wall corner in a tight doorway, center in current tile first.
+                if (brain.ConsecutiveStuckCount >= 1)
+                {
+                    Vector2 currentCenter = map.GridToWorld(startTile.X, startTile.Y);
+                    if (hero.Position.DistanceSquaredTo(currentCenter) > 0.25f * 0.25f)
+                    {
+                        nextWaypoint = currentCenter.Lerp(step1World, 0.35f);
+                        return true;
+                    }
+                }
+
+                nextWaypoint = step1World;
                 return true;
             }
 
@@ -1132,9 +1501,18 @@ public sealed class NpcTeammateAI
                     continue;
                 }
 
-                if (nIdx != startIdx && map.IsTileSolidForHero(nx, nz, ignoresInteriorWalls))
+                if (nIdx != startIdx && map.IsTileSolidForHero(nx, nz, hero.IgnoresInteriorWalls))
                 {
-                    continue;
+                    if (!allowLockedDoors)
+                    {
+                        continue;
+                    }
+
+                    DungeonTile tile = map.GetTile(nx, nz);
+                    if (tile.Kind != DungeonTileKind.LockedDoor || tile.IsOuterPerimeter)
+                    {
+                        continue;
+                    }
                 }
 
                 visited[nIdx] = true;

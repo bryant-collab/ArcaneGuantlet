@@ -335,22 +335,31 @@ public sealed class WorldSnapshot
             LastProcessedInputSeq[i] = i < lastProcessedInputSeq.Length ? lastProcessedInputSeq[i] : 0;
         }
 
-        // Compute living-hero centroid for shared-screen relevance culling.
-        Vector2 centroidSum = Vector2.Zero;
-        int livingCount = 0;
-        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        // Compute camera focus center (designated NPC party leader when only NPCs are in play,
+        // otherwise living-hero centroid) for shared-screen relevance culling.
+        Vector2 relevanceCenter;
+        if (simulation.HasActiveNpcPartyLeader)
         {
-            SimHeroState hero = simulation.Heroes[i];
-            if (hero.IsInPlay)
-            {
-                centroidSum += hero.Position;
-                livingCount++;
-            }
+            relevanceCenter = simulation.Heroes[simulation.NpcPartyLeaderSlot].Position;
         }
+        else
+        {
+            Vector2 centroidSum = Vector2.Zero;
+            int livingCount = 0;
+            for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+            {
+                SimHeroState hero = simulation.Heroes[i];
+                if (hero.IsInPlay)
+                {
+                    centroidSum += hero.Position;
+                    livingCount++;
+                }
+            }
 
-        Vector2 relevanceCenter = livingCount > 0
-            ? centroidSum / livingCount
-            : simulation.PlayableBounds.GetCenter();
+            relevanceCenter = livingCount > 0
+                ? centroidSum / livingCount
+                : simulation.PlayableBounds.GetCenter();
+        }
         float relevanceRadiusSq = SharedScreenRelevanceRadius * SharedScreenRelevanceRadius;
 
         // Heroes (all 4 slots always included)

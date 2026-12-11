@@ -665,6 +665,15 @@ public partial class GameHud : CanvasLayer
         SimHeroState localHero = heroes[safeLocalSlot];
         SimSoulStone localSoulStone = soulStones[safeLocalSlot];
         bool localIsHexed = simulation.HexedHeroSlot == safeLocalSlot;
+        string? npcPartyLeaderName = null;
+        if (simulation.HasActiveNpcPartyLeader)
+        {
+            int leaderSlot = simulation.NpcPartyLeaderSlot;
+            npcPartyLeaderName = string.IsNullOrEmpty(_playerNames[leaderSlot])
+                ? HeroData.GetProfile(heroes[leaderSlot].HeroClass).DisplayName
+                : _playerNames[leaderSlot];
+        }
+
         UpdateLocalBottomHud(
             safeLocalSlot,
             localHero,
@@ -673,6 +682,7 @@ public partial class GameHud : CanvasLayer
             simulation.IsAwaitingSoloContinue,
             simulation.ExitedHeroCount,
             simulation.LivingHeroCount,
+            npcPartyLeaderName,
             snapOrbs: dt <= 0.0f);
 
         bool anyTeammateVisible = false;
@@ -2344,6 +2354,7 @@ public partial class GameHud : CanvasLayer
         bool isAwaitingSoloContinue,
         int exitedHeroCount,
         int livingHeroCount,
+        string? npcPartyLeaderName,
         bool snapOrbs)
     {
         if (_bottomDockPanel == null)
@@ -2666,7 +2677,7 @@ public partial class GameHud : CanvasLayer
 
         if (_localStatusBadge != null && _localStatusLabel != null)
         {
-            string statusText = BuildHeroStatusText(hero, isHexed, exitedHeroCount, livingHeroCount);
+            string statusText = BuildHeroStatusText(hero, isHexed, exitedHeroCount, livingHeroCount, npcPartyLeaderName);
             bool hasStatus = statusText.Length > 0;
             _localStatusBadge.Visible = hasStatus;
             if (hasStatus)
@@ -3049,7 +3060,8 @@ public partial class GameHud : CanvasLayer
         SimHeroState hero,
         bool isHexed,
         int exitedHeroCount,
-        int livingHeroCount)
+        int livingHeroCount,
+        string? npcPartyLeaderName)
     {
         if (!hero.IsAlive)
         {
@@ -3058,9 +3070,14 @@ public partial class GameHud : CanvasLayer
 
         if (hero.HasReachedExit)
         {
-            return livingHeroCount > 1
-                ? $"WAITING AT EXIT ({exitedHeroCount}/{livingHeroCount})"
-                : "AT EXIT";
+            if (livingHeroCount > 1)
+            {
+                return !string.IsNullOrEmpty(npcPartyLeaderName)
+                    ? $"WAITING AT EXIT ({exitedHeroCount}/{livingHeroCount}) • LEADER: {npcPartyLeaderName.ToUpperInvariant()}"
+                    : $"WAITING AT EXIT ({exitedHeroCount}/{livingHeroCount})";
+            }
+
+            return "AT EXIT";
         }
 
         if (exitedHeroCount > 0 && livingHeroCount > 1)

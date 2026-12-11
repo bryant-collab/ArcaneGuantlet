@@ -485,6 +485,64 @@ public sealed class GameSimulation
 
     private int _pendingExitWarpTargetFloor;
 
+    /// <summary>
+    /// Designated NPC party leader slot (-1 when a human hero is in play or no NPC is in play).
+    /// Controls shared-screen camera focus when only NPC teammates remain in play (for example,
+    /// after human players enter the floor exit gate).
+    /// </summary>
+    public int NpcPartyLeaderSlot { get; private set; } = -1;
+
+    /// <summary>True when an in-play NPC teammate is currently assigned as the party leader.</summary>
+    public bool HasActiveNpcPartyLeader =>
+        NpcPartyLeaderSlot >= 0
+        && NpcPartyLeaderSlot < MaxPlayers
+        && _heroes[NpcPartyLeaderSlot].IsInPlay
+        && _heroes[NpcPartyLeaderSlot].IsNpc;
+
+    /// <summary>
+    /// World position of the currently reachable floor exit (prefers the pending ExitWarp when a teammate
+    /// already entered it, otherwise the unlocked ExitStairs), or null if no exit is currently open.
+    /// </summary>
+    public Vector2? ActiveExitTargetPosition
+    {
+        get
+        {
+            if (CurrentMap == null)
+            {
+                return null;
+            }
+
+            if (_pendingExitWarpTargetFloor > 0 && CurrentMap.ExitWarpPosition.HasValue)
+            {
+                return CurrentMap.ExitWarpPosition.Value;
+            }
+
+            return !CurrentMap.IsExitLocked ? CurrentMap.ExitPosition : null;
+        }
+    }
+
+    /// <summary>
+    /// Grid tile of the currently reachable floor exit (prefers the pending ExitWarp when a teammate
+    /// already entered it, otherwise the unlocked ExitStairs), or null if no exit is currently open.
+    /// </summary>
+    public Vector2I? ActiveExitTargetTile
+    {
+        get
+        {
+            if (CurrentMap == null)
+            {
+                return null;
+            }
+
+            if (_pendingExitWarpTargetFloor > 0 && CurrentMap.ExitWarpTile.HasValue)
+            {
+                return CurrentMap.ExitWarpTile.Value;
+            }
+
+            return !CurrentMap.IsExitLocked ? CurrentMap.ExitTile : null;
+        }
+    }
+
     /// <summary>Hero slot currently marked by a Cursed Hex (-1 if none).</summary>
     public int HexedHeroSlot { get; internal set; } = -1;
 
@@ -855,6 +913,7 @@ public sealed class GameSimulation
     {
         ValidateSlot(slot);
         _heroes[slot].IsNpc = isNpc;
+        UpdateNpcPartyLeader();
     }
 
     /// <summary>
@@ -1222,16 +1281,133 @@ public sealed class GameSimulation
             hero.HasReachedExit = false;
             ResetShoulderImpToPerch(hero);
         }
+
+        NpcPartyLeaderSlot = -1;
+        UpdateNpcPartyLeader();
+    }
+
+    /// <summary>
+    /// Assigns or refreshes the sticky <see cref="NpcPartyLeaderSlot"/> when only NPC heroes remain
+    /// in play (e.g. after human players enter the level exit gate or fall as Soul Stones).
+    /// Clears leadership immediately as soon as any human hero is in play.
+    /// </summary>
+    public void UpdateNpcPartyLeader()
+    {
+        int npcInPlayCount = 0;
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            SimHeroState hero = _heroes[i];
+            if (!hero.IsInPlay)
+            {
+                continue;
+            }
+
+            if (!hero.IsNpc)
+            {
+                NpcPartyLeaderSlot = -1;
+                return;
+            }
+
+            npcInPlayCount++;
+        }
+
+        if (npcInPlayCount == 0)
+        {
+            NpcPartyLeaderSlot = -1;
+            return;
+        }
+
+        // Keep the current NPC party leader sticky while they remain in play to avoid camera ping-ponging.
+        if (NpcPartyLeaderSlot >= 0
+            && NpcPartyLeaderSlot < MaxPlayers
+            && _heroes[NpcPartyLeaderSlot].IsInPlay
+            && _heroes[NpcPartyLeaderSlot].IsNpc)
+        {
+            return;
+        }
+
+        int chosenSlot = -1;
+
+        // 1. If a teammate is waiting at the exit and an exit is open, pick the in-play NPC closest to it
+        //    so they can finish exiting quickly and hand screen control cleanly to the next NPC.
+        if (ExitedHeroCount > 0 && ActiveExitTargetPosition.HasValue)
+        {
+            Vector2 exitPos = ActiveExitTargetPosition.Value;
+            float bestDistSq = float.MaxValue;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                SimHeroState hero = _heroes[i];
+                if (!hero.IsInPlay || !hero.IsNpc)
+                {
+                    continue;
+                }
+
+                float distSq = hero.Position.DistanceSquaredTo(exitPos);
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    chosenSlot = i;
+                }
+            }
+        }
+
+        // 2. Otherwise, if a fallen teammate's Soul Stone can be revived, pick the NPC closest to a Soul Stone.
+        if (chosenSlot < 0)
+        {
+            float bestStoneDistSq = float.MaxValue;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                SimHeroState hero = _heroes[i];
+                if (!hero.IsInPlay || !hero.IsNpc)
+                {
+                    continue;
+                }
+
+                for (int s = 0; s < _soulStones.Length; s++)
+                {
+                    SimSoulStone stone = _soulStones[s];
+                    if (!stone.IsActive || stone.IsDisconnectedHold)
+                    {
+                        continue;
+                    }
+
+                    float distSq = hero.Position.DistanceSquaredTo(stone.Position);
+                    if (distSq < bestStoneDistSq)
+                    {
+                        bestStoneDistSq = distSq;
+                        chosenSlot = i;
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: deterministic lowest in-play NPC slot.
+        if (chosenSlot < 0)
+        {
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                if (_heroes[i].IsInPlay && _heroes[i].IsNpc)
+                {
+                    chosenSlot = i;
+                    break;
+                }
+            }
+        }
+
+        NpcPartyLeaderSlot = chosenSlot;
     }
 
     /// <summary>
     /// Computes the shared-screen movement bounding box around the living heroes' centroid
-    /// when more than one hero is active in co-op; returns null in solo play.
+    /// when more than one hero is active in co-op; returns null in solo play or when only
+    /// NPC teammates remain in play (so the assigned NPC party leader controls the screen
+    /// without deadlocking separated NPCs).
     /// </summary>
     public static Rect2? ComputeSharedScreenBounds(IReadOnlyList<SimHeroState> heroes)
     {
         int activeCount = 0;
         int livingCount = 0;
+        int humanInPlayCount = 0;
         Vector2 centroidSum = Vector2.Zero;
 
         for (int i = 0; i < heroes.Count; i++)
@@ -1247,10 +1423,14 @@ public sealed class GameSimulation
             {
                 centroidSum += h.Position;
                 livingCount++;
+                if (!h.IsNpc)
+                {
+                    humanInPlayCount++;
+                }
             }
         }
 
-        if (activeCount <= 1 || livingCount <= 1)
+        if (activeCount <= 1 || livingCount <= 1 || humanInPlayCount == 0)
         {
             return null;
         }
@@ -1264,32 +1444,41 @@ public sealed class GameSimulation
     }
 
     /// <summary>
-    /// Deterministically computes the shared camera focus point (living-hero centroid clamped to
-    /// <see cref="PlayableBounds"/> with <see cref="CameraBoundsMargin"/>), matching <see cref="SharedCamera"/>.
+    /// Deterministically computes the shared camera focus point (living-hero centroid, or the assigned
+    /// NPC party leader when only NPCs remain in play, clamped to <see cref="PlayableBounds"/> with
+    /// <see cref="CameraBoundsMargin"/>), matching <see cref="SharedCamera"/>.
     /// Returns false when no active hero is alive.
     /// </summary>
     public bool TryComputeCameraFocus(out Vector2 focus)
     {
-        int livingCount = 0;
-        Vector2 centroidSum = Vector2.Zero;
-
-        for (int i = 0; i < _heroes.Length; i++)
+        Vector2 centroid;
+        if (HasActiveNpcPartyLeader)
         {
-            SimHeroState hero = _heroes[i];
-            if (hero.IsInPlay)
+            centroid = _heroes[NpcPartyLeaderSlot].Position;
+        }
+        else
+        {
+            int livingCount = 0;
+            Vector2 centroidSum = Vector2.Zero;
+
+            for (int i = 0; i < _heroes.Length; i++)
             {
-                centroidSum += hero.Position;
-                livingCount++;
+                SimHeroState hero = _heroes[i];
+                if (hero.IsInPlay)
+                {
+                    centroidSum += hero.Position;
+                    livingCount++;
+                }
             }
-        }
 
-        if (livingCount == 0)
-        {
-            focus = Vector2.Zero;
-            return false;
-        }
+            if (livingCount == 0)
+            {
+                focus = Vector2.Zero;
+                return false;
+            }
 
-        Vector2 centroid = centroidSum / livingCount;
+            centroid = centroidSum / livingCount;
+        }
         float minX = PlayableBounds.Position.X + CameraBoundsMargin;
         float maxX = PlayableBounds.End.X - CameraBoundsMargin;
         float clampedX = minX > maxX
@@ -1482,6 +1671,8 @@ public sealed class GameSimulation
         {
             dungeonMutated = ApplyDungeonMutations(snapshot.DungeonMutations);
         }
+
+        UpdateNpcPartyLeader();
 
         return dungeonMutated;
     }
@@ -2533,6 +2724,7 @@ public sealed class GameSimulation
             }
         }
 
+        UpdateNpcPartyLeader();
         Rect2? sharedScreenBounds = ComputeSharedScreenBounds(_heroes);
 
         for (int i = 0; i < MaxPlayers; i++)
@@ -4065,6 +4257,8 @@ public sealed class GameSimulation
             Direction: Vector2.Zero,
             Value: ExitedHeroCount,
             HeroClass: hero.HeroClass));
+
+        UpdateNpcPartyLeader();
     }
 
     private void TryCompletePendingFloorExit(int triggerSlot)

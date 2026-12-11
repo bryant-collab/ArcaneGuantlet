@@ -555,13 +555,14 @@ public partial class GameRoot : Node3D
         float dt = (float)clampedDelta;
 
         _livingHeroPositions.Clear();
+        int npcLeaderSlot = Simulation.HasActiveNpcPartyLeader ? Simulation.NpcPartyLeaderSlot : -1;
         for (int i = 0; i < Simulation.Heroes.Count; i++)
         {
             SimHeroState slotHero = Simulation.Heroes[i];
             HeroController? controller = _heroControllers[i];
             controller?.SyncFromSimulation(slotHero, alpha, dt);
 
-            if (slotHero.IsInPlay)
+            if (slotHero.IsInPlay && (npcLeaderSlot < 0 || i == npcLeaderSlot))
             {
                 Vector2 interpPos = slotHero.PrevPosition.Lerp(slotHero.Position, alpha);
                 _livingHeroPositions.Add(new Vector3(interpPos.X, 0.0f, interpPos.Y));
@@ -917,6 +918,7 @@ public partial class GameRoot : Node3D
         }
 
         _livingHeroPositions.Clear();
+        int npcLeaderSlot = Simulation.HasActiveNpcPartyLeader ? Simulation.NpcPartyLeaderSlot : -1;
         for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
         {
             SimHeroState hero = Simulation.Heroes[slot];
@@ -927,7 +929,7 @@ public partial class GameRoot : Node3D
                 controller.SyncFromSimulation(hero, alpha: 1.0f, delta: 0.0f);
             }
 
-            if (hero.IsInPlay)
+            if (hero.IsInPlay && (npcLeaderSlot < 0 || slot == npcLeaderSlot))
             {
                 _livingHeroPositions.Add(new Vector3(hero.Position.X, 0.0f, hero.Position.Y));
             }
@@ -1567,10 +1569,11 @@ public partial class GameRoot : Node3D
 
         Camera.RoomBounds = Simulation.PlayableBounds;
         _livingHeroPositions.Clear();
+        int npcLeaderSlot = Simulation.HasActiveNpcPartyLeader ? Simulation.NpcPartyLeaderSlot : -1;
         for (int h = 0; h < Simulation.Heroes.Count; h++)
         {
             SimHeroState hero = Simulation.Heroes[h];
-            if (hero.IsInPlay)
+            if (hero.IsInPlay && (npcLeaderSlot < 0 || h == npcLeaderSlot))
             {
                 _livingHeroPositions.Add(new Vector3(hero.Position.X, 0.0f, hero.Position.Y));
             }
@@ -1702,10 +1705,11 @@ public partial class GameRoot : Node3D
                 }
 
                 _livingHeroPositions.Clear();
+                int snapNpcLeaderSlot = Simulation.HasActiveNpcPartyLeader ? Simulation.NpcPartyLeaderSlot : -1;
                 for (int i = 0; i < Simulation.Heroes.Count; i++)
                 {
                     SimHeroState h = Simulation.Heroes[i];
-                    if (h.IsInPlay)
+                    if (h.IsInPlay && (snapNpcLeaderSlot < 0 || i == snapNpcLeaderSlot))
                     {
                         _livingHeroPositions.Add(new Vector3(h.Position.X, 0.0f, h.Position.Y));
                     }
@@ -1720,13 +1724,14 @@ public partial class GameRoot : Node3D
         }
 
         _livingHeroPositions.Clear();
+        int clientNpcLeaderSlot = Simulation.HasActiveNpcPartyLeader ? Simulation.NpcPartyLeaderSlot : -1;
         for (int i = 0; i < Simulation.Heroes.Count; i++)
         {
             SimHeroState slotHero = Simulation.Heroes[i];
             HeroController? controller = _heroControllers[i];
             controller?.SyncFromSimulation(slotHero, alpha: 1.0f, dt);
 
-            if (slotHero.IsInPlay)
+            if (slotHero.IsInPlay && (clientNpcLeaderSlot < 0 || i == clientNpcLeaderSlot))
             {
                 _livingHeroPositions.Add(new Vector3(slotHero.Position.X, 0.0f, slotHero.Position.Y));
             }
