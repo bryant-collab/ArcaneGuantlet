@@ -879,7 +879,7 @@ public partial class GameRoot : Node3D
             PlayerSlotConfig slotCfg = _activeMatchConfig.Slots[slot];
             if (slotCfg.Occupied)
             {
-                Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass);
+                Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass, isNpc: slotCfg.IsNpc);
                 _playerNames[slot] = MatchConfig.SanitizeDisplayName(slotCfg.DisplayName);
                 spawnedAny = true;
             }
@@ -1790,7 +1790,7 @@ public partial class GameRoot : Node3D
             PlayerSlotConfig slotCfg = _activeMatchConfig.Slots[slot];
             if (slotCfg.Occupied)
             {
-                Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass);
+                Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass, isNpc: slotCfg.IsNpc);
                 _playerNames[slot] = MatchConfig.SanitizeDisplayName(slotCfg.DisplayName);
             }
             else
@@ -1888,6 +1888,7 @@ public partial class GameRoot : Node3D
         for (int i = 0; i < GameSimulation.MaxPlayers && i < roster.Length; i++)
         {
             _playerNames[i] = roster[i].Occupied ? roster[i].DisplayName : string.Empty;
+            Simulation?.SetHeroIsNpc(i, roster[i].Occupied && roster[i].IsNpc);
         }
 
         Hud?.SetPlayerNames(_playerNames);

@@ -144,6 +144,7 @@ public sealed class SimHeroState
 
     public int SlotIndex { get; }
     public bool IsActive { get; internal set; }
+    public bool IsNpc { get; internal set; }
     public bool IsAlive { get; internal set; }
     /// <summary>True when this hero has entered the floor exit and is waiting off-map for teammates.</summary>
     public bool HasReachedExit { get; internal set; }
@@ -731,10 +732,11 @@ public sealed class GameSimulation
     public SimHeroState SpawnHero(
         int slot,
         Vector2 startPosition,
-        HeroClass heroClass = HeroClass.Grokk)
+        HeroClass heroClass = HeroClass.Grokk,
+        bool isNpc = false)
     {
         HeroProfile profile = HeroData.GetProfile(heroClass);
-        return SpawnHero(slot, startPosition, heroClass, profile.MoveSpeedUnits, profile.CollisionRadius);
+        return SpawnHero(slot, startPosition, heroClass, profile.MoveSpeedUnits, profile.CollisionRadius, isNpc);
     }
 
     /// <summary>
@@ -745,7 +747,8 @@ public sealed class GameSimulation
         Vector2 startPosition,
         HeroClass heroClass,
         float moveSpeed,
-        float collisionRadius)
+        float collisionRadius,
+        bool isNpc = false)
     {
         ValidateSlot(slot);
 
@@ -756,6 +759,7 @@ public sealed class GameSimulation
 
         SimHeroState hero = _heroes[slot];
         hero.IsActive = true;
+        hero.IsNpc = isNpc;
         hero.IsAlive = hero.IsActive;
         hero.HasReachedExit = false;
         hero.HeroClass = heroClass;
@@ -845,6 +849,15 @@ public sealed class GameSimulation
     }
 
     /// <summary>
+    /// Updates whether the hero in <paramref name="slot"/> is controlled by an NPC teammate.
+    /// </summary>
+    public void SetHeroIsNpc(int slot, bool isNpc)
+    {
+        ValidateSlot(slot);
+        _heroes[slot].IsNpc = isNpc;
+    }
+
+    /// <summary>
     /// Deactivates a hero slot cleanly.
     /// </summary>
     public void DespawnHero(int slot)
@@ -852,6 +865,7 @@ public sealed class GameSimulation
         ValidateSlot(slot);
         SimHeroState hero = _heroes[slot];
         hero.IsActive = false;
+        hero.IsNpc = false;
         hero.IsAlive = false;
         hero.HasReachedExit = false;
         hero.IsDisconnectedHold = false;
@@ -1358,6 +1372,7 @@ public sealed class GameSimulation
             hero.IsActive = hs.IsOccupied;
             if (!hs.IsOccupied)
             {
+                hero.IsNpc = false;
                 hero.IsAlive = false;
                 hero.HasReachedExit = false;
                 hero.IsDisconnectedHold = false;
@@ -1567,14 +1582,45 @@ public sealed class GameSimulation
     }
 
     /// <summary>
-    /// Consumes one carried Bone Key from an active living hero (used by Phase 5 dungeon doors).
+    /// Consumes one carried Bone Key for an active living hero (used by Phase 5 dungeon doors).
+    /// When a human hero unlocks a door, keys held by active living NPC teammates are drawn
+    /// first before consuming the human hero's own keys.
     /// Returns true if a key was consumed.
     /// </summary>
     public bool TryConsumeKey(int slot)
     {
         ValidateSlot(slot);
         SimHeroState hero = _heroes[slot];
-        if (!hero.IsInPlay || hero.Keys <= 0)
+        if (!hero.IsInPlay)
+        {
+            return false;
+        }
+
+        if (!hero.IsNpc)
+        {
+            SimHeroState? donorNpc = null;
+            for (int i = 0; i < MaxPlayers; i++)
+            {
+                SimHeroState candidate = _heroes[i];
+                if (!candidate.IsActive || !candidate.IsAlive || !candidate.IsNpc || candidate.Keys <= 0)
+                {
+                    continue;
+                }
+
+                if (donorNpc == null || candidate.Keys > donorNpc.Keys)
+                {
+                    donorNpc = candidate;
+                }
+            }
+
+            if (donorNpc != null)
+            {
+                donorNpc.Keys--;
+                return true;
+            }
+        }
+
+        if (hero.Keys <= 0)
         {
             return false;
         }
