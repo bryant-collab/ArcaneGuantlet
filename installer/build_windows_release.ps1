@@ -4,10 +4,10 @@
     the Inno Setup 7 Windows installer.
 
 .EXAMPLE
-    .\installer\build_windows_release.ps1 -Version 0.1.0
+    .\installer\build_windows_release.ps1 -Version 0.1.1
 #>
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.1",
     [string]$GodotExe = "D:\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64_console.exe",
     [string]$IsccExe = "C:\Program Files\Inno Setup 7\ISCC.exe",
     [switch]$SkipExport

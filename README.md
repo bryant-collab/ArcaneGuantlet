@@ -10,7 +10,7 @@ Download the latest Windows installer (`ArcaneGauntlet-Setup-*-win64.exe`) from 
 
 ### Installation
 
-1. Download `ArcaneGauntlet-Setup-0.1.0-win64.exe` from the [latest release](https://github.com/bryant-collab/ArcaneGuantlet/releases/latest).
+1. Download `ArcaneGauntlet-Setup-0.1.1-win64.exe` from the [latest release](https://github.com/bryant-collab/ArcaneGuantlet/releases/latest).
 2. Run the installer and follow the setup wizard.
    - *Note:* Because this is an unsigned indie release, Windows SmartScreen may show a **"Windows protected your PC"** prompt. Click **More info → Run anyway** to proceed.
 3. Launch **Arcane Gauntlet** from the Start Menu or Desktop shortcut.
@@ -43,6 +43,6 @@ The Windows installer automatically checks for the Vulkan graphics runtime (`vul
 
 ### Build Windows Installer
 ```powershell
-.\installer\build_windows_release.ps1 -Version 0.1.0
+.\installer\build_windows_release.ps1 -Version 0.1.1
 ```
-The compiled installer is output to `dist\ArcaneGauntlet-Setup-0.1.0-win64.exe`.
+The compiled installer is output to `dist\ArcaneGauntlet-Setup-0.1.1-win64.exe`.
