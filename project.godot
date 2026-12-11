@@ -13,6 +13,8 @@ config_version=5
 config/name="Arcane Gauntlet"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.7", "C#", "Forward Plus")
+config/icon="res://assets/icons/ArcaneGauntlet.png"
+config/windows_native_icon="res://assets/icons/ArcaneGauntlet.ico"
 
 [display]
 

@@ -19,3 +19,7 @@ obj/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Release build & installer outputs
+build/
+dist/
