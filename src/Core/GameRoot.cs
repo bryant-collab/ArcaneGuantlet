@@ -319,6 +319,10 @@ public partial class GameRoot : Node3D
         AddChild(Hud);
         Hud.SetKeybindStore(Keybinds);
 
+        AimAssistOverlay aimAssist = new() { Name = "AimAssistOverlay" };
+        aimAssist.Initialize(this, DisplaySettings);
+        AddChild(aimAssist);
+
         _menuLayer = new CanvasLayer { Name = "MenuLayer", Layer = 20 };
         AddChild(_menuLayer);
 

@@ -62,7 +62,16 @@ public sealed class DisplaySettingsStore
     public DisplayWindowMode WindowMode { get; private set; } = DefaultWindowMode;
     public ResolutionOption Resolution { get; private set; } = new(DefaultWidth, DefaultHeight);
 
+    public bool ShowCombatReticle { get; private set; } = true;
+    public bool ShowAimChevron { get; private set; } = true;
+    public bool ShowAimTether { get; private set; } = true;
+
     public event Action? Changed;
+
+    /// <summary>
+    /// Raised when any local-only aim clarity option (reticle, chevron, tether) changes.
+    /// </summary>
+    public event Action? AimAssistChanged;
 
     public DisplaySettingsStore(string filePath = DefaultFilePath)
     {
@@ -149,6 +158,23 @@ public sealed class DisplaySettingsStore
     }
 
     /// <summary>
+    /// Updates the local-only aim clarity options and persists them. Applied immediately.
+    /// </summary>
+    public void SetAimAssist(bool combatReticle, bool aimChevron, bool aimTether)
+    {
+        if (ShowCombatReticle == combatReticle && ShowAimChevron == aimChevron && ShowAimTether == aimTether)
+        {
+            return;
+        }
+
+        ShowCombatReticle = combatReticle;
+        ShowAimChevron = aimChevron;
+        ShowAimTether = aimTether;
+        Save();
+        AimAssistChanged?.Invoke();
+    }
+
+    /// <summary>
     /// Restores default display settings (1280×720 Windowed), applies them, and persists to disk.
     /// </summary>
     public void ResetToDefaults(bool applyImmediately = true)
@@ -163,6 +189,9 @@ public sealed class DisplaySettingsStore
     {
         WindowMode = DefaultWindowMode;
         Resolution = new ResolutionOption(DefaultWidth, DefaultHeight);
+        ShowCombatReticle = true;
+        ShowAimChevron = true;
+        ShowAimTether = true;
 
         if (!FileAccess.FileExists(FilePath))
         {
@@ -194,6 +223,9 @@ public sealed class DisplaySettingsStore
                 ? loaded.WindowMode
                 : DefaultWindowMode;
             Resolution = SanitizeResolution(new ResolutionOption(loaded.Width, loaded.Height));
+            ShowCombatReticle = loaded.ShowCombatReticle;
+            ShowAimChevron = loaded.ShowAimChevron;
+            ShowAimTether = loaded.ShowAimTether;
         }
         catch (Exception ex)
         {
@@ -224,6 +256,9 @@ public sealed class DisplaySettingsStore
                 WindowMode = WindowMode,
                 Width = Resolution.Width,
                 Height = Resolution.Height,
+                ShowCombatReticle = ShowCombatReticle,
+                ShowAimChevron = ShowAimChevron,
+                ShowAimTether = ShowAimTether,
             };
 
             string json = JsonSerializer.Serialize(payload, SerializerOptions);
@@ -311,5 +346,8 @@ public sealed class DisplaySettingsStore
         public DisplayWindowMode WindowMode { get; set; } = DefaultWindowMode;
         public int Width { get; set; } = DefaultWidth;
         public int Height { get; set; } = DefaultHeight;
+        public bool ShowCombatReticle { get; set; } = true;
+        public bool ShowAimChevron { get; set; } = true;
+        public bool ShowAimTether { get; set; } = true;
     }
 }

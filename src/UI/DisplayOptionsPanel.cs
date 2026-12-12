@@ -25,6 +25,9 @@ public partial class DisplayOptionsPanel : VBoxContainer
     private Label? _modeNoteLabel;
     private Label? _statusLabel;
     private Button? _applyButton;
+    private CheckButton? _reticleToggle;
+    private CheckButton? _chevronToggle;
+    private CheckButton? _tetherToggle;
     private Button? _resetButton;
 
     private static readonly Color PanelRecessed = new(0.075f, 0.070f, 0.098f, 0.96f);
@@ -46,6 +49,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
     public override void _ExitTree()
     {
         _store.Changed -= OnStoreChanged;
+        _store.AimAssistChanged -= RefreshAimToggles;
     }
 
     public void SetDisplaySettingsStore(DisplaySettingsStore store)
@@ -58,8 +62,10 @@ public partial class DisplayOptionsPanel : VBoxContainer
         }
 
         _store.Changed -= OnStoreChanged;
+        _store.AimAssistChanged -= RefreshAimToggles;
         _store = store;
         _store.Changed += OnStoreChanged;
+        _store.AimAssistChanged += RefreshAimToggles;
         SyncFromStore();
     }
 
@@ -72,7 +78,73 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _pendingResolution = _store.Resolution;
         PopulateResolutions();
         RefreshControls();
+        RefreshAimToggles();
         SetStatus(FormatActiveSummary(), isHighlight: false);
+    }
+
+    private void RefreshAimToggles()
+    {
+        _suppressUiEvents = true;
+        _reticleToggle?.SetPressedNoSignal(_store.ShowCombatReticle);
+        _chevronToggle?.SetPressedNoSignal(_store.ShowAimChevron);
+        _tetherToggle?.SetPressedNoSignal(_store.ShowAimTether);
+        _suppressUiEvents = false;
+    }
+
+    private void OnAimToggleChanged(bool _)
+    {
+        if (_suppressUiEvents)
+        {
+            return;
+        }
+
+        _store.SetAimAssist(
+            _reticleToggle?.ButtonPressed ?? true,
+            _chevronToggle?.ButtonPressed ?? true,
+            _tetherToggle?.ButtonPressed ?? true);
+    }
+
+    private CheckButton AddAimToggleRow(string title, string subtitle)
+    {
+        PanelContainer rowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 12);
+        AddChild(rowPanel);
+
+        HBoxContainer row = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        row.AddThemeConstantOverride("separation", 14);
+        rowPanel.AddChild(row);
+
+        VBoxContainer textCol = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        textCol.AddThemeConstantOverride("separation", 2);
+        row.AddChild(textCol);
+
+        Label titleLabel = new() { Text = title };
+        titleLabel.AddThemeFontSizeOverride("font_size", 15);
+        titleLabel.AddThemeColorOverride("font_color", TextParchment);
+        textCol.AddChild(titleLabel);
+
+        Label subtitleLabel = new()
+        {
+            Text = subtitle,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        subtitleLabel.AddThemeFontSizeOverride("font_size", 12);
+        subtitleLabel.AddThemeColorOverride("font_color", TextMuted);
+        textCol.AddChild(subtitleLabel);
+
+        CheckButton toggle = new()
+        {
+            ButtonPressed = true,
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+            FocusMode = FocusModeEnum.None,
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+        };
+        toggle.Toggled += OnAimToggleChanged;
+        row.AddChild(toggle);
+        return toggle;
     }
 
     private void BuildUi()
@@ -168,6 +240,11 @@ public partial class DisplayOptionsPanel : VBoxContainer
         StyleOptionButton(_resolutionDropdown);
         _resolutionDropdown.ItemSelected += OnResolutionItemSelected;
         resRow.AddChild(_resolutionDropdown);
+
+        // Aim clarity toggles (applied immediately, local-only visuals)
+        _reticleToggle = AddAimToggleRow("COMBAT RETICLE", "High-contrast custom crosshair replaces the system cursor during gameplay.");
+        _chevronToggle = AddAimToggleRow("AIM CHEVRON", "Directional marker on your hero's ground ring that points where you aim.");
+        _tetherToggle = AddAimToggleRow("AIM TETHER", "Faint dotted line from your hero to the cursor.");
 
         // Status line
         _statusLabel = new Label
