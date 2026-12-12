@@ -25,6 +25,9 @@ public partial class LobbyScreen : Control
     /// <summary>Phase 7 ENet hook: emitted when the host toggles Friendly Fire.</summary>
     public event Action<bool>? FriendlyFireChanged;
 
+    /// <summary>Host-only hook: emitted when the host changes match difficulty.</summary>
+    public event Action<GameDifficulty, float>? DifficultyChanged;
+
     /// <summary>Phase 7 ENet hook: emitted when the user switches between Host Lobby (true) and Join Game (false).</summary>
     public event Action<bool>? ModeChanged;
 
@@ -48,6 +51,9 @@ public partial class LobbyScreen : Control
 
     private LineEdit? _displayNameInput;
     private CheckButton? _friendlyFireToggle;
+    private OptionButton? _difficultyDropdown;
+    private bool _suppressDifficultySignal;
+    private SpinBox? _customSpawnRateSpin;
     private CheckButton? _readyToggle;
 
     private Control? _hostNetworkPanel;
@@ -208,6 +214,13 @@ public partial class LobbyScreen : Control
         }
     }
 
+    public void SetDifficulty(GameDifficulty difficulty, float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
+    {
+        _config.Difficulty = difficulty;
+        _config.CustomSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(customSpawnRate);
+        SyncDifficultyDropdown();
+    }
+
     public void SetHostServerReady(bool isReady)
     {
         _hostServerReady = isReady;
@@ -281,6 +294,8 @@ public partial class LobbyScreen : Control
 
         _config.LocalSlot = Math.Clamp(synced.LocalSlot, 0, GameSimulation.MaxPlayers - 1);
         _config.FriendlyFireEnabled = synced.FriendlyFireEnabled;
+        _config.Difficulty = synced.Difficulty;
+        _config.CustomSpawnRate = synced.CustomSpawnRate;
 
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
@@ -787,9 +802,62 @@ public partial class LobbyScreen : Control
         _connectionStatusLabel.AddThemeColorOverride("font_color", TextMuted);
         joinBox.AddChild(_connectionStatusLabel);
 
-        // Friendly Fire toggle (host-controlled)
+        // Friendly Fire & Difficulty options (host-controlled)
         HSeparator sep = new();
         vbox.AddChild(sep);
+
+        HBoxContainer difficultyRow = new();
+        difficultyRow.AddThemeConstantOverride("separation", 8);
+        vbox.AddChild(difficultyRow);
+
+        Label difficultyLabel = new()
+        {
+            Text = "DIFFICULTY",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        difficultyLabel.AddThemeFontSizeOverride("font_size", 13);
+        difficultyLabel.AddThemeColorOverride("font_color", TextGold);
+        difficultyRow.AddChild(difficultyLabel);
+
+        _difficultyDropdown = new OptionButton
+        {
+            CustomMinimumSize = new Vector2(150, 32),
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        _difficultyDropdown.AddItem("Easy", (int)GameDifficulty.Easy);
+        _difficultyDropdown.AddItem("Normal", (int)GameDifficulty.Normal);
+        _difficultyDropdown.AddItem("Hard", (int)GameDifficulty.Hard);
+        _difficultyDropdown.AddItem("Hardcore", (int)GameDifficulty.Hardcore);
+        _difficultyDropdown.AddItem("Custom", (int)GameDifficulty.Custom);
+        _difficultyDropdown.AddThemeFontSizeOverride("font_size", 13);
+        _difficultyDropdown.AddThemeColorOverride("font_color", TextParchment);
+        _difficultyDropdown.AddThemeColorOverride("font_hover_color", Colors.White);
+        _difficultyDropdown.AddThemeStyleboxOverride("normal", CreateStyleBox(PanelRecessed, BorderBronze, 1, 10, 4));
+        _difficultyDropdown.AddThemeStyleboxOverride("hover", CreateStyleBox(new Color(0.18f, 0.16f, 0.23f, 1.0f), BorderGold, 1, 10, 4));
+        _difficultyDropdown.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderGold, 1, 10, 4));
+        _difficultyDropdown.AddThemeStyleboxOverride("disabled", CreateStyleBox(new Color(0.07f, 0.065f, 0.09f, 0.75f), BorderMuted, 1, 10, 4));
+        PopupMenu diffPopup = _difficultyDropdown.GetPopup();
+        diffPopup.AddThemeFontSizeOverride("font_size", 13);
+        diffPopup.AddThemeColorOverride("font_color", TextParchment);
+        diffPopup.AddThemeColorOverride("font_hover_color", TextGold);
+        diffPopup.AddThemeStyleboxOverride("panel", CreateStyleBox(PanelRecessed, BorderGold, 2, 6, 6));
+        _difficultyDropdown.ItemSelected += OnDifficultyItemSelected;
+        difficultyRow.AddChild(_difficultyDropdown);
+
+        _customSpawnRateSpin = new SpinBox
+        {
+            MinValue = GameplaySettingsStore.MinCustomSpawnRate,
+            MaxValue = GameplaySettingsStore.MaxCustomSpawnRate,
+            Step = 0.1,
+            Value = GameplaySettingsStore.DefaultCustomSpawnRate,
+            Suffix = "x",
+            CustomMinimumSize = new Vector2(100, 32),
+            TooltipText = "Custom spawn rate multiplier (0.1 - 100)",
+            Visible = false,
+        };
+        _customSpawnRateSpin.ValueChanged += OnCustomSpawnRateChanged;
+        difficultyRow.AddChild(_customSpawnRateSpin);
 
         _friendlyFireToggle = new CheckButton
         {
@@ -952,6 +1020,12 @@ public partial class LobbyScreen : Control
             _friendlyFireToggle.SetPressedNoSignal(_config.FriendlyFireEnabled);
             _friendlyFireToggle.Disabled = !_config.IsHost || !_config.IsOnlineCoop;
             _friendlyFireToggle.Visible = _config.IsOnlineCoop;
+        }
+
+        if (_difficultyDropdown != null)
+        {
+            SyncDifficultyDropdown();
+            _difficultyDropdown.Disabled = _config.IsOnlineCoop && !_config.IsHost;
         }
 
         if (_readyToggle != null)
@@ -1140,6 +1214,70 @@ public partial class LobbyScreen : Control
     {
         _config.FriendlyFireEnabled = enabled;
         FriendlyFireChanged?.Invoke(enabled);
+    }
+
+    private void OnDifficultyItemSelected(long index)
+    {
+        if (_suppressDifficultySignal || _difficultyDropdown == null)
+        {
+            return;
+        }
+
+        int id = _difficultyDropdown.GetItemId((int)index);
+        GameDifficulty selected = GameplaySettingsStore.SanitizeDifficulty((byte)Math.Clamp(id, 0, byte.MaxValue));
+        _config.Difficulty = selected;
+        _difficultyDropdown.TooltipText = GameplaySettingsStore.GetDescription(selected, _config.CustomSpawnRate);
+        UpdateCustomSpawnRateVisibility();
+        DifficultyChanged?.Invoke(selected, _config.CustomSpawnRate);
+    }
+
+    private void OnCustomSpawnRateChanged(double value)
+    {
+        if (_suppressDifficultySignal)
+        {
+            return;
+        }
+
+        _config.CustomSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate((float)value);
+        if (_difficultyDropdown != null)
+        {
+            _difficultyDropdown.TooltipText = GameplaySettingsStore.GetDescription(_config.Difficulty, _config.CustomSpawnRate);
+        }
+
+        DifficultyChanged?.Invoke(_config.Difficulty, _config.CustomSpawnRate);
+    }
+
+    private void UpdateCustomSpawnRateVisibility()
+    {
+        if (_customSpawnRateSpin != null)
+        {
+            _customSpawnRateSpin.Visible = _config.Difficulty == GameDifficulty.Custom;
+        }
+    }
+
+    private void SyncDifficultyDropdown()
+    {
+        if (_difficultyDropdown == null)
+        {
+            return;
+        }
+
+        _suppressDifficultySignal = true;
+        int idx = _difficultyDropdown.GetItemIndex((int)_config.Difficulty);
+        if (idx >= 0)
+        {
+            _difficultyDropdown.Select(idx);
+        }
+
+        _difficultyDropdown.TooltipText = GameplaySettingsStore.GetDescription(_config.Difficulty, _config.CustomSpawnRate);
+        if (_customSpawnRateSpin != null)
+        {
+            _customSpawnRateSpin.SetValueNoSignal(_config.CustomSpawnRate);
+            _customSpawnRateSpin.Editable = !(_config.IsOnlineCoop && !_config.IsHost);
+        }
+
+        UpdateCustomSpawnRateVisibility();
+        _suppressDifficultySignal = false;
     }
 
     private void OnReadyToggled(bool ready)

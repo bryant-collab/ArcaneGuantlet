@@ -400,11 +400,13 @@ public sealed class GeneratorSystem
         DeterministicRng rng,
         DungeonMap? dungeonMap = null,
         IReadOnlyList<SimHeroState>? heroes = null,
-        int playerCount = 1)
+        int playerCount = 1,
+        GameDifficulty difficulty = GameDifficulty.Normal,
+        float customSpawnRate = 1.0f)
     {
         float dt = float.IsFinite(fixedDelta) ? MathF.Max(0.0f, fixedDelta) : 0.0f;
         int maxActiveEnemies = MultiplayerBalance.GetMaxActiveEnemies(playerCount);
-        float spawnRateMult = MultiplayerBalance.GetGeneratorSpawnRateMultiplier(playerCount);
+        float spawnRateMult = MultiplayerBalance.GetGeneratorSpawnRateMultiplier(playerCount, difficulty, customSpawnRate);
         const float activationRadiusSq = MultiplayerBalance.GeneratorActivationRadius * MultiplayerBalance.GeneratorActivationRadius;
 
         for (int i = 0; i < _generators.Count; i++)

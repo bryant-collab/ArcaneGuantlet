@@ -57,6 +57,8 @@ public sealed class MatchConfig
     public string HostAddress { get; set; } = string.Empty;
     public int HostPort { get; set; } = DefaultPort;
     public bool FriendlyFireEnabled { get; set; }
+    public GameDifficulty Difficulty { get; set; } = GameplaySettingsStore.DefaultDifficulty;
+    public float CustomSpawnRate { get; set; } = GameplaySettingsStore.DefaultCustomSpawnRate;
     public ulong Seed { get; set; }
     public int LocalSlot { get; set; }
     public PlayerSlotConfig[] Slots { get; }
@@ -125,6 +127,8 @@ public sealed class MatchConfig
             HostAddress = HostAddress,
             HostPort = HostPort,
             FriendlyFireEnabled = FriendlyFireEnabled,
+            Difficulty = Difficulty,
+            CustomSpawnRate = CustomSpawnRate,
             Seed = Seed,
             LocalSlot = LocalSlot,
         };
@@ -137,7 +141,12 @@ public sealed class MatchConfig
         return copy;
     }
 
-    public static MatchConfig CreateSolo(string? displayName, HeroClass heroClass, ulong? seed = null)
+    public static MatchConfig CreateSolo(
+        string? displayName,
+        HeroClass heroClass,
+        ulong? seed = null,
+        GameDifficulty difficulty = GameplaySettingsStore.DefaultDifficulty,
+        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
     {
         MatchConfig config = new()
         {
@@ -145,6 +154,8 @@ public sealed class MatchConfig
             IsHost = true,
             JoinCode = string.Empty,
             FriendlyFireEnabled = false,
+            Difficulty = difficulty,
+            CustomSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(customSpawnRate),
             Seed = seed ?? GenerateRandomSeed(),
             LocalSlot = 0,
         };
@@ -164,7 +175,9 @@ public sealed class MatchConfig
         HeroClass heroClass,
         string? joinCode = null,
         bool friendlyFireEnabled = false,
-        ulong? seed = null)
+        ulong? seed = null,
+        GameDifficulty difficulty = GameplaySettingsStore.DefaultDifficulty,
+        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
     {
         MatchConfig config = new()
         {
@@ -172,6 +185,8 @@ public sealed class MatchConfig
             IsHost = true,
             JoinCode = string.IsNullOrWhiteSpace(joinCode) ? GeneratePlaceholderJoinCode() : joinCode.Trim().ToUpperInvariant(),
             FriendlyFireEnabled = friendlyFireEnabled,
+            Difficulty = difficulty,
+            CustomSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(customSpawnRate),
             Seed = seed ?? GenerateRandomSeed(),
             LocalSlot = 0,
         };

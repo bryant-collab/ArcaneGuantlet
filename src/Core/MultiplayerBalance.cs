@@ -25,25 +25,8 @@ public static class MultiplayerBalance
 
     public static float GetEnemyHealthMultiplier(EnemyKind kind, int playerCount)
     {
-        int count = ClampPlayerCount(playerCount);
-        if (kind == EnemyKind.BoneDragon)
-        {
-            return count switch
-            {
-                2 => 1.80f,
-                3 => 2.60f,
-                4 => 3.40f,
-                _ => 1.00f,
-            };
-        }
-
-        return count switch
-        {
-            2 => 1.50f,
-            3 => 2.00f,
-            4 => 2.50f,
-            _ => 1.00f,
-        };
+        // Multiplayer uses the same enemy health as single player across all difficulties.
+        return 1.00f;
     }
 
     public static float GetReaperDrainCapMultiplier(int playerCount)
@@ -68,15 +51,30 @@ public static class MultiplayerBalance
         };
     }
 
-    public static float GetGeneratorSpawnRateMultiplier(int playerCount)
+    public static float GetDifficultySpawnRateMultiplier(GameDifficulty difficulty, float customSpawnRate = 1.0f)
     {
-        return ClampPlayerCount(playerCount) switch
+        return difficulty switch
+        {
+            GameDifficulty.Easy => 0.65f,
+            GameDifficulty.Normal => 1.00f,
+            GameDifficulty.Hard => 2.00f,
+            GameDifficulty.Hardcore => 2.00f,
+            GameDifficulty.Custom => GameplaySettingsStore.SanitizeCustomSpawnRate(customSpawnRate),
+            _ => 1.00f,
+        };
+    }
+
+    public static float GetGeneratorSpawnRateMultiplier(int playerCount, GameDifficulty difficulty = GameDifficulty.Normal, float customSpawnRate = 1.0f)
+    {
+        float partyMult = ClampPlayerCount(playerCount) switch
         {
             2 => 1.15f,
             3 => 1.30f,
             4 => 1.45f,
             _ => 1.00f,
         };
+
+        return partyMult * GetDifficultySpawnRateMultiplier(difficulty, customSpawnRate);
     }
 
     public static int GetMaxActiveEnemies(int playerCount)

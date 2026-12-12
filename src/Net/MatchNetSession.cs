@@ -818,6 +818,7 @@ public sealed class MatchNetSession : IDisposable
         byte[] packet = NetProtocol.WriteDropInAccepted(
             runSeed: _simulation.RunSeed,
             friendlyFireEnabled: _simulation.FriendlyFireEnabled,
+            difficulty: _simulation.Difficulty,
             assignedLocalSlot: assignedSlot,
             isReconnect: isReconnect,
             floorNumber: _simulation.CurrentFloor,
@@ -825,7 +826,8 @@ public sealed class MatchNetSession : IDisposable
             treasureReturnFloor: _simulation.TreasureReturnFloor,
             treasureTimer: _simulation.TreasureRoomTimer,
             slots: _slots,
-            mutations: _scratchMutations);
+            mutations: _scratchMutations,
+            customSpawnRate: _simulation.CustomSpawnRate);
         _transport.SendReliable(peerId, packet);
     }
 

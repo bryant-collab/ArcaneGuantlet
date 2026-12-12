@@ -28,17 +28,32 @@ public partial class MainMenu : Control
     public HighScoreStore HighScoreStore { get; private set; } = new();
     public KeybindStore KeybindStore { get; private set; } = new();
     public DisplaySettingsStore DisplaySettingsStore { get; private set; } = new();
+    public GameplaySettingsStore GameplaySettingsStore { get; private set; } = new();
+
+    private enum OptionsTab : byte
+    {
+        Gameplay = 0,
+        Display = 1,
+        Keybinds = 2,
+    }
 
     private Control? _mainView;
     private Control? _soloView;
     private Control? _highScoresView;
     private Control? _optionsView;
+    private Control? _gameplayOptionsTabContent;
     private Control? _displayOptionsTabContent;
     private Control? _keybindsTabContent;
     private DisplayOptionsPanel? _displayOptionsPanel;
+    private Button? _gameplayTabButton;
     private Button? _displayTabButton;
     private Button? _keybindsTabButton;
     private Button? _resetKeybindsButton;
+    private readonly Dictionary<GameDifficulty, Button> _difficultyButtons = new();
+    private Label? _difficultyDescriptionLabel;
+    private HBoxContainer? _customSpawnRateRow;
+    private SpinBox? _customSpawnRateSpin;
+    private Label? _soloDifficultyLabel;
     private Label? _statusLabel;
     private Label? _footerLabel;
     private LineEdit? _soloNameInput;
@@ -82,7 +97,9 @@ public partial class MainMenu : Control
         HighScoreStore.Load();
         KeybindStore.Load();
         DisplaySettingsStore.Load();
+        GameplaySettingsStore.Load();
         KeybindStore.Changed += OnKeybindsChanged;
+        GameplaySettingsStore.Changed += OnGameplaySettingsChanged;
         BuildUi();
         ShowMainPanel();
     }
@@ -90,6 +107,7 @@ public partial class MainMenu : Control
     public override void _ExitTree()
     {
         KeybindStore.Changed -= OnKeybindsChanged;
+        GameplaySettingsStore.Changed -= OnGameplaySettingsChanged;
     }
 
     public override void _Input(InputEvent @event)
@@ -166,6 +184,21 @@ public partial class MainMenu : Control
         _displayOptionsPanel?.SetDisplaySettingsStore(store);
     }
 
+    public void SetGameplaySettingsStore(GameplaySettingsStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        if (ReferenceEquals(GameplaySettingsStore, store))
+        {
+            RefreshDifficultyUi();
+            return;
+        }
+
+        GameplaySettingsStore.Changed -= OnGameplaySettingsChanged;
+        GameplaySettingsStore = store;
+        GameplaySettingsStore.Changed += OnGameplaySettingsChanged;
+        RefreshDifficultyUi();
+    }
+
     public void RefreshHighScores(HighScoreStore? store = null)
     {
         if (store != null)
@@ -199,6 +232,7 @@ public partial class MainMenu : Control
         if (_highScoresView != null) _highScoresView.Visible = false;
         if (_optionsView != null) _optionsView.Visible = false;
         UpdateSoloHeroCardHighlights();
+        RefreshDifficultyUi();
         _soloNameInput?.GrabFocus();
     }
 
@@ -220,9 +254,10 @@ public partial class MainMenu : Control
     {
         CancelRebindCapture();
         _displayOptionsPanel?.SyncFromStore();
+        RefreshDifficultyUi();
         RefreshKeybindUi();
         SetKeybindHint("Click any binding slot to rebind (Keyboard or Mouse). Press ESC to cancel.", isHighlight: false);
-        SelectOptionsTab(openKeybindsTab);
+        SelectOptionsTab(openKeybindsTab ? OptionsTab.Keybinds : OptionsTab.Gameplay);
 
         if (_mainView != null) _mainView.Visible = false;
         if (_soloView != null) _soloView.Visible = false;
@@ -453,12 +488,19 @@ public partial class MainMenu : Control
         }
 
         // Bottom actions
-        HBoxContainer actionsRow = new()
-        {
-            Alignment = BoxContainer.AlignmentMode.End,
-        };
+        HBoxContainer actionsRow = new();
         actionsRow.AddThemeConstantOverride("separation", 14);
         vbox.AddChild(actionsRow);
+
+        _soloDifficultyLabel = new Label
+        {
+            Text = string.Empty,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _soloDifficultyLabel.AddThemeFontSizeOverride("font_size", 14);
+        _soloDifficultyLabel.AddThemeColorOverride("font_color", TextGold);
+        actionsRow.AddChild(_soloDifficultyLabel);
 
         Button backBtn = CreateStyledButton("BACK");
         backBtn.CustomMinimumSize = new Vector2(150, 44);
@@ -653,22 +695,135 @@ public partial class MainMenu : Control
         tabRow.AddThemeConstantOverride("separation", 10);
         vbox.AddChild(tabRow);
 
+        _gameplayTabButton = CreateOptionsTabButton("GAMEPLAY");
+        _gameplayTabButton.Pressed += () => SelectOptionsTab(OptionsTab.Gameplay);
+        tabRow.AddChild(_gameplayTabButton);
+
         _displayTabButton = CreateOptionsTabButton("DISPLAY");
-        _displayTabButton.Pressed += () => SelectOptionsTab(keybindsTab: false);
+        _displayTabButton.Pressed += () => SelectOptionsTab(OptionsTab.Display);
         tabRow.AddChild(_displayTabButton);
 
         _keybindsTabButton = CreateOptionsTabButton("CONTROLS & KEYBINDS");
-        _keybindsTabButton.Pressed += () => SelectOptionsTab(keybindsTab: true);
+        _keybindsTabButton.Pressed += () => SelectOptionsTab(OptionsTab.Keybinds);
         tabRow.AddChild(_keybindsTabButton);
 
         HSeparator topSep = new();
         vbox.AddChild(topSep);
+
+        // Tab 0: Gameplay Options (Difficulty)
+        VBoxContainer gameplayContainer = new()
+        {
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        gameplayContainer.AddThemeConstantOverride("separation", 14);
+        vbox.AddChild(gameplayContainer);
+
+        PanelContainer diffRowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 14);
+        gameplayContainer.AddChild(diffRowPanel);
+
+        VBoxContainer diffVBox = new();
+        diffVBox.AddThemeConstantOverride("separation", 12);
+        diffRowPanel.AddChild(diffVBox);
+
+        VBoxContainer diffHeader = new();
+        diffHeader.AddThemeConstantOverride("separation", 2);
+        diffVBox.AddChild(diffHeader);
+
+        Label diffTitle = new()
+        {
+            Text = "DIFFICULTY",
+        };
+        diffTitle.AddThemeFontSizeOverride("font_size", 16);
+        diffTitle.AddThemeColorOverride("font_color", TextParchment);
+        diffHeader.AddChild(diffTitle);
+
+        Label diffSubtitle = new()
+        {
+            Text = "Choose dungeon pacing and revival rules for Solo Quest and hosted Co-op runs.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        diffSubtitle.AddThemeFontSizeOverride("font_size", 12);
+        diffSubtitle.AddThemeColorOverride("font_color", TextMuted);
+        diffHeader.AddChild(diffSubtitle);
+
+        HBoxContainer diffButtonsRow = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        diffButtonsRow.AddThemeConstantOverride("separation", 10);
+        diffVBox.AddChild(diffButtonsRow);
+
+        _difficultyButtons.Clear();
+        GameDifficulty[] difficulties =
+        [
+            GameDifficulty.Easy,
+            GameDifficulty.Normal,
+            GameDifficulty.Hard,
+            GameDifficulty.Hardcore,
+            GameDifficulty.Custom,
+        ];
+        for (int i = 0; i < difficulties.Length; i++)
+        {
+            GameDifficulty diff = difficulties[i];
+            Button diffBtn = CreateOptionsTabButton(GameplaySettingsStore.GetDisplayName(diff).ToUpperInvariant());
+            diffBtn.CustomMinimumSize = new Vector2(0, 42);
+            diffBtn.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            diffBtn.Pressed += () => GameplaySettingsStore.SetDifficulty(diff);
+            diffButtonsRow.AddChild(diffBtn);
+            _difficultyButtons[diff] = diffBtn;
+        }
+
+        _difficultyDescriptionLabel = new Label
+        {
+            Text = string.Empty,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _difficultyDescriptionLabel.AddThemeFontSizeOverride("font_size", 14);
+        _difficultyDescriptionLabel.AddThemeColorOverride("font_color", TextGold);
+        diffVBox.AddChild(_difficultyDescriptionLabel);
+
+        _customSpawnRateRow = new HBoxContainer { Visible = false };
+        _customSpawnRateRow.AddThemeConstantOverride("separation", 10);
+        diffVBox.AddChild(_customSpawnRateRow);
+
+        Label customRateLabel = new() { Text = "SPAWN RATE (0.1 - 100, 1 = Normal)", VerticalAlignment = VerticalAlignment.Center };
+        customRateLabel.AddThemeFontSizeOverride("font_size", 14);
+        customRateLabel.AddThemeColorOverride("font_color", TextParchment);
+        _customSpawnRateRow.AddChild(customRateLabel);
+
+        _customSpawnRateSpin = new SpinBox
+        {
+            MinValue = GameplaySettingsStore.MinCustomSpawnRate,
+            MaxValue = GameplaySettingsStore.MaxCustomSpawnRate,
+            Step = 0.1,
+            Value = GameplaySettingsStore.CustomSpawnRate,
+            Suffix = "x",
+            CustomMinimumSize = new Vector2(130, 34),
+        };
+        _customSpawnRateSpin.ValueChanged += value => GameplaySettingsStore.SetCustomSpawnRate((float)value);
+        _customSpawnRateRow.AddChild(_customSpawnRateSpin);
+
+        PanelContainer mpNotePanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.45f), 1, 16, 10);
+        gameplayContainer.AddChild(mpNotePanel);
+
+        Label mpNoteLabel = new()
+        {
+            Text = "Multiplayer uses the same difficulty spawn-rate scaling and Hardcore no-revive rules, while keeping mob health identical to single player.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        mpNoteLabel.AddThemeFontSizeOverride("font_size", 12);
+        mpNoteLabel.AddThemeColorOverride("font_color", TextMuted);
+        mpNotePanel.AddChild(mpNoteLabel);
+
+        _gameplayOptionsTabContent = gameplayContainer;
 
         // Tab 1: Display Options
         VBoxContainer displayContainer = new()
         {
             SizeFlagsVertical = SizeFlags.ExpandFill,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
         };
         displayContainer.AddThemeConstantOverride("separation", 10);
         vbox.AddChild(displayContainer);
@@ -800,32 +955,108 @@ public partial class MainMenu : Control
         backBtn.Pressed += ShowMainPanel;
         footerRow.AddChild(backBtn);
 
+        RefreshDifficultyUi();
         RefreshKeybindUi();
-        SelectOptionsTab(keybindsTab: false);
+        SelectOptionsTab(OptionsTab.Gameplay);
         return card;
     }
 
-    private void SelectOptionsTab(bool keybindsTab)
+    private void SelectOptionsTab(OptionsTab tab)
     {
         CancelRebindCapture();
 
-        if (_displayOptionsTabContent != null) _displayOptionsTabContent.Visible = !keybindsTab;
-        if (_keybindsTabContent != null) _keybindsTabContent.Visible = keybindsTab;
-        if (_resetKeybindsButton != null) _resetKeybindsButton.Visible = keybindsTab;
+        bool isGameplay = tab == OptionsTab.Gameplay;
+        bool isDisplay = tab == OptionsTab.Display;
+        bool isKeybinds = tab == OptionsTab.Keybinds;
+
+        if (_gameplayOptionsTabContent != null) _gameplayOptionsTabContent.Visible = isGameplay;
+        if (_displayOptionsTabContent != null) _displayOptionsTabContent.Visible = isDisplay;
+        if (_keybindsTabContent != null) _keybindsTabContent.Visible = isKeybinds;
+        if (_resetKeybindsButton != null) _resetKeybindsButton.Visible = isKeybinds;
+
+        if (_gameplayTabButton != null)
+        {
+            ApplyOptionsTabButtonStyle(_gameplayTabButton, isActive: isGameplay);
+        }
 
         if (_displayTabButton != null)
         {
-            ApplyOptionsTabButtonStyle(_displayTabButton, isActive: !keybindsTab);
+            ApplyOptionsTabButtonStyle(_displayTabButton, isActive: isDisplay);
         }
 
         if (_keybindsTabButton != null)
         {
-            ApplyOptionsTabButtonStyle(_keybindsTabButton, isActive: keybindsTab);
+            ApplyOptionsTabButtonStyle(_keybindsTabButton, isActive: isKeybinds);
         }
 
-        if (!keybindsTab)
+        if (isGameplay)
+        {
+            RefreshDifficultyUi();
+        }
+        else if (isDisplay)
         {
             _displayOptionsPanel?.SyncFromStore();
+        }
+    }
+
+    private void OnGameplaySettingsChanged()
+    {
+        RefreshDifficultyUi();
+    }
+
+    private void RefreshDifficultyUi()
+    {
+        GameDifficulty active = GameplaySettingsStore.Difficulty;
+
+        foreach ((GameDifficulty diff, Button btn) in _difficultyButtons)
+        {
+            bool isSelected = diff == active;
+            if (isSelected && diff == GameDifficulty.Hardcore)
+            {
+                btn.AddThemeColorOverride("font_color", TextCrimson);
+                btn.AddThemeStyleboxOverride("normal", CreateStyleBox(new Color(0.28f, 0.08f, 0.09f, 1.0f), BorderCrimson, 2, 14, 6));
+                btn.AddThemeStyleboxOverride("hover", CreateStyleBox(new Color(0.36f, 0.11f, 0.12f, 1.0f), BorderGold, 2, 14, 6));
+                btn.AddThemeStyleboxOverride("pressed", CreateStyleBox(PanelRecessed, BorderCrimson, 2, 14, 6));
+                btn.AddThemeStyleboxOverride("focus", CreateStyleBox(new Color(0.36f, 0.11f, 0.12f, 1.0f), BorderGold, 2, 14, 6));
+            }
+            else
+            {
+                ApplyOptionsTabButtonStyle(btn, isActive: isSelected);
+            }
+        }
+
+        if (_difficultyDescriptionLabel != null)
+        {
+            _difficultyDescriptionLabel.Text = GameplaySettingsStore.GetDescription(active, GameplaySettingsStore.CustomSpawnRate);
+            _difficultyDescriptionLabel.AddThemeColorOverride(
+                "font_color",
+                active == GameDifficulty.Hardcore ? TextCrimson : TextGold);
+        }
+
+        if (_customSpawnRateRow != null)
+        {
+            _customSpawnRateRow.Visible = active == GameDifficulty.Custom;
+        }
+
+        if (_customSpawnRateSpin != null)
+        {
+            _customSpawnRateSpin.SetValueNoSignal(GameplaySettingsStore.CustomSpawnRate);
+        }
+
+        if (_soloDifficultyLabel != null)
+        {
+            string name = GameplaySettingsStore.GetDisplayName(active).ToUpperInvariant();
+            if (active == GameDifficulty.Custom)
+            {
+                name += $" ({GameplaySettingsStore.CustomSpawnRate:0.#}x)";
+            }
+
+            _soloDifficultyLabel.Text = active == GameDifficulty.Hardcore
+                ? $"DIFFICULTY: {name} (NO REVIVES)"
+                : $"DIFFICULTY: {name}";
+            _soloDifficultyLabel.AddThemeColorOverride(
+                "font_color",
+                active == GameDifficulty.Hardcore ? TextCrimson : TextGold);
         }
     }
 
@@ -1103,7 +1334,11 @@ public partial class MainMenu : Control
     private void OnStartSoloMatchPressed()
     {
         string displayName = MatchConfig.SanitizeDisplayName(_soloNameInput?.Text);
-        MatchConfig config = MatchConfig.CreateSolo(displayName, _selectedSoloHero);
+        MatchConfig config = MatchConfig.CreateSolo(
+            displayName,
+            _selectedSoloHero,
+            difficulty: GameplaySettingsStore.Difficulty,
+            customSpawnRate: GameplaySettingsStore.CustomSpawnRate);
         StartMatchRequested?.Invoke(config);
     }
 

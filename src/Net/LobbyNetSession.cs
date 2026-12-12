@@ -92,7 +92,9 @@ public sealed class LobbyNetSession : IDisposable
         HeroClass hostHero,
         bool friendlyFireEnabled,
         int port,
-        out string error)
+        out string error,
+        GameDifficulty difficulty = GameplaySettingsStore.DefaultDifficulty,
+        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
     {
         LeaveLobby(disconnectTransport: true);
 
@@ -110,6 +112,8 @@ public sealed class LobbyNetSession : IDisposable
         _config.HostAddress = UpnpHelper.GetBestLocalIPv4();
         _config.JoinCode = string.Empty;
         _config.FriendlyFireEnabled = friendlyFireEnabled;
+        _config.Difficulty = difficulty;
+        _config.CustomSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(customSpawnRate);
         _config.LocalSlot = 0;
 
         ResetAllSlots();
@@ -224,6 +228,19 @@ public sealed class LobbyNetSession : IDisposable
         LobbyStateChanged?.Invoke(_config.Clone());
     }
 
+    public void SetDifficulty(GameDifficulty difficulty, float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
+    {
+        if (!IsHost || IsMatchStarted)
+        {
+            return;
+        }
+
+        _config.Difficulty = difficulty;
+        _config.CustomSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(customSpawnRate);
+        BroadcastLobbyState();
+        LobbyStateChanged?.Invoke(_config.Clone());
+    }
+
     public bool TryAddNpcTeammate(int slotIndex, HeroClass? preferredHero = null)
     {
         if (!IsHost || IsMatchStarted || slotIndex <= 0 || slotIndex >= GameSimulation.MaxPlayers)
@@ -333,8 +350,10 @@ public sealed class LobbyNetSession : IDisposable
             byte[] startPacket = NetProtocol.WriteLobbyStartMatch(
                 _config.Seed,
                 _config.FriendlyFireEnabled,
+                _config.Difficulty,
                 assignedLocalSlot: pair.Value,
-                _config.Slots);
+                _config.Slots,
+                _config.CustomSpawnRate);
             _transport.SendReliable(pair.Key, startPacket);
         }
 
@@ -721,10 +740,12 @@ public sealed class LobbyNetSession : IDisposable
         switch (messageType)
         {
             case NetMessageType.LobbyStateSync:
-                if (NetProtocol.TryReadLobbyStateSync(data, out int assignedSlot, out bool friendlyFire, out PlayerSlotConfig[] slots))
+                if (NetProtocol.TryReadLobbyStateSync(data, out int assignedSlot, out bool friendlyFire, out GameDifficulty syncedDifficulty, out float syncedRate, out PlayerSlotConfig[] slots))
                 {
                     _config.LocalSlot = assignedSlot;
                     _config.FriendlyFireEnabled = friendlyFire;
+                    _config.Difficulty = syncedDifficulty;
+                    _config.CustomSpawnRate = syncedRate;
                     for (int i = 0; i < GameSimulation.MaxPlayers; i++)
                     {
                         _config.Slots[i] = slots[i];
@@ -749,10 +770,12 @@ public sealed class LobbyNetSession : IDisposable
                 break;
 
             case NetMessageType.LobbyStartMatch:
-                if (NetProtocol.TryReadLobbyStartMatch(data, out ulong seed, out bool matchFf, out int localSlot, out PlayerSlotConfig[] matchSlots))
+                if (NetProtocol.TryReadLobbyStartMatch(data, out ulong seed, out bool matchFf, out GameDifficulty matchDifficulty, out float matchRate, out int localSlot, out PlayerSlotConfig[] matchSlots))
                 {
                     _config.Seed = seed;
                     _config.FriendlyFireEnabled = matchFf;
+                    _config.Difficulty = matchDifficulty;
+                    _config.CustomSpawnRate = matchRate;
                     _config.LocalSlot = localSlot;
                     for (int i = 0; i < GameSimulation.MaxPlayers; i++)
                     {
@@ -781,6 +804,8 @@ public sealed class LobbyNetSession : IDisposable
                         data,
                         out ulong dropInSeed,
                         out bool dropInFf,
+                        out GameDifficulty dropInDifficulty,
+                        out float dropInRate,
                         out int dropInLocalSlot,
                         out bool isReconnect,
                         out int floorNumber,
@@ -792,6 +817,8 @@ public sealed class LobbyNetSession : IDisposable
                 {
                     _config.Seed = dropInSeed;
                     _config.FriendlyFireEnabled = dropInFf;
+                    _config.Difficulty = dropInDifficulty;
+                    _config.CustomSpawnRate = dropInRate;
                     _config.LocalSlot = dropInLocalSlot;
                     for (int i = 0; i < GameSimulation.MaxPlayers; i++)
                     {
@@ -838,7 +865,9 @@ public sealed class LobbyNetSession : IDisposable
             byte[] packet = NetProtocol.WriteLobbyStateSync(
                 assignedLocalSlot: pair.Value,
                 friendlyFireEnabled: _config.FriendlyFireEnabled,
-                slots: _config.Slots);
+                difficulty: _config.Difficulty,
+                slots: _config.Slots,
+                customSpawnRate: _config.CustomSpawnRate);
             _transport.SendReliable(pair.Key, packet);
         }
     }

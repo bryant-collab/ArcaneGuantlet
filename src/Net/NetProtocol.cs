@@ -474,12 +474,16 @@ public static class NetProtocol
     public static byte[] WriteLobbyStateSync(
         int assignedLocalSlot,
         bool friendlyFireEnabled,
-        PlayerSlotConfig[] slots)
+        GameDifficulty difficulty,
+        PlayerSlotConfig[] slots,
+        float customSpawnRate = 1.0f)
     {
         NetPacketWriter w = new(192);
         w.WriteByte((byte)NetMessageType.LobbyStateSync);
         w.WriteByte((byte)Math.Clamp(assignedLocalSlot, 0, GameSimulation.MaxPlayers - 1));
         w.WriteBool(friendlyFireEnabled);
+        w.WriteByte((byte)difficulty);
+        w.WriteSingle(customSpawnRate);
         WriteSlots(w, slots);
         return w.ToArray();
     }
@@ -488,10 +492,14 @@ public static class NetProtocol
         ReadOnlySpan<byte> payload,
         out int assignedLocalSlot,
         out bool friendlyFireEnabled,
+        out GameDifficulty difficulty,
+        out float customSpawnRate,
         out PlayerSlotConfig[] slots)
     {
         assignedLocalSlot = 0;
         friendlyFireEnabled = false;
+        difficulty = GameplaySettingsStore.DefaultDifficulty;
+        customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate;
         slots = CreateEmptySlots();
 
         NetPacketReader r = new(payload);
@@ -502,7 +510,9 @@ public static class NetProtocol
 
         if (!r.TryReadByte(out byte slotByte)
             || slotByte >= GameSimulation.MaxPlayers
-            || !r.TryReadBool(out friendlyFireEnabled))
+            || !r.TryReadBool(out friendlyFireEnabled)
+            || !r.TryReadByte(out byte difficultyByte)
+            || !r.TryReadSingle(out float rawCustomRate))
         {
             return false;
         }
@@ -513,19 +523,25 @@ public static class NetProtocol
         }
 
         assignedLocalSlot = slotByte;
+        difficulty = GameplaySettingsStore.SanitizeDifficulty(difficultyByte);
+        customSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(rawCustomRate);
         return true;
     }
 
     public static byte[] WriteLobbyStartMatch(
         ulong seed,
         bool friendlyFireEnabled,
+        GameDifficulty difficulty,
         int assignedLocalSlot,
-        PlayerSlotConfig[] slots)
+        PlayerSlotConfig[] slots,
+        float customSpawnRate = 1.0f)
     {
         NetPacketWriter w = new(200);
         w.WriteByte((byte)NetMessageType.LobbyStartMatch);
         w.WriteUInt64(seed);
         w.WriteBool(friendlyFireEnabled);
+        w.WriteByte((byte)difficulty);
+        w.WriteSingle(customSpawnRate);
         w.WriteByte((byte)Math.Clamp(assignedLocalSlot, 0, GameSimulation.MaxPlayers - 1));
         WriteSlots(w, slots);
         return w.ToArray();
@@ -535,11 +551,15 @@ public static class NetProtocol
         ReadOnlySpan<byte> payload,
         out ulong seed,
         out bool friendlyFireEnabled,
+        out GameDifficulty difficulty,
+        out float customSpawnRate,
         out int assignedLocalSlot,
         out PlayerSlotConfig[] slots)
     {
         seed = 0;
         friendlyFireEnabled = false;
+        difficulty = GameplaySettingsStore.DefaultDifficulty;
+        customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate;
         assignedLocalSlot = 0;
         slots = CreateEmptySlots();
 
@@ -551,6 +571,8 @@ public static class NetProtocol
 
         if (!r.TryReadUInt64(out seed)
             || !r.TryReadBool(out friendlyFireEnabled)
+            || !r.TryReadByte(out byte difficultyByte)
+            || !r.TryReadSingle(out float rawCustomRate)
             || !r.TryReadByte(out byte slotByte)
             || slotByte >= GameSimulation.MaxPlayers)
         {
@@ -562,6 +584,8 @@ public static class NetProtocol
             return false;
         }
 
+        difficulty = GameplaySettingsStore.SanitizeDifficulty(difficultyByte);
+        customSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(rawCustomRate);
         assignedLocalSlot = slotByte;
         return true;
     }
@@ -935,6 +959,7 @@ public static class NetProtocol
     public static byte[] WriteDropInAccepted(
         ulong runSeed,
         bool friendlyFireEnabled,
+        GameDifficulty difficulty,
         int assignedLocalSlot,
         bool isReconnect,
         int floorNumber,
@@ -942,12 +967,15 @@ public static class NetProtocol
         int treasureReturnFloor,
         float treasureTimer,
         PlayerSlotConfig[] slots,
-        DungeonMutationState mutations)
+        DungeonMutationState mutations,
+        float customSpawnRate = 1.0f)
     {
         NetPacketWriter w = new(320);
         w.WriteByte((byte)NetMessageType.DropInAccepted);
         w.WriteUInt64(runSeed);
         w.WriteBool(friendlyFireEnabled);
+        w.WriteByte((byte)difficulty);
+        w.WriteSingle(customSpawnRate);
         w.WriteByte((byte)Math.Clamp(assignedLocalSlot, 0, GameSimulation.MaxPlayers - 1));
         w.WriteBool(isReconnect);
         w.WriteInt32(Math.Max(1, floorNumber));
@@ -963,6 +991,8 @@ public static class NetProtocol
         ReadOnlySpan<byte> payload,
         out ulong runSeed,
         out bool friendlyFireEnabled,
+        out GameDifficulty difficulty,
+        out float customSpawnRate,
         out int assignedLocalSlot,
         out bool isReconnect,
         out int floorNumber,
@@ -974,6 +1004,8 @@ public static class NetProtocol
     {
         runSeed = 0;
         friendlyFireEnabled = false;
+        difficulty = GameplaySettingsStore.DefaultDifficulty;
+        customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate;
         assignedLocalSlot = 0;
         isReconnect = false;
         floorNumber = 1;
@@ -991,6 +1023,8 @@ public static class NetProtocol
 
         if (!r.TryReadUInt64(out runSeed)
             || !r.TryReadBool(out friendlyFireEnabled)
+            || !r.TryReadByte(out byte difficultyByte)
+            || !r.TryReadSingle(out float rawCustomRate)
             || !r.TryReadByte(out byte slotByte)
             || slotByte >= GameSimulation.MaxPlayers
             || !r.TryReadBool(out isReconnect)
@@ -1004,6 +1038,8 @@ public static class NetProtocol
             return false;
         }
 
+        difficulty = GameplaySettingsStore.SanitizeDifficulty(difficultyByte);
+        customSpawnRate = GameplaySettingsStore.SanitizeCustomSpawnRate(rawCustomRate);
         assignedLocalSlot = slotByte;
         floorNumber = Math.Max(1, floor);
         treasureReturnFloor = Math.Max(0, returnFloor);

@@ -46,6 +46,7 @@ public partial class GameRoot : Node3D
     public HighScoreStore HighScores { get; } = new();
     public KeybindStore Keybinds { get; } = new();
     public DisplaySettingsStore DisplaySettings { get; } = new();
+    public GameplaySettingsStore GameplaySettings { get; } = new();
     public MainMenu? MainMenu { get; private set; }
     public LobbyScreen? LobbyScreen { get; private set; }
     public GameOverScreen? GameOverScreen { get; private set; }
@@ -291,6 +292,7 @@ public partial class GameRoot : Node3D
         Keybinds.Load();
         DisplaySettings.Load();
         DisplaySettings.ApplyToWindow();
+        GameplaySettings.Load();
         InputGatherer = new InputGatherer(Keybinds);
 
         Camera = new SharedCamera
@@ -325,6 +327,7 @@ public partial class GameRoot : Node3D
         _menuLayer.AddChild(MainMenu);
         MainMenu.SetKeybindStore(Keybinds);
         MainMenu.SetDisplaySettingsStore(DisplaySettings);
+        MainMenu.SetGameplaySettingsStore(GameplaySettings);
 
         LobbyScreen = InstantiateSceneOrDefault<LobbyScreen>("res://scenes/UI/LobbyScreen.tscn");
         LobbyScreen.Name = "LobbyScreen";
@@ -370,6 +373,7 @@ public partial class GameRoot : Node3D
         LobbyScreen.JoinByCodeRequested += OnLobbyJoinByCodeRequested;
         LobbyScreen.LocalPlayerChanged += OnLobbyLocalPlayerChanged;
         LobbyScreen.FriendlyFireChanged += OnLobbyFriendlyFireChanged;
+        LobbyScreen.DifficultyChanged += OnLobbyDifficultyChanged;
         LobbyScreen.AddNpcRequested += OnLobbyAddNpcRequested;
         LobbyScreen.RemoveNpcRequested += OnLobbyRemoveNpcRequested;
         LobbyScreen.CycleNpcHeroRequested += OnLobbyCycleNpcHeroRequested;
@@ -660,6 +664,7 @@ public partial class GameRoot : Node3D
             if (LobbyScreen != null)
             {
                 LobbyScreen.ConfigureForMode(isOnlineCoop: false, isHost: true);
+                LobbyScreen.SetDifficulty(GameplaySettings.Difficulty, GameplaySettings.CustomSpawnRate);
                 LobbyScreen.Visible = true;
             }
         }
@@ -676,6 +681,7 @@ public partial class GameRoot : Node3D
         if (LobbyScreen != null)
         {
             LobbyScreen.ConfigureForMode(isOnlineCoop: true, isHost: true);
+            LobbyScreen.SetDifficulty(GameplaySettings.Difficulty, GameplaySettings.CustomSpawnRate);
             LobbyScreen.Visible = true;
         }
 
@@ -697,7 +703,9 @@ public partial class GameRoot : Node3D
                 hostHero: local.HeroClass,
                 friendlyFireEnabled: current.FriendlyFireEnabled,
                 port: MatchConfig.DefaultPort,
-                out string error))
+                out string error,
+                difficulty: current.Difficulty,
+                customSpawnRate: current.CustomSpawnRate))
         {
             LobbyScreen.SetHostServerReady(false);
             LobbyScreen.SetHostFallbackInfo(
@@ -719,6 +727,7 @@ public partial class GameRoot : Node3D
         Audio?.PlaySfx(SfxId.UiClick);
         if (isHost)
         {
+            LobbyScreen?.SetDifficulty(GameplaySettings.Difficulty, GameplaySettings.CustomSpawnRate);
             StartOnlineHostLobby();
         }
         else
@@ -754,6 +763,16 @@ public partial class GameRoot : Node3D
         if (LobbySession is { IsActive: true, IsHost: true })
         {
             LobbySession.SetFriendlyFire(enabled);
+        }
+    }
+
+    private void OnLobbyDifficultyChanged(GameDifficulty difficulty, float customSpawnRate)
+    {
+        GameplaySettings.SetCustomSpawnRate(customSpawnRate);
+        GameplaySettings.SetDifficulty(difficulty);
+        if (LobbySession is { IsActive: true, IsHost: true })
+        {
+            LobbySession.SetDifficulty(difficulty, customSpawnRate);
         }
     }
 
@@ -871,6 +890,8 @@ public partial class GameRoot : Node3D
         Simulation = new GameSimulation(seed, new Rect2(-10.0f, -10.0f, 20.0f, 20.0f))
         {
             FriendlyFireEnabled = _activeMatchConfig.FriendlyFireEnabled,
+            Difficulty = _activeMatchConfig.Difficulty,
+            CustomSpawnRate = _activeMatchConfig.CustomSpawnRate,
         };
 
         int localSlot = ActiveLocalSlot;
@@ -1059,7 +1080,7 @@ public partial class GameRoot : Node3D
         CommitPendingVictoryScoreIfNeeded();
         MatchConfig next = _activeMatchConfig != null
             ? _activeMatchConfig.Clone()
-            : MatchConfig.CreateSolo(MatchConfig.DefaultPlayerName, HeroClass.Grokk);
+            : MatchConfig.CreateSolo(MatchConfig.DefaultPlayerName, HeroClass.Grokk, difficulty: GameplaySettings.Difficulty, customSpawnRate: GameplaySettings.CustomSpawnRate);
         next.Seed = MatchConfig.GenerateRandomSeed();
         StartMatchFromConfig(next);
     }
@@ -1787,6 +1808,8 @@ public partial class GameRoot : Node3D
         Simulation = new GameSimulation(seed, new Rect2(-10.0f, -10.0f, 20.0f, 20.0f))
         {
             FriendlyFireEnabled = _activeMatchConfig.FriendlyFireEnabled,
+            Difficulty = _activeMatchConfig.Difficulty,
+            CustomSpawnRate = _activeMatchConfig.CustomSpawnRate,
         };
 
         int localSlot = ActiveLocalSlot;

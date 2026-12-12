@@ -680,6 +680,7 @@ public partial class GameHud : CanvasLayer
             localSoulStone,
             localIsHexed,
             simulation.IsAwaitingSoloContinue,
+            simulation.IsHardcore,
             simulation.ExitedHeroCount,
             simulation.LivingHeroCount,
             npcPartyLeaderName,
@@ -2352,6 +2353,7 @@ public partial class GameHud : CanvasLayer
         SimSoulStone soulStone,
         bool isHexed,
         bool isAwaitingSoloContinue,
+        bool isHardcore,
         int exitedHeroCount,
         int livingHeroCount,
         string? npcPartyLeaderName,
@@ -2744,7 +2746,9 @@ public partial class GameHud : CanvasLayer
                 }
                 else
                 {
-                    _localFallenStatusLabel.Text = "FALLEN";
+                    _localFallenStatusLabel.Text = isHardcore
+                        ? "FALLEN — HARDCORE (NO REVIVE)"
+                        : "FALLEN";
                 }
             }
         }
@@ -2957,8 +2961,13 @@ public partial class GameHud : CanvasLayer
         }
         else
         {
-            _floorSubLabel.Text = biomeTheme.HudLabel;
-            _floorSubLabel.AddThemeColorOverride(ThemeFontColor, biomeTheme.HudAccentColor);
+            string diffSuffix = simulation.Difficulty != GameDifficulty.Normal
+                ? $"  •  {GameplaySettingsStore.GetDisplayName(simulation.Difficulty).ToUpperInvariant()}"
+                : string.Empty;
+            _floorSubLabel.Text = biomeTheme.HudLabel + diffSuffix;
+            _floorSubLabel.AddThemeColorOverride(
+                ThemeFontColor,
+                simulation.IsHardcore ? HpCriticalColor : biomeTheme.HudAccentColor);
             _floorSubLabel.Visible = true;
         }
     }

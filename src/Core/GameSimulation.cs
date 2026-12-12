@@ -400,6 +400,9 @@ public sealed class GameSimulation
     public DeterministicRng Rng { get; }
     public Rect2 PlayableBounds { get; private set; }
     public bool FriendlyFireEnabled { get; set; }
+    public GameDifficulty Difficulty { get; set; } = GameplaySettingsStore.DefaultDifficulty;
+    public float CustomSpawnRate { get; set; } = GameplaySettingsStore.DefaultCustomSpawnRate;
+    public bool IsHardcore => Difficulty == GameDifficulty.Hardcore;
     public bool HealthDrainEnabled { get; set; } = true;
     public bool IsRunOver { get; private set; }
     public bool IsAwaitingSoloContinue { get; private set; }
@@ -733,7 +736,7 @@ public sealed class GameSimulation
 
                 anyHeroAlive = true;
             }
-            else if (IsCoopMode)
+            else if (IsCoopMode && (!IsHardcore || hero.IsDisconnectedHold))
             {
                 // Keep fallen co-op teammates revivable on the new floor by placing their Soul Stone at their spawn.
                 SimSoulStone stone = _soulStones[slot];
@@ -766,6 +769,11 @@ public sealed class GameSimulation
         for (int i = 0; i < map.PickupSpawns.Count; i++)
         {
             DungeonPickupSpawn pickup = map.PickupSpawns[i];
+            if (IsHardcore && pickup.Kind == FloorPickupKind.SoulAnkh)
+            {
+                continue;
+            }
+
             SpawnFloorPickup(pickup.Kind, pickup.Position, pickup.Value);
         }
 
@@ -1167,12 +1175,16 @@ public sealed class GameSimulation
                 Value: 0,
                 HeroClass: hero.HeroClass));
         }
-        else
+        else if (!IsHardcore)
         {
             // Hero was already dead before disconnecting: keep Soul Stone active and revivable by teammates.
             stone.IsDisconnectedHold = false;
             stone.Position = restorePos;
             stone.IsActive = true;
+        }
+        else
+        {
+            stone.Clear();
         }
 
         hero.DisconnectedSavedHealth = 0;
@@ -2170,7 +2182,7 @@ public sealed class GameSimulation
     /// </summary>
     public bool TryAcceptSoloContinue()
     {
-        if (!IsAwaitingSoloContinue || IsRunOver)
+        if (IsHardcore || !IsAwaitingSoloContinue || IsRunOver)
         {
             return false;
         }
@@ -2404,8 +2416,8 @@ public sealed class GameSimulation
 
     private void HandleHeroDefeatedInternal(SimHeroState hero, int sourceSlot)
     {
-        // Soul Ankh: free auto-revive on death (permanent upgrades are still cleared per Core Rule 4).
-        if (hero.HasSoulAnkh)
+        // Soul Ankh: free auto-revive on death (disabled in Hardcore; permanent upgrades are still cleared per Core Rule 4).
+        if (!IsHardcore && hero.HasSoulAnkh)
         {
             hero.HasSoulAnkh = false;
             ClearHeroTransientStateOnDeath(hero);
@@ -2455,23 +2467,30 @@ public sealed class GameSimulation
             hero.Position = safeStonePos;
             hero.PrevPosition = safeStonePos;
 
-            // Co-op death: spill all carried keys & vials and drop a Soul Stone.
+            // Co-op death: spill all carried keys & vials and drop a Soul Stone (unless Hardcore).
             SpillHeroItemsInternal(hero, hero.Potions, hero.Keys);
 
-            SimSoulStone stone = _soulStones[hero.SlotIndex];
-            stone.Position = safeStonePos;
-            stone.ReviveTicks = 0;
-            stone.ReviverSlot = -1;
-            stone.IsActive = true;
+            if (!IsHardcore)
+            {
+                SimSoulStone stone = _soulStones[hero.SlotIndex];
+                stone.Position = safeStonePos;
+                stone.ReviveTicks = 0;
+                stone.ReviverSlot = -1;
+                stone.IsActive = true;
 
-            _events.Add(new SimEvent(
-                SimEventKind.SoulStoneDropped,
-                SourceSlot: sourceSlot,
-                TargetSlot: hero.SlotIndex,
-                Position: safeStonePos,
-                Direction: Vector2.Zero,
-                Value: 0,
-                HeroClass: hero.HeroClass));
+                _events.Add(new SimEvent(
+                    SimEventKind.SoulStoneDropped,
+                    SourceSlot: sourceSlot,
+                    TargetSlot: hero.SlotIndex,
+                    Position: safeStonePos,
+                    Direction: Vector2.Zero,
+                    Value: 0,
+                    HeroClass: hero.HeroClass));
+            }
+            else
+            {
+                _soulStones[hero.SlotIndex].Clear();
+            }
 
             bool anyHeroAlive = false;
             for (int i = 0; i < MaxPlayers; i++)
@@ -2504,9 +2523,9 @@ public sealed class GameSimulation
         }
         else
         {
-            // Solo death: Arcade Continue if score covers escalating cost; otherwise Run Over.
+            // Solo death: Arcade Continue if not Hardcore and score covers escalating cost; otherwise Run Over.
             int continueCost = NextSoloContinueCost;
-            if (hero.Score >= continueCost)
+            if (!IsHardcore && hero.Score >= continueCost)
             {
                 IsAwaitingSoloContinue = true;
                 _events.Add(new SimEvent(
@@ -2536,6 +2555,11 @@ public sealed class GameSimulation
 
     private void StepSoulStones()
     {
+        if (IsHardcore)
+        {
+            return;
+        }
+
         float reviveRadiusSq = CoopReviveRadius * CoopReviveRadius;
         int livingHeroCount = 0;
         for (int h = 0; h < MaxPlayers; h++)
@@ -2962,7 +2986,7 @@ public sealed class GameSimulation
         StepSoulStones();
         Potions.StepImpTurrets(FixedDelta, Projectiles, TurretTargetProvider);
         StepMalacharShoulderImp();
-        Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng, CurrentMap, _heroes, Math.Max(1, ActivePlayerCount));
+        Generators.Step(FixedDelta, Enemies, PlayableBounds, Rng, CurrentMap, _heroes, Math.Max(1, ActivePlayerCount), Difficulty, CustomSpawnRate);
         Enemies.Step(FixedDelta, this);
 
         Projectiles.Step(FixedDelta, PlayableBounds, CurrentMap);
