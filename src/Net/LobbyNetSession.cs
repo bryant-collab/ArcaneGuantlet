@@ -48,6 +48,7 @@ public sealed class LobbyNetSession : IDisposable
     private string _pendingClientName = MatchConfig.DefaultPlayerName;
     private HeroClass _pendingClientHero = HeroClass.Grokk;
     private readonly ulong _localClientSessionToken = NetProtocol.GenerateSessionToken();
+    public StatBoostLoadout LocalMultiplayerStatBoosts { get; } = new();
     private bool _hasJoinedLobbyAsClient;
     private bool _disposed;
 
@@ -122,7 +123,9 @@ public sealed class LobbyNetSession : IDisposable
             occupied: true,
             displayName: MatchConfig.SanitizeDisplayName(hostDisplayName),
             heroClass: hostHero,
-            ready: true);
+            ready: true,
+            isNpc: false,
+            statBoosts: LocalMultiplayerStatBoosts);
 
         LobbyStateChanged?.Invoke(_config.Clone());
         StartUpnpDiscovery(port);
@@ -572,7 +575,11 @@ public sealed class LobbyNetSession : IDisposable
         }
 
         StatusChanged?.Invoke("Connected! Joining lobby...", false);
-        byte[] hello = NetProtocol.WriteLobbyHello(_pendingClientName, _pendingClientHero, _localClientSessionToken);
+        byte[] hello = NetProtocol.WriteLobbyHello(
+            _pendingClientName,
+            _pendingClientHero,
+            _localClientSessionToken,
+            LocalMultiplayerStatBoosts);
         _transport.SendReliable(INetTransport.HostPeerId, hello);
     }
 
@@ -655,7 +662,13 @@ public sealed class LobbyNetSession : IDisposable
 
     private void HandleHostLobbyHello(int senderPeerId, byte[] data)
     {
-        if (!NetProtocol.TryReadLobbyHello(data, out byte version, out string displayName, out HeroClass preferredHero, out ulong clientSessionToken))
+        if (!NetProtocol.TryReadLobbyHello(
+            data,
+            out byte version,
+            out string displayName,
+            out HeroClass preferredHero,
+            out ulong clientSessionToken,
+            out StatBoostLoadout clientStatBoosts))
         {
             RejectPeer(senderPeerId, "Malformed lobby handshake.");
             return;
@@ -698,7 +711,9 @@ public sealed class LobbyNetSession : IDisposable
             occupied: true,
             displayName: MatchConfig.SanitizeDisplayName(displayName),
             heroClass: assignedHero,
-            ready: false);
+            ready: false,
+            isNpc: false,
+            statBoosts: clientStatBoosts);
 
         BroadcastLobbyState();
         LobbyStateChanged?.Invoke(_config.Clone());

@@ -29,6 +29,27 @@ public readonly record struct MatchOverInfo(
     int[] FinalScores);
 
 /// <summary>
+/// Synchronized milestone Stat Boost Shop state broadcast from host to clients.
+/// </summary>
+public readonly record struct StatBoostShopStateInfo(
+    bool IsOpen,
+    StatBoostMilestoneTier Tiers,
+    int FloorNumber,
+    byte ReadySlotMask,
+    byte ActiveHumanMask);
+
+/// <summary>
+/// Authoritative result of a stat boost purchase request.
+/// </summary>
+public readonly record struct StatBoostPurchaseResultInfo(
+    int Slot,
+    StatBoostId BoostId,
+    int NewRank,
+    int NewScore,
+    bool Success,
+    string Message);
+
+/// <summary>
 /// Host-authoritative online match coordinator over <see cref="INetTransport"/>.
 /// Manages 60 Hz client inputs, 30 Hz packed <see cref="WorldSnapshot"/> broadcasts,
 /// reliable <see cref="SimEvent"/> / floor / roster / pause / match-over messages,
@@ -79,6 +100,8 @@ public sealed class MatchNetSession : IDisposable
     private float _maintenanceSnapshotAccumulator;
     private float _floorElapsed;
     private bool _matchOverBroadcasted;
+    private byte _statBoostShopPurchasedMask;
+    private byte _victoryStatBoostPurchasedMask;
     private bool _disposed;
 
     public ClientPredictor Predictor { get; } = new();
@@ -88,6 +111,11 @@ public sealed class MatchNetSession : IDisposable
     public bool IsHost { get; private set; }
     public int LocalSlot { get; private set; }
     public bool IsPausedBetweenFloors { get; private set; }
+    public bool IsStatBoostShopOpen { get; private set; }
+    public StatBoostMilestoneTier ActiveStatBoostShopTiers { get; private set; }
+    public int ActiveStatBoostShopFloor { get; private set; }
+    public byte StatBoostShopReadyMask { get; private set; }
+    public byte StatBoostShopActiveHumanMask { get; private set; }
     public double NowSeconds => _clock.Elapsed.TotalSeconds;
 
     public event Action<IReadOnlyList<SimEvent>>? RemoteSimEventsReceived;
@@ -95,6 +123,8 @@ public sealed class MatchNetSession : IDisposable
     public event Action<NetProtocol.RosterSlotInfo[]>? RosterUpdated;
     public event Action<bool>? PauseBetweenFloorsChanged;
     public event Action<MatchOverInfo>? MatchOverReceived;
+    public event Action<StatBoostShopStateInfo>? StatBoostShopStateChanged;
+    public event Action<StatBoostPurchaseResultInfo>? StatBoostPurchaseResultReceived;
     public event Action<string>? HostDisconnected;
 
     public MatchNetSession(INetTransport transport, LobbyNetSession lobbySession)
@@ -131,6 +161,13 @@ public sealed class MatchNetSession : IDisposable
         IsHost = _config.IsHost && _transport.IsHost;
         LocalSlot = Math.Clamp(_config.LocalSlot, 0, GameSimulation.MaxPlayers - 1);
         IsPausedBetweenFloors = false;
+        IsStatBoostShopOpen = false;
+        ActiveStatBoostShopTiers = StatBoostMilestoneTier.None;
+        ActiveStatBoostShopFloor = 0;
+        StatBoostShopReadyMask = 0;
+        StatBoostShopActiveHumanMask = 0;
+        _statBoostShopPurchasedMask = 0;
+        _victoryStatBoostPurchasedMask = 0;
         _matchOverBroadcasted = false;
 
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
@@ -249,8 +286,252 @@ public sealed class MatchNetSession : IDisposable
 
         _matchOverBroadcasted = false;
         IsPausedBetweenFloors = false;
+        IsStatBoostShopOpen = false;
+        ActiveStatBoostShopTiers = StatBoostMilestoneTier.None;
+        ActiveStatBoostShopFloor = 0;
+        StatBoostShopReadyMask = 0;
+        StatBoostShopActiveHumanMask = 0;
+        _statBoostShopPurchasedMask = 0;
+        _victoryStatBoostPurchasedMask = 0;
         _floorElapsed = 0.0f;
         BroadcastFloorTransition();
+    }
+
+    /// <summary>
+    /// Host-only: opens the synchronized milestone Stat Boost Shop for all players.
+    /// </summary>
+    public bool OpenStatBoostShop(StatBoostMilestoneTier tiers, int floorNumber)
+    {
+        if (!IsActive || !IsHost || _simulation == null || tiers == StatBoostMilestoneTier.None)
+        {
+            return false;
+        }
+
+        IsStatBoostShopOpen = true;
+        ActiveStatBoostShopTiers = tiers;
+        ActiveStatBoostShopFloor = Math.Max(1, floorNumber);
+        StatBoostShopReadyMask = 0;
+        _statBoostShopPurchasedMask = 0;
+        StatBoostShopActiveHumanMask = ComputeActiveHumanSlotMask();
+        BroadcastStatBoostShopState();
+        return true;
+    }
+
+    /// <summary>
+    /// Host-only: closes the synchronized milestone Stat Boost Shop and resumes gameplay.
+    /// </summary>
+    public void CloseStatBoostShop()
+    {
+        if (!IsActive || !IsHost || !IsStatBoostShopOpen)
+        {
+            return;
+        }
+
+        IsStatBoostShopOpen = false;
+        ActiveStatBoostShopTiers = StatBoostMilestoneTier.None;
+        ActiveStatBoostShopFloor = 0;
+        StatBoostShopReadyMask = 0;
+        StatBoostShopActiveHumanMask = 0;
+        BroadcastStatBoostShopState();
+    }
+
+    /// <summary>
+    /// Requests a stat boost purchase for the local player (executed authoritatively on host).
+    /// </summary>
+    public void RequestStatBoostPurchase(StatBoostId boostId)
+    {
+        if (!IsActive || _simulation == null || !StatBoostCatalog.IsValidId(boostId))
+        {
+            return;
+        }
+
+        if (IsHost)
+        {
+            ProcessAuthoritativeStatBoostPurchase(LocalSlot, boostId, senderPeerId: -1);
+            return;
+        }
+
+        _transport.SendReliable(INetTransport.HostPeerId, NetProtocol.WriteStatBoostPurchaseRequest(boostId));
+    }
+
+    /// <summary>
+    /// Marks the local player ready (or not ready) to leave the milestone Stat Boost Shop.
+    /// When all connected human players are ready, the host closes the shop automatically.
+    /// </summary>
+    public void SetLocalStatBoostShopReady(bool ready)
+    {
+        if (!IsActive || !IsStatBoostShopOpen)
+        {
+            return;
+        }
+
+        if (IsHost)
+        {
+            UpdateHostStatBoostShopReady(LocalSlot, ready);
+            return;
+        }
+
+        _transport.SendReliable(INetTransport.HostPeerId, NetProtocol.WriteStatBoostShopReady(ready));
+    }
+
+    private byte ComputeActiveHumanSlotMask()
+    {
+        byte mask = 0;
+        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
+        {
+            if (_slots[i].Occupied && !_slots[i].IsNpc && (i == 0 || _slotConnected[i]))
+            {
+                mask |= (byte)(1 << i);
+            }
+        }
+
+        return mask;
+    }
+
+    private void BroadcastStatBoostShopState()
+    {
+        byte[] packet = NetProtocol.WriteStatBoostShopState(
+            IsStatBoostShopOpen,
+            ActiveStatBoostShopTiers,
+            ActiveStatBoostShopFloor,
+            StatBoostShopReadyMask,
+            StatBoostShopActiveHumanMask);
+        _transport.BroadcastReliable(packet);
+        StatBoostShopStateChanged?.Invoke(new StatBoostShopStateInfo(
+            IsStatBoostShopOpen,
+            ActiveStatBoostShopTiers,
+            ActiveStatBoostShopFloor,
+            StatBoostShopReadyMask,
+            StatBoostShopActiveHumanMask));
+    }
+
+    private void UpdateHostStatBoostShopReady(int slot, bool ready)
+    {
+        if (!IsHost || !IsStatBoostShopOpen || slot < 0 || slot >= GameSimulation.MaxPlayers)
+        {
+            return;
+        }
+
+        byte bit = (byte)(1 << slot);
+        if (ready)
+        {
+            StatBoostShopReadyMask |= bit;
+        }
+        else
+        {
+            StatBoostShopReadyMask &= (byte)~bit;
+        }
+
+        StatBoostShopActiveHumanMask = ComputeActiveHumanSlotMask();
+        if (StatBoostShopActiveHumanMask != 0
+            && (StatBoostShopReadyMask & StatBoostShopActiveHumanMask) == StatBoostShopActiveHumanMask)
+        {
+            CloseStatBoostShop();
+            return;
+        }
+
+        BroadcastStatBoostShopState();
+    }
+
+    private void ProcessAuthoritativeStatBoostPurchase(int slot, StatBoostId boostId, int senderPeerId)
+    {
+        if (_simulation == null)
+        {
+            return;
+        }
+
+        StatBoostMilestoneTier allowedTiers = StatBoostMilestoneTier.None;
+        if (IsStatBoostShopOpen)
+        {
+            allowedTiers |= ActiveStatBoostShopTiers;
+        }
+
+        if (_simulation.IsCampaignVictoryPromptActive || _simulation.IsRunVictoryComplete)
+        {
+            allowedTiers |= StatBoostMilestoneTier.Level20;
+        }
+
+        bool isVictoryPurchase = !IsStatBoostShopOpen
+            && (_simulation.IsCampaignVictoryPromptActive || _simulation.IsRunVictoryComplete);
+        byte slotBit = (byte)(1 << Math.Clamp(slot, 0, GameSimulation.MaxPlayers - 1));
+        bool alreadyPurchased = isVictoryPurchase
+            ? (_victoryStatBoostPurchasedMask & slotBit) != 0
+            : (_statBoostShopPurchasedMask & slotBit) != 0;
+
+        bool success;
+        int newRank = 0;
+        int remainingScore = slot >= 0 && slot < GameSimulation.MaxPlayers ? _simulation.Heroes[slot].Score : 0;
+        string error;
+        if (alreadyPurchased)
+        {
+            success = false;
+            error = "Only 1 stat boost purchase is allowed per milestone screen.";
+        }
+        else
+        {
+            success = _simulation.TryPurchaseStatBoost(
+                slot,
+                boostId,
+                allowedTiers,
+                out newRank,
+                out _,
+                out remainingScore,
+                out error,
+                isMultiplayer: true);
+        }
+
+        if (success)
+        {
+            if (isVictoryPurchase)
+            {
+                _victoryStatBoostPurchasedMask |= slotBit;
+            }
+            else
+            {
+                _statBoostShopPurchasedMask |= slotBit;
+            }
+
+            _slots[slot].StatBoosts.CopyFrom(_simulation.Heroes[slot].StatBoosts);
+            byte[] packet = NetProtocol.WriteStatBoostPurchaseResult(
+                slot,
+                boostId,
+                newRank,
+                remainingScore,
+                success: true,
+                message: string.Empty);
+            _transport.BroadcastReliable(packet);
+            StatBoostPurchaseResultReceived?.Invoke(new StatBoostPurchaseResultInfo(
+                slot,
+                boostId,
+                newRank,
+                remainingScore,
+                Success: true,
+                Message: string.Empty));
+        }
+        else
+        {
+            if (senderPeerId > 0)
+            {
+                byte[] packet = NetProtocol.WriteStatBoostPurchaseResult(
+                    slot,
+                    boostId,
+                    newRank,
+                    remainingScore,
+                    success: false,
+                    message: error);
+                _transport.SendReliable(senderPeerId, packet);
+            }
+            else
+            {
+                StatBoostPurchaseResultReceived?.Invoke(new StatBoostPurchaseResultInfo(
+                    slot,
+                    boostId,
+                    newRank,
+                    remainingScore,
+                    Success: false,
+                    Message: error));
+            }
+        }
     }
 
     /// <summary>
@@ -268,7 +549,7 @@ public sealed class MatchNetSession : IDisposable
         ProcessPendingRejectDisconnects();
         TickDisconnectHoldTimers(GameSimulation.FixedDelta);
 
-        if (!IsPausedBetweenFloors)
+        if (!IsPausedBetweenFloors && !IsStatBoostShopOpen)
         {
             _floorElapsed += GameSimulation.FixedDelta;
             BuildHostTickInputs(hostLocalInput);
@@ -291,6 +572,10 @@ public sealed class MatchNetSession : IDisposable
                 {
                     _floorElapsed = 0.0f;
                     BroadcastFloorTransition();
+                    if (_simulation.TryConsumePendingMilestoneShop(out StatBoostMilestoneTier tiers, out int milestoneFloor))
+                    {
+                        OpenStatBoostShop(tiers, milestoneFloor);
+                    }
                 }
 
                 _transport.BroadcastReliable(NetProtocol.WriteSimEventsBatch(tickEvents));
@@ -606,9 +891,15 @@ public sealed class MatchNetSession : IDisposable
                 break;
 
             case NetMessageType.LobbyHello:
-                if (NetProtocol.TryReadLobbyHello(data, out byte helloVer, out string helloName, out HeroClass helloHero, out ulong helloToken))
+                if (NetProtocol.TryReadLobbyHello(
+                    data,
+                    out byte helloVer,
+                    out string helloName,
+                    out HeroClass helloHero,
+                    out ulong helloToken,
+                    out StatBoostLoadout helloBoosts))
                 {
-                    HandleHostDropInOrReconnect(senderPeerId, helloVer, helloName, helloHero, helloToken);
+                    HandleHostDropInOrReconnect(senderPeerId, helloVer, helloName, helloHero, helloToken, helloBoosts);
                 }
                 else
                 {
@@ -617,13 +908,35 @@ public sealed class MatchNetSession : IDisposable
                 break;
 
             case NetMessageType.DropInRequest:
-                if (NetProtocol.TryReadDropInRequest(data, out byte dropVer, out string dropName, out HeroClass dropHero, out ulong dropToken))
+                if (NetProtocol.TryReadDropInRequest(
+                    data,
+                    out byte dropVer,
+                    out string dropName,
+                    out HeroClass dropHero,
+                    out ulong dropToken,
+                    out StatBoostLoadout dropBoosts))
                 {
-                    HandleHostDropInOrReconnect(senderPeerId, dropVer, dropName, dropHero, dropToken);
+                    HandleHostDropInOrReconnect(senderPeerId, dropVer, dropName, dropHero, dropToken, dropBoosts);
                 }
                 else
                 {
                     RejectDropInPeer(senderPeerId, "Malformed drop-in request.");
+                }
+                break;
+
+            case NetMessageType.StatBoostPurchaseRequest:
+                if (_peerToSlot.TryGetValue(senderPeerId, out int buyerSlot)
+                    && NetProtocol.TryReadStatBoostPurchaseRequest(data, out StatBoostId reqBoostId))
+                {
+                    ProcessAuthoritativeStatBoostPurchase(buyerSlot, reqBoostId, senderPeerId);
+                }
+                break;
+
+            case NetMessageType.StatBoostShopReady:
+                if (_peerToSlot.TryGetValue(senderPeerId, out int readySlot)
+                    && NetProtocol.TryReadStatBoostShopReady(data, out bool isReady))
+                {
+                    UpdateHostStatBoostShopReady(readySlot, isReady);
                 }
                 break;
         }
@@ -684,7 +997,8 @@ public sealed class MatchNetSession : IDisposable
         byte protocolVersion,
         string displayName,
         HeroClass preferredHero,
-        ulong clientSessionToken)
+        ulong clientSessionToken,
+        StatBoostLoadout? clientStatBoosts = null)
     {
         if (_simulation == null)
         {
@@ -800,11 +1114,19 @@ public sealed class MatchNetSession : IDisposable
             occupied: true,
             displayName: sanitizedName,
             heroClass: assignedHero,
-            ready: true);
+            ready: true,
+            isNpc: false,
+            statBoosts: clientStatBoosts);
 
         _simulation.AddDropInHero(freeSlot, assignedHero);
+        _simulation.SetHeroStatBoosts(freeSlot, clientStatBoosts, refillHealthToNewMax: true);
         SendDropInAccepted(senderPeerId, freeSlot, isReconnect: false);
         BroadcastRosterSync();
+        if (IsStatBoostShopOpen)
+        {
+            StatBoostShopActiveHumanMask = ComputeActiveHumanSlotMask();
+            BroadcastStatBoostShopState();
+        }
     }
 
     private void SendDropInAccepted(int peerId, int assignedSlot, bool isReconnect)
@@ -978,6 +1300,58 @@ public sealed class MatchNetSession : IDisposable
                 }
                 break;
             }
+
+            case NetMessageType.StatBoostShopState:
+                if (NetProtocol.TryReadStatBoostShopState(
+                    data,
+                    out bool shopOpen,
+                    out StatBoostMilestoneTier shopTiers,
+                    out int shopFloor,
+                    out byte readyMask,
+                    out byte activeMask))
+                {
+                    IsStatBoostShopOpen = shopOpen;
+                    ActiveStatBoostShopTiers = shopTiers;
+                    ActiveStatBoostShopFloor = shopFloor;
+                    StatBoostShopReadyMask = readyMask;
+                    StatBoostShopActiveHumanMask = activeMask;
+                    StatBoostShopStateChanged?.Invoke(new StatBoostShopStateInfo(
+                        shopOpen,
+                        shopTiers,
+                        shopFloor,
+                        readyMask,
+                        activeMask));
+                }
+                break;
+
+            case NetMessageType.StatBoostPurchaseResult:
+                if (NetProtocol.TryReadStatBoostPurchaseResult(
+                    data,
+                    out int resSlot,
+                    out StatBoostId resBoostId,
+                    out int resNewRank,
+                    out int resNewScore,
+                    out bool resSuccess,
+                    out string resMsg))
+                {
+                    if (resSuccess && _simulation != null)
+                    {
+                        _simulation.ApplyRemoteStatBoostPurchase(resSlot, resBoostId, resNewRank, resNewScore);
+                        if (resSlot >= 0 && resSlot < _slots.Length)
+                        {
+                            _slots[resSlot].StatBoosts.SetRank(resBoostId, resNewRank);
+                        }
+                    }
+
+                    StatBoostPurchaseResultReceived?.Invoke(new StatBoostPurchaseResultInfo(
+                        resSlot,
+                        resBoostId,
+                        resNewRank,
+                        resNewScore,
+                        resSuccess,
+                        resMsg));
+                }
+                break;
         }
     }
 
@@ -1001,9 +1375,10 @@ public sealed class MatchNetSession : IDisposable
         }
 
         HeroProfile profile = HeroData.GetProfile(localSnap.HeroClass);
+        float baseMoveSpeed = profile.MoveSpeedUnits * _simulation.Heroes[LocalSlot].StatBoosts.MoveSpeedMultiplier;
         float moveSpeed = localSnap.BloodrageTimer > 0.0f
-            ? profile.MoveSpeedUnits * PotionConstants.BloodrageMoveSpeedMultiplier
-            : profile.MoveSpeedUnits;
+            ? baseMoveSpeed * PotionConstants.BloodrageMoveSpeedMultiplier
+            : baseMoveSpeed;
         Rect2? sharedBounds = GameSimulation.ComputeSharedScreenBounds(_simulation.Heroes);
         Predictor.Reconcile(
             authoritativePosition: localSnap.Position,

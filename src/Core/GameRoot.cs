@@ -47,14 +47,17 @@ public partial class GameRoot : Node3D
     public KeybindStore Keybinds { get; } = new();
     public DisplaySettingsStore DisplaySettings { get; } = new();
     public GameplaySettingsStore GameplaySettings { get; } = new();
+    public StatBoostStore StatBoosts { get; } = new();
     public MainMenu? MainMenu { get; private set; }
     public LobbyScreen? LobbyScreen { get; private set; }
     public GameOverScreen? GameOverScreen { get; private set; }
     public PauseMenu? PauseMenu { get; private set; }
+    public StatBoostShopScreen? StatBoostShopScreen { get; private set; }
     public ENetTransport? Transport { get; private set; }
     public LobbyNetSession? LobbySession { get; private set; }
     public MatchNetSession? MatchSession { get; private set; }
     public AppFlowState FlowState { get; private set; } = AppFlowState.MainMenu;
+    public bool IsStatBoostShopOpen => StatBoostShopScreen is { Visible: true };
     public int ActiveLocalSlot => _activeMatchConfig != null
         ? Math.Clamp(_activeMatchConfig.LocalSlot, 0, GameSimulation.MaxPlayers - 1)
         : LocalPlayerSlot;
@@ -66,6 +69,12 @@ public partial class GameRoot : Node3D
     private CanvasLayer? _menuLayer;
     private MatchConfig? _activeMatchConfig;
     private bool _gameOverShownForCurrentRun;
+    private bool _soloStatBoostShopOpen;
+    private StatBoostMilestoneTier _soloStatBoostShopTiers;
+    private bool _milestoneShopPurchasedThisScreen;
+    private StatBoostId? _milestoneShopPurchasedBoostId;
+    private bool _victoryShopPurchasedThisRun;
+    private StatBoostId? _victoryShopPurchasedBoostId;
     private HighScoreEntry? _pendingVictoryScoreEntry;
     private readonly string[] _playerNames = new string[GameSimulation.MaxPlayers];
 
@@ -349,8 +358,17 @@ public partial class GameRoot : Node3D
         _menuLayer.AddChild(PauseMenu);
         PauseMenu.SetDisplaySettingsStore(DisplaySettings);
 
+        StatBoosts.Load();
+        StatBoostShopScreen = new StatBoostShopScreen
+        {
+            Name = "StatBoostShopScreen",
+            Visible = false,
+        };
+        _menuLayer.AddChild(StatBoostShopScreen);
+
         Transport = new ENetTransport();
         LobbySession = new LobbyNetSession(Transport);
+        LobbySession.LocalMultiplayerStatBoosts.CopyFrom(StatBoosts.Multiplayer);
         LobbySession.LobbyStateChanged += OnLobbyNetworkStateChanged;
         LobbySession.UpnpCompleted += OnLobbyUpnpCompleted;
         LobbySession.StatusChanged += OnLobbyStatusChanged;
@@ -364,6 +382,8 @@ public partial class GameRoot : Node3D
         MatchSession.RosterUpdated += OnMatchRosterUpdated;
         MatchSession.PauseBetweenFloorsChanged += OnPauseBetweenFloorsChanged;
         MatchSession.MatchOverReceived += OnRemoteMatchOverReceived;
+        MatchSession.StatBoostShopStateChanged += OnOnlineStatBoostShopStateChanged;
+        MatchSession.StatBoostPurchaseResultReceived += OnOnlineStatBoostPurchaseResultReceived;
         MatchSession.HostDisconnected += OnHostDisconnected;
 
         MainMenu.StartMatchRequested += StartMatchFromConfig;
@@ -385,6 +405,11 @@ public partial class GameRoot : Node3D
         GameOverScreen.PlayAgainRequested += RestartCurrentMatch;
         GameOverScreen.ReturnToTitleRequested += ShowMainMenu;
         GameOverScreen.ContinueEndlessRequested += ContinueEndlessFromVictoryScreen;
+        GameOverScreen.HeroStatBoostsRequested += OpenLevel20VictoryStatBoostShop;
+
+        StatBoostShopScreen.PurchaseRequested += OnStatBoostPurchaseRequested;
+        StatBoostShopScreen.ContinueOrReadyRequested += OnStatBoostShopContinueOrReadyRequested;
+        StatBoostShopScreen.HostForceContinueRequested += OnStatBoostShopHostForceContinueRequested;
 
         PauseMenu.ResumeRequested += ResumeSinglePlayer;
         PauseMenu.MainMenuRequested += OnPauseMainMenuRequested;
@@ -401,6 +426,8 @@ public partial class GameRoot : Node3D
             MatchSession.RosterUpdated -= OnMatchRosterUpdated;
             MatchSession.PauseBetweenFloorsChanged -= OnPauseBetweenFloorsChanged;
             MatchSession.MatchOverReceived -= OnRemoteMatchOverReceived;
+            MatchSession.StatBoostShopStateChanged -= OnOnlineStatBoostShopStateChanged;
+            MatchSession.StatBoostPurchaseResultReceived -= OnOnlineStatBoostPurchaseResultReceived;
             MatchSession.HostDisconnected -= OnHostDisconnected;
             MatchSession.Dispose();
             MatchSession = null;
@@ -476,7 +503,9 @@ public partial class GameRoot : Node3D
             if (!Simulation.IsAwaitingSoloContinue
                 && !Simulation.IsCampaignVictoryPromptActive
                 && !Simulation.IsRunOver
-                && !Simulation.IsRunVictoryComplete)
+                && !Simulation.IsRunVictoryComplete
+                && !_soloStatBoostShopOpen
+                && !(MatchSession?.IsStatBoostShopOpen ?? false))
             {
                 PauseSinglePlayer();
                 return;
@@ -484,6 +513,13 @@ public partial class GameRoot : Node3D
         }
 
         int localSlot = ActiveLocalSlot;
+        if (_soloStatBoostShopOpen)
+        {
+            InputGatherer.ConsumeLatchedEdges();
+            Hud?.SyncFromSimulation(Simulation, localSlot, Math.Clamp(delta, 0.0, MaxFrameDelta));
+            Audio?.UpdateFromSimulation(Simulation, localSlot, Math.Clamp(delta, 0.0, MaxFrameDelta));
+            return;
+        }
         DropTargetKind hoveredDropTarget = Hud?.GetHoveredDropTarget() ?? DropTargetKind.Auto;
         InputGatherer.PollFrameInputs(GetViewport(), hoveredDropTarget);
         HandleDebugHotkeys();
@@ -508,7 +544,8 @@ public partial class GameRoot : Node3D
                 && !Simulation.IsAwaitingSoloContinue
                 && !Simulation.IsRunOver
                 && !Simulation.IsCampaignVictoryPromptActive
-                && !Simulation.IsRunVictoryComplete)
+                && !Simulation.IsRunVictoryComplete
+                && !(MatchSession?.IsStatBoostShopOpen ?? false))
             {
                 Vector3 heroWorldPos = new(localHero.Position.X, 0.0f, localHero.Position.Y);
                 localInput = InputGatherer.SampleForTick(
@@ -546,6 +583,13 @@ public partial class GameRoot : Node3D
                 }
 
                 Simulation.Step(_tickInputs);
+                if (Simulation.TryConsumePendingMilestoneShop(out StatBoostMilestoneTier soloTiers, out int soloMilestoneFloor))
+                {
+                    ConsumeSimulationEvents();
+                    OpenSoloStatBoostShop(soloTiers, soloMilestoneFloor);
+                    _simAccumulator = 0.0;
+                    break;
+                }
             }
 
             ConsumeSimulationEvents();
@@ -636,6 +680,9 @@ public partial class GameRoot : Node3D
         if (LobbyScreen != null) LobbyScreen.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
         if (PauseMenu != null) PauseMenu.Visible = false;
+        if (StatBoostShopScreen != null) StatBoostShopScreen.CloseShop();
+        _soloStatBoostShopOpen = false;
+        _soloStatBoostShopTiers = StatBoostMilestoneTier.None;
         if (MainMenu != null)
         {
             MainMenu.RefreshHighScores(HighScores);
@@ -682,6 +729,9 @@ public partial class GameRoot : Node3D
         if (MainMenu != null) MainMenu.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
         if (PauseMenu != null) PauseMenu.Visible = false;
+        if (StatBoostShopScreen != null) StatBoostShopScreen.CloseShop();
+        _soloStatBoostShopOpen = false;
+        _soloStatBoostShopTiers = StatBoostMilestoneTier.None;
         if (LobbyScreen != null)
         {
             LobbyScreen.ConfigureForMode(isOnlineCoop: true, isHost: true);
@@ -700,6 +750,8 @@ public partial class GameRoot : Node3D
             return;
         }
 
+        StatBoosts.Load();
+        LobbySession.LocalMultiplayerStatBoosts.CopyFrom(StatBoosts.Multiplayer);
         MatchConfig current = LobbyScreen.BuildMatchConfig();
         PlayerSlotConfig local = current.LocalPlayer;
         if (!LobbySession.StartHostLobby(
@@ -749,6 +801,8 @@ public partial class GameRoot : Node3D
         }
 
         Audio?.PlaySfx(SfxId.UiClick);
+        StatBoosts.Load();
+        LobbySession.LocalMultiplayerStatBoosts.CopyFrom(StatBoosts.Multiplayer);
         MatchConfig current = LobbyScreen.BuildMatchConfig();
         PlayerSlotConfig local = current.LocalPlayer;
         LobbySession.JoinLobby(joinCodeOrAddress, local.DisplayName, local.HeroClass, out _);
@@ -879,6 +933,10 @@ public partial class GameRoot : Node3D
         _offlineNpcAi.Reset();
         _simAccumulator = 0.0;
         _gameOverShownForCurrentRun = false;
+        _milestoneShopPurchasedThisScreen = false;
+        _milestoneShopPurchasedBoostId = null;
+        _victoryShopPurchasedThisRun = false;
+        _victoryShopPurchasedBoostId = null;
         _pendingVictoryScoreEntry = null;
         _awaitingInitialDropInSnap = false;
         _allHeroesDebugActive = false;
@@ -898,6 +956,7 @@ public partial class GameRoot : Node3D
             CustomSpawnRate = _activeMatchConfig.CustomSpawnRate,
         };
 
+        StatBoosts.Load();
         int localSlot = ActiveLocalSlot;
         bool spawnedAny = false;
         for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
@@ -906,6 +965,20 @@ public partial class GameRoot : Node3D
             if (slotCfg.Occupied)
             {
                 Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass, isNpc: slotCfg.IsNpc);
+                if (!slotCfg.IsNpc)
+                {
+                    StatBoostLoadout boostsToApply = _activeMatchConfig.IsOnlineCoop
+                        ? slotCfg.StatBoosts
+                        : (slot == localSlot ? StatBoosts.Solo : new StatBoostLoadout());
+                    if (_activeMatchConfig.IsOnlineCoop && slot == localSlot)
+                    {
+                        boostsToApply = StatBoosts.Multiplayer;
+                        slotCfg.StatBoosts.CopyFrom(StatBoosts.Multiplayer);
+                    }
+
+                    Simulation.SetHeroStatBoosts(slot, boostsToApply, refillHealthToNewMax: true);
+                }
+
                 _playerNames[slot] = MatchConfig.SanitizeDisplayName(slotCfg.DisplayName);
                 spawnedAny = true;
             }
@@ -919,6 +992,10 @@ public partial class GameRoot : Node3D
         {
             HeroClass fallbackClass = _activeMatchConfig.Slots[localSlot].HeroClass;
             Simulation.SpawnHero(localSlot, Vector2.Zero, fallbackClass);
+            Simulation.SetHeroStatBoosts(
+                localSlot,
+                _activeMatchConfig.IsOnlineCoop ? StatBoosts.Multiplayer : StatBoosts.Solo,
+                refillHealthToNewMax: true);
             _playerNames[localSlot] = MatchConfig.SanitizeDisplayName(_activeMatchConfig.Slots[localSlot].DisplayName);
         }
 
@@ -972,6 +1049,9 @@ public partial class GameRoot : Node3D
         if (LobbyScreen != null) LobbyScreen.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
         if (PauseMenu != null) PauseMenu.Visible = false;
+        if (StatBoostShopScreen != null) StatBoostShopScreen.CloseShop();
+        _soloStatBoostShopOpen = false;
+        _soloStatBoostShopTiers = StatBoostMilestoneTier.None;
         if (Hud != null)
         {
             Hud.SetPlayerNames(_playerNames);
@@ -1162,6 +1242,303 @@ public partial class GameRoot : Node3D
         }
 
         Audio?.PlayMusic(MusicTrack.Title);
+
+        if (isVictory)
+        {
+            OpenLevel20VictoryStatBoostShop();
+        }
+    }
+
+    private void OpenSoloStatBoostShop(StatBoostMilestoneTier tiers, int floorNumber)
+    {
+        if (Simulation == null || StatBoostShopScreen == null || tiers == StatBoostMilestoneTier.None)
+        {
+            return;
+        }
+
+        int localSlot = ActiveLocalSlot;
+        SimHeroState hero = Simulation.Heroes[localSlot];
+        _soloStatBoostShopOpen = true;
+        _soloStatBoostShopTiers = tiers;
+        _milestoneShopPurchasedThisScreen = false;
+        _milestoneShopPurchasedBoostId = null;
+
+        Audio?.PlaySfx(SfxId.UiConfirm);
+        StatBoostShopScreen.OpenShop(
+            tiers: tiers,
+            floorNumber: floorNumber,
+            heroClass: hero.HeroClass,
+            playerName: _playerNames[localSlot],
+            availableScore: hero.Score,
+            loadout: hero.StatBoosts,
+            isMultiplayer: false,
+            isHost: true,
+            isPostVictoryModal: false,
+            hasPurchasedOnThisScreen: false);
+    }
+
+    private void OpenLevel20VictoryStatBoostShop()
+    {
+        if (Simulation == null || StatBoostShopScreen == null)
+        {
+            return;
+        }
+
+        int localSlot = ActiveLocalSlot;
+        SimHeroState hero = Simulation.Heroes[localSlot];
+        bool isMultiplayer = _activeMatchConfig?.IsOnlineCoop ?? false;
+        bool isHost = _activeMatchConfig?.IsHost ?? true;
+
+        StatBoostShopScreen.OpenShop(
+            tiers: StatBoostMilestoneTier.Level20,
+            floorNumber: Simulation.CurrentFloor,
+            heroClass: hero.HeroClass,
+            playerName: _playerNames[localSlot],
+            availableScore: hero.Score,
+            loadout: hero.StatBoosts,
+            isMultiplayer: isMultiplayer,
+            isHost: isHost,
+            isPostVictoryModal: true,
+            hasPurchasedOnThisScreen: _victoryShopPurchasedThisRun,
+            purchasedBoostId: _victoryShopPurchasedBoostId);
+    }
+
+    private void OnOnlineStatBoostShopStateChanged(StatBoostShopStateInfo info)
+    {
+        if (Simulation == null || StatBoostShopScreen == null)
+        {
+            return;
+        }
+
+        if (!info.IsOpen)
+        {
+            _milestoneShopPurchasedThisScreen = false;
+            _milestoneShopPurchasedBoostId = null;
+            StatBoostShopScreen.CloseShop();
+            return;
+        }
+
+        int localSlot = ActiveLocalSlot;
+        SimHeroState hero = Simulation.Heroes[localSlot];
+        bool isLocalReady = (info.ReadySlotMask & (1 << localSlot)) != 0;
+        int readyCount = CountBits(info.ReadySlotMask);
+        int activeHumanCount = Math.Max(1, CountBits(info.ActiveHumanMask));
+
+        if (!StatBoostShopScreen.Visible || StatBoostShopScreen.IsPostVictoryModal)
+        {
+            _milestoneShopPurchasedThisScreen = false;
+            _milestoneShopPurchasedBoostId = null;
+            Audio?.PlaySfx(SfxId.UiConfirm);
+            StatBoostShopScreen.OpenShop(
+                tiers: info.Tiers,
+                floorNumber: info.FloorNumber,
+                heroClass: hero.HeroClass,
+                playerName: _playerNames[localSlot],
+                availableScore: hero.Score,
+                loadout: hero.StatBoosts,
+                isMultiplayer: true,
+                isHost: MatchSession?.IsHost ?? false,
+                isPostVictoryModal: false,
+                readyCount: readyCount,
+                activeHumanCount: activeHumanCount,
+                isLocalReady: isLocalReady,
+                hasPurchasedOnThisScreen: false);
+        }
+        else
+        {
+            StatBoostShopScreen.UpdateShopState(
+                availableScore: hero.Score,
+                loadout: hero.StatBoosts,
+                readyCount: readyCount,
+                activeHumanCount: activeHumanCount,
+                isLocalReady: isLocalReady,
+                hasPurchasedOnThisScreen: _milestoneShopPurchasedThisScreen,
+                purchasedBoostId: _milestoneShopPurchasedBoostId);
+        }
+    }
+
+    private void OnOnlineStatBoostPurchaseResultReceived(StatBoostPurchaseResultInfo result)
+    {
+        if (Simulation == null)
+        {
+            return;
+        }
+
+        int localSlot = ActiveLocalSlot;
+        if (result.Slot != localSlot)
+        {
+            return;
+        }
+
+        if (result.Success)
+        {
+            bool isVictoryModal = StatBoostShopScreen?.IsPostVictoryModal ?? false;
+            if (isVictoryModal)
+            {
+                _victoryShopPurchasedThisRun = true;
+                _victoryShopPurchasedBoostId = result.BoostId;
+            }
+            else
+            {
+                _milestoneShopPurchasedThisScreen = true;
+                _milestoneShopPurchasedBoostId = result.BoostId;
+            }
+
+            StatBoosts.RecordPurchase(isMultiplayer: true, result.BoostId, result.NewRank);
+            LobbySession?.LocalMultiplayerStatBoosts.CopyFrom(StatBoosts.Multiplayer);
+            Audio?.PlaySfx(SfxId.UiConfirm);
+
+            StatBoostDefinition def = StatBoostCatalog.Get(result.BoostId);
+            SimHeroState hero = Simulation.Heroes[localSlot];
+            StatBoostShopScreen?.SetFeedback(
+                $"Purchased {def.Name} Rank {result.NewRank} — saved to Multiplayer profile! (1 per screen)",
+                isError: false);
+
+            int readyCount = MatchSession != null ? CountBits(MatchSession.StatBoostShopReadyMask) : 0;
+            int activeHumanCount = MatchSession != null ? Math.Max(1, CountBits(MatchSession.StatBoostShopActiveHumanMask)) : 1;
+            bool isLocalReady = MatchSession != null && (MatchSession.StatBoostShopReadyMask & (1 << localSlot)) != 0;
+            StatBoostShopScreen?.UpdateShopState(
+                hero.Score,
+                hero.StatBoosts,
+                readyCount,
+                activeHumanCount,
+                isLocalReady,
+                hasPurchasedOnThisScreen: true,
+                purchasedBoostId: result.BoostId);
+            GameOverScreen?.UpdateDisplayedScore(hero.Score);
+            if (_pendingVictoryScoreEntry != null)
+            {
+                _pendingVictoryScoreEntry = _pendingVictoryScoreEntry with { Score = hero.Score };
+            }
+        }
+        else
+        {
+            Audio?.PlaySfx(SfxId.UiClick);
+            StatBoostShopScreen?.SetFeedback(result.Message, isError: true);
+        }
+    }
+
+    private void OnStatBoostPurchaseRequested(StatBoostId boostId)
+    {
+        if (Simulation == null || StatBoostShopScreen == null)
+        {
+            return;
+        }
+
+        bool isVictoryModal = StatBoostShopScreen.IsPostVictoryModal;
+        bool alreadyPurchased = isVictoryModal
+            ? _victoryShopPurchasedThisRun
+            : _milestoneShopPurchasedThisScreen;
+        if (alreadyPurchased)
+        {
+            Audio?.PlaySfx(SfxId.UiClick);
+            StatBoostShopScreen.SetFeedback("Only 1 stat boost purchase is allowed per milestone screen.", isError: true);
+            return;
+        }
+
+        if (IsOnlineMatch && MatchSession != null)
+        {
+            MatchSession.RequestStatBoostPurchase(boostId);
+            return;
+        }
+
+        int localSlot = ActiveLocalSlot;
+        StatBoostMilestoneTier allowedTiers = isVictoryModal
+            ? StatBoostMilestoneTier.Level20
+            : _soloStatBoostShopTiers;
+
+        if (Simulation.TryPurchaseStatBoost(
+            localSlot,
+            boostId,
+            allowedTiers,
+            out int newRank,
+            out _,
+            out int remainingScore,
+            out string error))
+        {
+            if (isVictoryModal)
+            {
+                _victoryShopPurchasedThisRun = true;
+                _victoryShopPurchasedBoostId = boostId;
+            }
+            else
+            {
+                _milestoneShopPurchasedThisScreen = true;
+                _milestoneShopPurchasedBoostId = boostId;
+            }
+
+            StatBoosts.RecordPurchase(isMultiplayer: false, boostId, newRank);
+            Audio?.PlaySfx(SfxId.UiConfirm);
+
+            StatBoostDefinition def = StatBoostCatalog.Get(boostId);
+            SimHeroState hero = Simulation.Heroes[localSlot];
+            StatBoostShopScreen.SetFeedback(
+                $"Purchased {def.Name} Rank {newRank} — saved to Solo profile! (1 per screen)",
+                isError: false);
+            StatBoostShopScreen.UpdateShopState(
+                remainingScore,
+                hero.StatBoosts,
+                hasPurchasedOnThisScreen: true,
+                purchasedBoostId: boostId);
+            GameOverScreen?.UpdateDisplayedScore(remainingScore);
+            if (_pendingVictoryScoreEntry != null)
+            {
+                _pendingVictoryScoreEntry = _pendingVictoryScoreEntry with { Score = remainingScore };
+            }
+        }
+        else
+        {
+            Audio?.PlaySfx(SfxId.UiClick);
+            StatBoostShopScreen.SetFeedback(error, isError: true);
+        }
+    }
+
+    private void OnStatBoostShopContinueOrReadyRequested()
+    {
+        if (StatBoostShopScreen == null)
+        {
+            return;
+        }
+
+        Audio?.PlaySfx(SfxId.UiClick);
+        if (StatBoostShopScreen.IsPostVictoryModal)
+        {
+            StatBoostShopScreen.CloseShop();
+            return;
+        }
+
+        if (IsOnlineMatch && MatchSession != null)
+        {
+            MatchSession.SetLocalStatBoostShopReady(!StatBoostShopScreen.IsLocalReady);
+            return;
+        }
+
+        _soloStatBoostShopOpen = false;
+        _soloStatBoostShopTiers = StatBoostMilestoneTier.None;
+        StatBoostShopScreen.CloseShop();
+    }
+
+    private void OnStatBoostShopHostForceContinueRequested()
+    {
+        if (IsOnlineMatch && MatchSession is { IsHost: true })
+        {
+            Audio?.PlaySfx(SfxId.UiConfirm);
+            MatchSession.CloseStatBoostShop();
+        }
+    }
+
+    private static int CountBits(byte mask)
+    {
+        int count = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            if ((mask & (1 << i)) != 0)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private void CommitPendingVictoryScoreIfNeeded()
@@ -1642,6 +2019,7 @@ public partial class GameRoot : Node3D
             PlayerInput localInput = PlayerInput.Empty;
             if (localHero.IsInPlay
                 && !MatchSession.IsPausedBetweenFloors
+                && !MatchSession.IsStatBoostShopOpen
                 && !Simulation.IsRunOver
                 && !Simulation.IsCampaignVictoryPromptActive
                 && !Simulation.IsRunVictoryComplete)
@@ -1800,6 +2178,10 @@ public partial class GameRoot : Node3D
         _activeMatchConfig = info.Config.Clone();
         _simAccumulator = 0.0;
         _gameOverShownForCurrentRun = false;
+        _milestoneShopPurchasedThisScreen = false;
+        _milestoneShopPurchasedBoostId = null;
+        _victoryShopPurchasedThisRun = false;
+        _victoryShopPurchasedBoostId = null;
         _pendingVictoryScoreEntry = null;
         _awaitingInitialDropInSnap = false;
         _allHeroesDebugActive = false;
@@ -1816,6 +2198,7 @@ public partial class GameRoot : Node3D
             CustomSpawnRate = _activeMatchConfig.CustomSpawnRate,
         };
 
+        StatBoosts.Load();
         int localSlot = ActiveLocalSlot;
         for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
         {
@@ -1823,6 +2206,11 @@ public partial class GameRoot : Node3D
             if (slotCfg.Occupied)
             {
                 Simulation.SpawnHero(slot, Vector2.Zero, slotCfg.HeroClass, isNpc: slotCfg.IsNpc);
+                if (!slotCfg.IsNpc)
+                {
+                    StatBoostLoadout boostsToApply = slot == localSlot ? StatBoosts.Multiplayer : slotCfg.StatBoosts;
+                    Simulation.SetHeroStatBoosts(slot, boostsToApply, refillHealthToNewMax: true);
+                }
                 _playerNames[slot] = MatchConfig.SanitizeDisplayName(slotCfg.DisplayName);
             }
             else
@@ -1859,6 +2247,9 @@ public partial class GameRoot : Node3D
         if (LobbyScreen != null) LobbyScreen.Visible = false;
         if (GameOverScreen != null) GameOverScreen.Visible = false;
         if (PauseMenu != null) PauseMenu.Visible = false;
+        if (StatBoostShopScreen != null) StatBoostShopScreen.CloseShop();
+        _soloStatBoostShopOpen = false;
+        _soloStatBoostShopTiers = StatBoostMilestoneTier.None;
         if (Hud != null)
         {
             Hud.SetPlayerNames(_playerNames);

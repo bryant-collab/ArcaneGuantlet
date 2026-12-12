@@ -85,14 +85,19 @@ public struct SimVenomState
     /// Applies Venom Blades to an enemy. If already ticking, keeps the active countdown
     /// so rapid dagger hits do not delay the +10 damage proc.
     /// </summary>
-    public void Apply(int sourceSlot)
+    public void Apply(int sourceSlot, int damage = VenomConstants.Damage, float delaySeconds = VenomConstants.DelaySeconds)
     {
         SourceSlot = sourceSlot;
-        Damage = VenomConstants.Damage;
+        Damage = Math.Max(1, damage);
+        float safeDelay = float.IsFinite(delaySeconds) ? MathF.Max(0.15f, delaySeconds) : VenomConstants.DelaySeconds;
         if (!IsActive)
         {
             IsActive = true;
-            RemainingTimer = VenomConstants.DelaySeconds;
+            RemainingTimer = safeDelay;
+        }
+        else if (safeDelay < RemainingTimer)
+        {
+            RemainingTimer = safeDelay;
         }
     }
 
@@ -440,16 +445,19 @@ public sealed class PotionSystem
         int casterSlot,
         Vector2 origin,
         bool isShotVial,
-        float magicDamageMultiplier = 1.0f)
+        float magicDamageMultiplier = 1.0f,
+        float durationMultiplier = 1.0f,
+        float turretPowerMultiplier = 1.0f)
     {
         Vector2 safeOrigin = SanitizeVector(origin);
         int magicDamage = ComputeMagicDamage(heroClass, isShotVial, magicDamageMultiplier);
-        float duration = ComputeEffectDuration(heroClass, isShotVial);
+        float safeDurMult = float.IsFinite(durationMultiplier) ? MathF.Max(0.1f, durationMultiplier) : 1.0f;
+        float duration = ComputeEffectDuration(heroClass, isShotVial) * safeDurMult;
         uint turretId = 0;
 
         if (heroClass == HeroClass.Malachar)
         {
-            SimImpTurret turret = SpawnImpTurret(casterSlot, safeOrigin, duration);
+            SimImpTurret turret = SpawnImpTurret(casterSlot, safeOrigin, duration, turretPowerMultiplier);
             turretId = turret.Id;
         }
         else if (heroClass == HeroClass.Vesper)
@@ -758,10 +766,11 @@ public sealed class PotionSystem
         }
     }
 
-    private SimImpTurret SpawnImpTurret(int ownerSlot, Vector2 position, float duration)
+    private SimImpTurret SpawnImpTurret(int ownerSlot, Vector2 position, float duration, float turretPowerMultiplier = 1.0f)
     {
         HeroProfile malachar = HeroData.Malachar;
         float safeDuration = float.IsFinite(duration) ? MathF.Max(0.1f, duration) : PotionConstants.SummonPitDurationDrunk;
+        float safePower = float.IsFinite(turretPowerMultiplier) ? MathF.Max(0.1f, turretPowerMultiplier) : 1.0f;
 
         var turret = new SimImpTurret(_nextTurretId++)
         {
@@ -771,9 +780,9 @@ public sealed class PotionSystem
             RemainingDuration = safeDuration,
             TotalDuration = safeDuration,
             FireCooldown = 0.15f,
-            FireInterval = PotionConstants.ImpTurretFireInterval,
+            FireInterval = MathF.Max(0.12f, PotionConstants.ImpTurretFireInterval / safePower),
             MaxRange = PotionConstants.ImpTurretMaxRange,
-            Damage = Math.Max(1, (int)MathF.Round(malachar.ShotDamage * PotionConstants.ImpTurretDamageFraction, MidpointRounding.AwayFromZero)),
+            Damage = Math.Max(1, (int)MathF.Round(malachar.ShotDamage * PotionConstants.ImpTurretDamageFraction * safePower, MidpointRounding.AwayFromZero)),
             ShotSpeed = malachar.ShotSpeed,
             ShotRadius = malachar.ShotRadius,
             ShotLifetime = PotionConstants.ImpTurretShotLifetime,

@@ -219,8 +219,8 @@ public partial class HeroMeleeVisual : Node3D
             : Mathf.Lerp(-HeroData.MeleeArcSweepHalfRadians, HeroData.MeleeArcSweepHalfRadians, progress) * sweepSign;
 
         float scale = _profile.IsMeleeDash
-            ? 1.45f * Mathf.Lerp(0.85f, 1.12f, progress)
-            : _profile.MeleeRange * Mathf.Lerp(HeroData.MeleeArcStartScale, HeroData.MeleeArcEndScale, progress);
+            ? 1.45f * state.StatBoosts.MeleeRadiusMultiplier * Mathf.Lerp(0.85f, 1.12f, progress)
+            : _profile.MeleeRange * state.StatBoosts.MeleeRadiusMultiplier * Mathf.Lerp(HeroData.MeleeArcStartScale, HeroData.MeleeArcEndScale, progress);
 
         _swingPivot.Visible = true;
         _swingPivot.Rotation = new Vector3(0.0f, baseYaw + sweepOffset, 0.0f);

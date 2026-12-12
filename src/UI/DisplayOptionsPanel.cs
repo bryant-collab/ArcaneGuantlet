@@ -25,6 +25,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
     private Label? _modeNoteLabel;
     private Label? _statusLabel;
     private Button? _applyButton;
+    private CheckButton? _lockCursorToggle;
     private CheckButton? _reticleToggle;
     private CheckButton? _chevronToggle;
     private CheckButton? _tetherToggle;
@@ -41,7 +42,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
     public override void _Ready()
     {
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        AddThemeConstantOverride("separation", 14);
+        AddThemeConstantOverride("separation", 10);
         BuildUi();
         SyncFromStore();
     }
@@ -49,6 +50,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
     public override void _ExitTree()
     {
         _store.Changed -= OnStoreChanged;
+        _store.CursorLockChanged -= RefreshCursorLockToggle;
         _store.AimAssistChanged -= RefreshAimToggles;
     }
 
@@ -62,9 +64,11 @@ public partial class DisplayOptionsPanel : VBoxContainer
         }
 
         _store.Changed -= OnStoreChanged;
+        _store.CursorLockChanged -= RefreshCursorLockToggle;
         _store.AimAssistChanged -= RefreshAimToggles;
         _store = store;
         _store.Changed += OnStoreChanged;
+        _store.CursorLockChanged += RefreshCursorLockToggle;
         _store.AimAssistChanged += RefreshAimToggles;
         SyncFromStore();
     }
@@ -78,8 +82,26 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _pendingResolution = _store.Resolution;
         PopulateResolutions();
         RefreshControls();
+        RefreshCursorLockToggle();
         RefreshAimToggles();
         SetStatus(FormatActiveSummary(), isHighlight: false);
+    }
+
+    private void RefreshCursorLockToggle()
+    {
+        _suppressUiEvents = true;
+        _lockCursorToggle?.SetPressedNoSignal(_store.LockCursorInFullscreen);
+        _suppressUiEvents = false;
+    }
+
+    private void OnLockCursorToggleChanged(bool pressed)
+    {
+        if (_suppressUiEvents)
+        {
+            return;
+        }
+
+        _store.SetLockCursorInFullscreen(pressed, applyImmediately: true);
     }
 
     private void RefreshAimToggles()
@@ -104,9 +126,9 @@ public partial class DisplayOptionsPanel : VBoxContainer
             _tetherToggle?.ButtonPressed ?? true);
     }
 
-    private CheckButton AddAimToggleRow(string title, string subtitle)
+    private CheckButton AddToggleRow(string title, string subtitle, Action<bool> onToggled)
     {
-        PanelContainer rowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 12);
+        PanelContainer rowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 9);
         AddChild(rowPanel);
 
         HBoxContainer row = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -142,7 +164,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
             FocusMode = FocusModeEnum.None,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
-        toggle.Toggled += OnAimToggleChanged;
+        toggle.Toggled += pressed => onToggled(pressed);
         row.AddChild(toggle);
         return toggle;
     }
@@ -150,7 +172,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
     private void BuildUi()
     {
         // Display Mode Row
-        PanelContainer modeRowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 12);
+        PanelContainer modeRowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 9);
         AddChild(modeRowPanel);
 
         HBoxContainer modeRow = new()
@@ -197,7 +219,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
         modeButtons.AddChild(_fullscreenButton);
 
         // Resolution Row
-        PanelContainer resRowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 12);
+        PanelContainer resRowPanel = CreateStonePanel(PanelRecessed, new Color(0.28f, 0.23f, 0.16f, 0.55f), 1, 16, 9);
         AddChild(resRowPanel);
 
         HBoxContainer resRow = new()
@@ -241,10 +263,16 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _resolutionDropdown.ItemSelected += OnResolutionItemSelected;
         resRow.AddChild(_resolutionDropdown);
 
+        // Fullscreen cursor lock toggle (applied immediately)
+        _lockCursorToggle = AddToggleRow(
+            "LOCK CURSOR IN FULLSCREEN",
+            "Confines the mouse cursor to the game window while in Fullscreen mode.",
+            OnLockCursorToggleChanged);
+
         // Aim clarity toggles (applied immediately, local-only visuals)
-        _reticleToggle = AddAimToggleRow("COMBAT RETICLE", "High-contrast custom crosshair replaces the system cursor during gameplay.");
-        _chevronToggle = AddAimToggleRow("AIM CHEVRON", "Directional marker on your hero's ground ring that points where you aim.");
-        _tetherToggle = AddAimToggleRow("AIM TETHER", "Faint dotted line from your hero to the cursor.");
+        _reticleToggle = AddToggleRow("COMBAT RETICLE", "High-contrast custom crosshair replaces the system cursor during gameplay.", OnAimToggleChanged);
+        _chevronToggle = AddToggleRow("AIM CHEVRON", "Directional marker on your hero's ground ring that points where you aim.", OnAimToggleChanged);
+        _tetherToggle = AddToggleRow("AIM TETHER", "Faint dotted line from your hero to the cursor.", OnAimToggleChanged);
 
         // Status line
         _statusLabel = new Label
@@ -356,6 +384,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _pendingResolution = _store.Resolution;
         PopulateResolutions();
         RefreshControls();
+        RefreshCursorLockToggle();
         SetStatus($"Display restored to defaults ({FormatActiveSummary()}).", isHighlight: true);
         Applied?.Invoke();
     }

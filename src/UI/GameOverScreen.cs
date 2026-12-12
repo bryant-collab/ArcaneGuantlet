@@ -16,6 +16,7 @@ public partial class GameOverScreen : Control
     public event Action? PlayAgainRequested;
     public event Action? ReturnToTitleRequested;
     public event Action? ContinueEndlessRequested;
+    public event Action? HeroStatBoostsRequested;
 
     private PanelContainer? _modalCard;
     private Label? _bannerLabel;
@@ -29,6 +30,7 @@ public partial class GameOverScreen : Control
     private Label? _scoreValueLabel;
 
     private VBoxContainer? _leaderboardRowsContainer;
+    private Button? _heroStatBoostsButton;
     private Button? _continueEndlessButton;
     private Button? _playAgainButton;
     private Button? _returnTitleButton;
@@ -126,6 +128,19 @@ public partial class GameOverScreen : Control
         if (_uiBuilt)
         {
             ApplyCurrentResultToUi();
+        }
+    }
+
+    public void UpdateDisplayedScore(int score)
+    {
+        if (_currentEntry != null)
+        {
+            _currentEntry = _currentEntry with { Score = Math.Max(0, score) };
+        }
+
+        if (_scoreValueLabel != null)
+        {
+            _scoreValueLabel.Text = Math.Max(0, score).ToString("N0");
         }
     }
 
@@ -270,6 +285,12 @@ public partial class GameOverScreen : Control
         buttonsRow.AddThemeConstantOverride("separation", 14);
         rootCol.AddChild(buttonsRow);
 
+        _heroStatBoostsButton = CreateStyledButton("HERO STAT BOOSTS", isPrimary: true);
+        _heroStatBoostsButton.CustomMinimumSize = new Vector2(210, 44);
+        _heroStatBoostsButton.Visible = false;
+        _heroStatBoostsButton.Pressed += () => HeroStatBoostsRequested?.Invoke();
+        buttonsRow.AddChild(_heroStatBoostsButton);
+
         _continueEndlessButton = CreateStyledButton("CONTINUE ENDLESS", isPrimary: true);
         _continueEndlessButton.CustomMinimumSize = new Vector2(220, 44);
         _continueEndlessButton.Visible = false;
@@ -344,6 +365,11 @@ public partial class GameOverScreen : Control
         if (_scoreValueLabel != null)
         {
             _scoreValueLabel.Text = (_currentEntry?.Score ?? 0).ToString("N0");
+        }
+
+        if (_heroStatBoostsButton != null)
+        {
+            _heroStatBoostsButton.Visible = _isVictory;
         }
 
         if (_continueEndlessButton != null)

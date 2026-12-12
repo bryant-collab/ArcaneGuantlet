@@ -41,6 +41,7 @@ public sealed class DisplaySettingsStore
     public const int MinWidth = 800;
     public const int MinHeight = 600;
     public const DisplayWindowMode DefaultWindowMode = DisplayWindowMode.Windowed;
+    public const bool DefaultLockCursorInFullscreen = true;
 
     private static readonly ResolutionOption[] StandardResolutions =
     {
@@ -61,12 +62,23 @@ public sealed class DisplaySettingsStore
     public string FilePath { get; }
     public DisplayWindowMode WindowMode { get; private set; } = DefaultWindowMode;
     public ResolutionOption Resolution { get; private set; } = new(DefaultWidth, DefaultHeight);
+    public bool LockCursorInFullscreen { get; private set; } = DefaultLockCursorInFullscreen;
+
+    /// <summary>
+    /// True when the OS cursor should be confined to the game window (Fullscreen mode with cursor lock enabled).
+    /// </summary>
+    public bool ShouldConfineCursor => WindowMode == DisplayWindowMode.Fullscreen && LockCursorInFullscreen;
 
     public bool ShowCombatReticle { get; private set; } = true;
     public bool ShowAimChevron { get; private set; } = true;
     public bool ShowAimTether { get; private set; } = true;
 
     public event Action? Changed;
+
+    /// <summary>
+    /// Raised when the fullscreen cursor lock option changes.
+    /// </summary>
+    public event Action? CursorLockChanged;
 
     /// <summary>
     /// Raised when any local-only aim clarity option (reticle, chevron, tether) changes.
@@ -158,6 +170,30 @@ public sealed class DisplaySettingsStore
     }
 
     /// <summary>
+    /// Updates whether the cursor is confined to the window in fullscreen mode, applies the cursor mode immediately,
+    /// and persists to disk.
+    /// </summary>
+    public void SetLockCursorInFullscreen(bool lockCursor, bool applyImmediately = true)
+    {
+        if (LockCursorInFullscreen == lockCursor)
+        {
+            return;
+        }
+
+        LockCursorInFullscreen = lockCursor;
+
+        if (applyImmediately && !IsHeadlessDisplay())
+        {
+            bool isHidden = Input.MouseMode == Input.MouseModeEnum.Hidden
+                || Input.MouseMode == Input.MouseModeEnum.ConfinedHidden;
+            ApplyCursorMode(isHidden);
+        }
+
+        Save();
+        CursorLockChanged?.Invoke();
+    }
+
+    /// <summary>
     /// Updates the local-only aim clarity options and persists them. Applied immediately.
     /// </summary>
     public void SetAimAssist(bool combatReticle, bool aimChevron, bool aimTether)
@@ -175,11 +211,17 @@ public sealed class DisplaySettingsStore
     }
 
     /// <summary>
-    /// Restores default display settings (1280×720 Windowed), applies them, and persists to disk.
+    /// Restores default display settings (1280×720 Windowed, cursor locked in fullscreen), applies them, and persists to disk.
     /// </summary>
     public void ResetToDefaults(bool applyImmediately = true)
     {
+        bool lockChanged = LockCursorInFullscreen != DefaultLockCursorInFullscreen;
+        LockCursorInFullscreen = DefaultLockCursorInFullscreen;
         SetDisplaySettings(DefaultWindowMode, new ResolutionOption(DefaultWidth, DefaultHeight), applyImmediately);
+        if (lockChanged)
+        {
+            CursorLockChanged?.Invoke();
+        }
     }
 
     /// <summary>
@@ -189,6 +231,7 @@ public sealed class DisplaySettingsStore
     {
         WindowMode = DefaultWindowMode;
         Resolution = new ResolutionOption(DefaultWidth, DefaultHeight);
+        LockCursorInFullscreen = DefaultLockCursorInFullscreen;
         ShowCombatReticle = true;
         ShowAimChevron = true;
         ShowAimTether = true;
@@ -223,6 +266,7 @@ public sealed class DisplaySettingsStore
                 ? loaded.WindowMode
                 : DefaultWindowMode;
             Resolution = SanitizeResolution(new ResolutionOption(loaded.Width, loaded.Height));
+            LockCursorInFullscreen = loaded.LockCursorInFullscreen;
             ShowCombatReticle = loaded.ShowCombatReticle;
             ShowAimChevron = loaded.ShowAimChevron;
             ShowAimTether = loaded.ShowAimTether;
@@ -256,6 +300,7 @@ public sealed class DisplaySettingsStore
                 WindowMode = WindowMode,
                 Width = Resolution.Width,
                 Height = Resolution.Height,
+                LockCursorInFullscreen = LockCursorInFullscreen,
                 ShowCombatReticle = ShowCombatReticle,
                 ShowAimChevron = ShowAimChevron,
                 ShowAimTether = ShowAimTether,
@@ -273,6 +318,31 @@ public sealed class DisplaySettingsStore
     }
 
     /// <summary>
+    /// Applies the active cursor confinement and visibility mode to Godot's <see cref="Input.MouseMode"/>.
+    /// Safely no-ops when running under the headless display driver.
+    /// </summary>
+    public void ApplyCursorMode(bool hidden = false)
+    {
+        if (IsHeadlessDisplay())
+        {
+            return;
+        }
+
+        if (hidden)
+        {
+            Input.MouseMode = ShouldConfineCursor
+                ? Input.MouseModeEnum.ConfinedHidden
+                : Input.MouseModeEnum.Hidden;
+        }
+        else
+        {
+            Input.MouseMode = ShouldConfineCursor
+                ? Input.MouseModeEnum.Confined
+                : Input.MouseModeEnum.Visible;
+        }
+    }
+
+    /// <summary>
     /// Applies the active window mode and resolution to the main Godot window.
     /// Safely no-ops when running under the headless display driver.
     /// </summary>
@@ -286,11 +356,11 @@ public sealed class DisplaySettingsStore
         if (WindowMode == DisplayWindowMode.Fullscreen)
         {
             DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
-            Input.MouseMode = Input.MouseModeEnum.Confined;
+            ApplyCursorMode();
             return;
         }
 
-        Input.MouseMode = Input.MouseModeEnum.Visible;
+        ApplyCursorMode();
         DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
         DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.Borderless, false);
 
@@ -346,6 +416,7 @@ public sealed class DisplaySettingsStore
         public DisplayWindowMode WindowMode { get; set; } = DefaultWindowMode;
         public int Width { get; set; } = DefaultWidth;
         public int Height { get; set; } = DefaultHeight;
+        public bool LockCursorInFullscreen { get; set; } = DefaultLockCursorInFullscreen;
         public bool ShowCombatReticle { get; set; } = true;
         public bool ShowAimChevron { get; set; } = true;
         public bool ShowAimTether { get; set; } = true;

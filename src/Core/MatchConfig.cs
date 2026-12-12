@@ -14,12 +14,20 @@ public sealed class PlayerSlotConfig
     public HeroClass HeroClass { get; set; } = HeroClass.Grokk;
     public bool Ready { get; set; }
     public bool IsNpc { get; set; }
+    public StatBoostLoadout StatBoosts { get; set; } = new();
 
     public PlayerSlotConfig()
     {
     }
 
-    public PlayerSlotConfig(int slotIndex, bool occupied, string displayName, HeroClass heroClass, bool ready, bool isNpc = false)
+    public PlayerSlotConfig(
+        int slotIndex,
+        bool occupied,
+        string displayName,
+        HeroClass heroClass,
+        bool ready,
+        bool isNpc = false,
+        StatBoostLoadout? statBoosts = null)
     {
         SlotIndex = slotIndex;
         Occupied = occupied;
@@ -27,11 +35,12 @@ public sealed class PlayerSlotConfig
         HeroClass = heroClass;
         Ready = ready;
         IsNpc = occupied && isNpc;
+        StatBoosts = statBoosts != null ? statBoosts.Clone() : new StatBoostLoadout();
     }
 
     public PlayerSlotConfig Clone()
     {
-        return new PlayerSlotConfig(SlotIndex, Occupied, DisplayName, HeroClass, Ready, IsNpc);
+        return new PlayerSlotConfig(SlotIndex, Occupied, DisplayName, HeroClass, Ready, IsNpc, StatBoosts);
     }
 
     public static string FormatNpcDisplayName(HeroClass heroClass)

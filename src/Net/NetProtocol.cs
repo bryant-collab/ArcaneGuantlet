@@ -36,6 +36,10 @@ public enum NetMessageType : byte
     MatchLeave = 28,
     PauseBetweenFloors = 29,
     MatchOver = 30,
+    StatBoostShopState = 31,
+    StatBoostPurchaseRequest = 32,
+    StatBoostPurchaseResult = 33,
+    StatBoostShopReady = 34,
 }
 
 /// <summary>
@@ -367,14 +371,19 @@ public static class NetProtocol
         return true;
     }
 
-    public static byte[] WriteLobbyHello(string displayName, HeroClass preferredHero, ulong clientSessionToken = 0)
+    public static byte[] WriteLobbyHello(
+        string displayName,
+        HeroClass preferredHero,
+        ulong clientSessionToken = 0,
+        StatBoostLoadout? statBoosts = null)
     {
-        NetPacketWriter w = new(72);
+        NetPacketWriter w = new(112);
         w.WriteByte((byte)NetMessageType.LobbyHello);
         w.WriteByte(ProtocolVersion);
         w.WriteString(MatchConfig.SanitizeDisplayName(displayName), MaxDisplayNameBytes);
         w.WriteByte((byte)preferredHero);
         w.WriteUInt64(clientSessionToken);
+        WriteStatBoostLoadout(w, statBoosts);
         return w.ToArray();
     }
 
@@ -383,12 +392,14 @@ public static class NetProtocol
         out byte protocolVersion,
         out string displayName,
         out HeroClass preferredHero,
-        out ulong clientSessionToken)
+        out ulong clientSessionToken,
+        out StatBoostLoadout statBoosts)
     {
         protocolVersion = 0;
         displayName = MatchConfig.DefaultPlayerName;
         preferredHero = HeroClass.Grokk;
         clientSessionToken = 0;
+        statBoosts = new StatBoostLoadout();
 
         NetPacketReader r = new(payload);
         if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.LobbyHello)
@@ -409,6 +420,11 @@ public static class NetProtocol
             {
                 return false;
             }
+        }
+
+        if (r.Remaining > 0)
+        {
+            TryReadStatBoostLoadout(ref r, statBoosts);
         }
 
         displayName = MatchConfig.SanitizeDisplayName(rawName);
@@ -907,14 +923,19 @@ public static class NetProtocol
         return true;
     }
 
-    public static byte[] WriteDropInRequest(string displayName, HeroClass preferredHero, ulong clientSessionToken = 0)
+    public static byte[] WriteDropInRequest(
+        string displayName,
+        HeroClass preferredHero,
+        ulong clientSessionToken = 0,
+        StatBoostLoadout? statBoosts = null)
     {
-        NetPacketWriter w = new(72);
+        NetPacketWriter w = new(112);
         w.WriteByte((byte)NetMessageType.DropInRequest);
         w.WriteByte(ProtocolVersion);
         w.WriteString(MatchConfig.SanitizeDisplayName(displayName), MaxDisplayNameBytes);
         w.WriteByte((byte)preferredHero);
         w.WriteUInt64(clientSessionToken);
+        WriteStatBoostLoadout(w, statBoosts);
         return w.ToArray();
     }
 
@@ -923,12 +944,14 @@ public static class NetProtocol
         out byte protocolVersion,
         out string displayName,
         out HeroClass preferredHero,
-        out ulong clientSessionToken)
+        out ulong clientSessionToken,
+        out StatBoostLoadout statBoosts)
     {
         protocolVersion = 0;
         displayName = MatchConfig.DefaultPlayerName;
         preferredHero = HeroClass.Grokk;
         clientSessionToken = 0;
+        statBoosts = new StatBoostLoadout();
 
         NetPacketReader r = new(payload);
         if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.DropInRequest)
@@ -949,6 +972,11 @@ public static class NetProtocol
             {
                 return false;
             }
+        }
+
+        if (r.Remaining > 0)
+        {
+            TryReadStatBoostLoadout(ref r, statBoosts);
         }
 
         displayName = MatchConfig.SanitizeDisplayName(rawName);
@@ -1155,6 +1183,199 @@ public static class NetProtocol
         return true;
     }
 
+    public static byte[] WriteStatBoostShopState(
+        bool isOpen,
+        StatBoostMilestoneTier tiers,
+        int floorNumber,
+        byte readySlotMask,
+        byte activeHumanMask)
+    {
+        NetPacketWriter w = new(16);
+        w.WriteByte((byte)NetMessageType.StatBoostShopState);
+        w.WriteBool(isOpen);
+        w.WriteByte((byte)tiers);
+        w.WriteInt32(Math.Max(1, floorNumber));
+        w.WriteByte(readySlotMask);
+        w.WriteByte(activeHumanMask);
+        return w.ToArray();
+    }
+
+    public static bool TryReadStatBoostShopState(
+        ReadOnlySpan<byte> payload,
+        out bool isOpen,
+        out StatBoostMilestoneTier tiers,
+        out int floorNumber,
+        out byte readySlotMask,
+        out byte activeHumanMask)
+    {
+        isOpen = false;
+        tiers = StatBoostMilestoneTier.None;
+        floorNumber = 1;
+        readySlotMask = 0;
+        activeHumanMask = 0;
+
+        NetPacketReader r = new(payload);
+        if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.StatBoostShopState)
+        {
+            return false;
+        }
+
+        if (!r.TryReadBool(out isOpen)
+            || !r.TryReadByte(out byte tierByte)
+            || !r.TryReadInt32(out floorNumber)
+            || !r.TryReadByte(out readySlotMask)
+            || !r.TryReadByte(out activeHumanMask))
+        {
+            return false;
+        }
+
+        tiers = (StatBoostMilestoneTier)tierByte;
+        floorNumber = Math.Max(1, floorNumber);
+        return true;
+    }
+
+    public static byte[] WriteStatBoostPurchaseRequest(StatBoostId boostId)
+    {
+        NetPacketWriter w = new(8);
+        w.WriteByte((byte)NetMessageType.StatBoostPurchaseRequest);
+        w.WriteByte((byte)boostId);
+        return w.ToArray();
+    }
+
+    public static bool TryReadStatBoostPurchaseRequest(ReadOnlySpan<byte> payload, out StatBoostId boostId)
+    {
+        boostId = StatBoostId.MaxMagicAndStamina;
+        NetPacketReader r = new(payload);
+        if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.StatBoostPurchaseRequest)
+        {
+            return false;
+        }
+
+        if (!r.TryReadByte(out byte rawId))
+        {
+            return false;
+        }
+
+        boostId = (StatBoostId)rawId;
+        return StatBoostCatalog.IsValidId(boostId);
+    }
+
+    public static byte[] WriteStatBoostPurchaseResult(
+        int slot,
+        StatBoostId boostId,
+        int newRank,
+        int newScore,
+        bool success,
+        string? message = null)
+    {
+        NetPacketWriter w = new(64);
+        w.WriteByte((byte)NetMessageType.StatBoostPurchaseResult);
+        w.WriteByte((byte)Math.Clamp(slot, 0, GameSimulation.MaxPlayers - 1));
+        w.WriteByte((byte)boostId);
+        w.WriteByte((byte)Math.Clamp(newRank, 0, 255));
+        w.WriteInt32(Math.Max(0, newScore));
+        w.WriteBool(success);
+        w.WriteString(message ?? string.Empty, 128);
+        return w.ToArray();
+    }
+
+    public static bool TryReadStatBoostPurchaseResult(
+        ReadOnlySpan<byte> payload,
+        out int slot,
+        out StatBoostId boostId,
+        out int newRank,
+        out int newScore,
+        out bool success,
+        out string message)
+    {
+        slot = 0;
+        boostId = StatBoostId.MaxMagicAndStamina;
+        newRank = 0;
+        newScore = 0;
+        success = false;
+        message = string.Empty;
+
+        NetPacketReader r = new(payload);
+        if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.StatBoostPurchaseResult)
+        {
+            return false;
+        }
+
+        if (!r.TryReadByte(out byte rawSlot)
+            || !r.TryReadByte(out byte rawId)
+            || !r.TryReadByte(out byte rawRank)
+            || !r.TryReadInt32(out newScore)
+            || !r.TryReadBool(out success)
+            || !r.TryReadString(128, out message))
+        {
+            return false;
+        }
+
+        slot = Math.Clamp((int)rawSlot, 0, GameSimulation.MaxPlayers - 1);
+        boostId = (StatBoostId)rawId;
+        newRank = rawRank;
+        newScore = Math.Max(0, newScore);
+        return StatBoostCatalog.IsValidId(boostId);
+    }
+
+    public static byte[] WriteStatBoostShopReady(bool ready)
+    {
+        NetPacketWriter w = new(8);
+        w.WriteByte((byte)NetMessageType.StatBoostShopReady);
+        w.WriteBool(ready);
+        return w.ToArray();
+    }
+
+    public static bool TryReadStatBoostShopReady(ReadOnlySpan<byte> payload, out bool ready)
+    {
+        ready = false;
+        NetPacketReader r = new(payload);
+        return r.TryReadByte(out byte type)
+            && type == (byte)NetMessageType.StatBoostShopReady
+            && r.TryReadBool(out ready);
+    }
+
+    private static void WriteStatBoostLoadout(NetPacketWriter w, StatBoostLoadout? loadout)
+    {
+        w.WriteByte((byte)StatBoostCatalog.Count);
+        ReadOnlySpan<byte> ranks = loadout != null ? loadout.RawRanks : ReadOnlySpan<byte>.Empty;
+        for (int i = 0; i < StatBoostCatalog.Count; i++)
+        {
+            w.WriteByte(i < ranks.Length ? ranks[i] : (byte)0);
+        }
+    }
+
+    private static bool TryReadStatBoostLoadout(ref NetPacketReader r, StatBoostLoadout destination)
+    {
+        destination.Clear();
+        if (!r.TryReadByte(out byte count))
+        {
+            return false;
+        }
+
+        if (r.Remaining < count)
+        {
+            return false;
+        }
+
+        Span<byte> buffer = stackalloc byte[StatBoostCatalog.Count];
+        for (int i = 0; i < count; i++)
+        {
+            if (!r.TryReadByte(out byte rank))
+            {
+                return false;
+            }
+
+            if (i < buffer.Length)
+            {
+                buffer[i] = rank;
+            }
+        }
+
+        destination.CopyFromRawBytes(buffer);
+        return true;
+    }
+
     private static void WriteSlots(NetPacketWriter w, PlayerSlotConfig[] slots)
     {
         w.WriteByte((byte)GameSimulation.MaxPlayers);
@@ -1169,6 +1390,7 @@ public static class NetProtocol
             w.WriteByte((byte)slot.HeroClass);
             w.WriteBool(slot.Occupied && slot.Ready);
             w.WriteBool(slot.Occupied && slot.IsNpc);
+            WriteStatBoostLoadout(w, slot.Occupied ? slot.StatBoosts : null);
         }
     }
 
@@ -1190,13 +1412,20 @@ public static class NetProtocol
                 return false;
             }
 
+            StatBoostLoadout boosts = new();
+            if (!TryReadStatBoostLoadout(ref r, boosts))
+            {
+                return false;
+            }
+
             slots[i] = new PlayerSlotConfig(
                 slotIndex: i,
                 occupied: occupied,
                 displayName: occupied ? MatchConfig.SanitizeDisplayName(rawName) : string.Empty,
                 heroClass: SanitizeHeroClass(heroByte),
                 ready: occupied && ready,
-                isNpc: occupied && isNpc);
+                isNpc: occupied && isNpc,
+                statBoosts: occupied ? boosts : null);
         }
 
         return true;

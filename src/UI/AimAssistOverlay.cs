@@ -87,6 +87,7 @@ public partial class AimAssistOverlay : Node
         HeroController? hero = _game.LocalHeroController;
 
         bool active = _game.FlowState == AppFlowState.Playing
+            && !_game.IsStatBoostShopOpen
             && camera != null && sim != null && input != null && hero != null
             && IsGameplayInteractive(sim, _game.ActiveLocalSlot);
 
@@ -190,14 +191,13 @@ public partial class AimAssistOverlay : Node
             return;
         }
 
-        bool fullscreen = _settings?.WindowMode == DisplayWindowMode.Fullscreen;
-        if (hide)
+        if (_settings != null)
         {
-            Input.MouseMode = fullscreen ? Input.MouseModeEnum.ConfinedHidden : Input.MouseModeEnum.Hidden;
+            _settings.ApplyCursorMode(hide);
         }
         else
         {
-            Input.MouseMode = fullscreen ? Input.MouseModeEnum.Confined : Input.MouseModeEnum.Visible;
+            Input.MouseMode = hide ? Input.MouseModeEnum.Hidden : Input.MouseModeEnum.Visible;
         }
     }
 

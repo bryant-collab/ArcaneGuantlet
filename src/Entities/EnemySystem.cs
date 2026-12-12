@@ -1023,7 +1023,9 @@ public sealed class EnemySystem
         bool appliesVenom,
         int sourceSlot,
         out bool wasKilled,
-        out int scoreReward)
+        out int scoreReward,
+        int venomDamage = VenomConstants.Damage,
+        float venomDelaySeconds = VenomConstants.DelaySeconds)
     {
         wasKilled = false;
         scoreReward = 0;
@@ -1079,7 +1081,7 @@ public sealed class EnemySystem
         }
         else if (appliesVenom)
         {
-            enemy.Venom.Apply(sourceSlot);
+            enemy.Venom.Apply(sourceSlot, venomDamage, venomDelaySeconds);
         }
 
         return finalDamage;

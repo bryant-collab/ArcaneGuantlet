@@ -181,7 +181,8 @@ public sealed class SimHeroState
     public int Potions { get; internal set; } = HeroData.DefaultStartingPotions;
     public int Keys { get; internal set; }
     public int BonusCarryCapacity { get; internal set; }
-    public int CarryCapacity => BaseCarryCapacity + BonusCarryCapacity;
+    public StatBoostLoadout StatBoosts { get; } = new();
+    public int CarryCapacity => BaseCarryCapacity + BonusCarryCapacity + StatBoosts.CarryCapacityBonus;
     public int CarriedItemCount => Potions + Keys;
     public bool HasInventorySpace => CarriedItemCount < CarryCapacity;
     public int Score { get; internal set; }
@@ -412,6 +413,23 @@ public sealed class GameSimulation
     public float TreasureRoomTimer { get; private set; }
     public int TreasureReturnFloor { get; private set; }
     public bool IsCampaignVictoryPromptActive { get; private set; }
+    public StatBoostMilestoneTier PendingMilestoneShopTiers { get; private set; }
+    public int PendingMilestoneFloor { get; private set; }
+
+    public bool TryConsumePendingMilestoneShop(out StatBoostMilestoneTier tiers, out int floorNumber)
+    {
+        tiers = PendingMilestoneShopTiers;
+        floorNumber = PendingMilestoneFloor;
+        PendingMilestoneShopTiers = StatBoostMilestoneTier.None;
+        PendingMilestoneFloor = 0;
+        return tiers != StatBoostMilestoneTier.None;
+    }
+
+    public void ClearPendingMilestoneShop()
+    {
+        PendingMilestoneShopTiers = StatBoostMilestoneTier.None;
+        PendingMilestoneFloor = 0;
+    }
     public bool IsCampaignCompleted { get; private set; }
     public bool IsEndlessLoop { get; private set; }
     public bool IsRunVictoryComplete { get; private set; }
@@ -831,11 +849,11 @@ public sealed class GameSimulation
         hero.HeroClass = heroClass;
         hero.MoveSpeed = safeSpeed;
         hero.CollisionRadius = safeRadius;
-        hero.MaxHealth = profile.MaxHealth;
-        hero.Health = profile.MaxHealth;
+        hero.MaxHealth = profile.MaxHealth + hero.StatBoosts.MaxHealthBonus;
+        hero.Health = hero.MaxHealth;
         hero.HealthDrainTicks = 0;
-        hero.MaxMagic = profile.MaxMagic;
-        hero.MaxStamina = profile.MaxStamina;
+        hero.MaxMagic = profile.MaxMagic * hero.StatBoosts.MaxMagicAndStaminaMultiplier;
+        hero.MaxStamina = profile.MaxStamina * hero.StatBoosts.MaxMagicAndStaminaMultiplier;
         hero.RefillResources();
         hero.Keys = 0;
         hero.ClearPermanentUpgrades();
@@ -889,10 +907,10 @@ public sealed class GameSimulation
         hero.HeroClass = heroClass;
         hero.MoveSpeed = profile.MoveSpeedUnits;
         hero.CollisionRadius = profile.CollisionRadius;
-        hero.MaxHealth = profile.MaxHealth;
-        hero.Health = Math.Clamp(hero.Health, 1, profile.MaxHealth);
-        hero.MaxMagic = profile.MaxMagic;
-        hero.MaxStamina = profile.MaxStamina;
+        hero.MaxHealth = profile.MaxHealth + hero.StatBoosts.MaxHealthBonus;
+        hero.Health = Math.Clamp(hero.Health, 1, hero.MaxHealth);
+        hero.MaxMagic = profile.MaxMagic * hero.StatBoosts.MaxMagicAndStaminaMultiplier;
+        hero.MaxStamina = profile.MaxStamina * hero.StatBoosts.MaxMagicAndStaminaMultiplier;
         hero.RefillResources();
         hero.IsAlive = hero.IsActive;
         hero.FireCooldown = 0.0f;
@@ -922,6 +940,147 @@ public sealed class GameSimulation
         ValidateSlot(slot);
         _heroes[slot].IsNpc = isNpc;
         UpdateNpcPartyLeader();
+    }
+
+    /// <summary>
+    /// Copies a player's persistent stat boosts into the hero slot and refreshes derived pools.
+    /// </summary>
+    public void SetHeroStatBoosts(int slot, StatBoostLoadout? loadout, bool refillHealthToNewMax = false)
+    {
+        ValidateSlot(slot);
+        SimHeroState hero = _heroes[slot];
+        int oldMaxHealth = hero.MaxHealth;
+        float oldMaxMagic = hero.MaxMagic;
+        float oldMaxStamina = hero.MaxStamina;
+
+        hero.StatBoosts.CopyFrom(loadout);
+        HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
+
+        hero.MaxHealth = profile.MaxHealth + hero.StatBoosts.MaxHealthBonus;
+        if (refillHealthToNewMax)
+        {
+            hero.Health = hero.MaxHealth;
+        }
+        else if (hero.MaxHealth > oldMaxHealth && hero.IsAlive)
+        {
+            hero.Health = Math.Min(hero.MaxHealth, hero.Health + (hero.MaxHealth - oldMaxHealth));
+        }
+        else
+        {
+            hero.Health = Math.Min(hero.Health, hero.MaxHealth);
+        }
+
+        hero.MaxMagic = profile.MaxMagic * hero.StatBoosts.MaxMagicAndStaminaMultiplier;
+        if (hero.MaxMagic > oldMaxMagic)
+        {
+            hero.Magic = MathF.Min(hero.MaxMagic, hero.Magic + (hero.MaxMagic - oldMaxMagic));
+        }
+        else
+        {
+            hero.Magic = MathF.Min(hero.Magic, hero.MaxMagic);
+        }
+
+        hero.MaxStamina = profile.MaxStamina * hero.StatBoosts.MaxMagicAndStaminaMultiplier;
+        if (hero.MaxStamina > oldMaxStamina)
+        {
+            hero.Stamina = MathF.Min(hero.MaxStamina, hero.Stamina + (hero.MaxStamina - oldMaxStamina));
+        }
+        else
+        {
+            hero.Stamina = MathF.Min(hero.Stamina, hero.MaxStamina);
+        }
+    }
+
+    /// <summary>
+    /// Authoritatively validates and applies a stat boost purchase using the hero's live run score.
+    /// </summary>
+    public bool TryPurchaseStatBoost(
+        int slot,
+        StatBoostId boostId,
+        StatBoostMilestoneTier allowedTiers,
+        out int newRank,
+        out int costPaid,
+        out int remainingScore,
+        out string error,
+        bool isMultiplayer = false)
+    {
+        newRank = 0;
+        costPaid = 0;
+        remainingScore = 0;
+        error = string.Empty;
+
+        if (slot < 0 || slot >= MaxPlayers)
+        {
+            error = "Invalid player slot.";
+            return false;
+        }
+
+        SimHeroState hero = _heroes[slot];
+        remainingScore = hero.Score;
+        if (!hero.IsActive)
+        {
+            error = "Player slot is not active.";
+            return false;
+        }
+
+        if (!StatBoostCatalog.IsValidId(boostId))
+        {
+            error = "Unknown stat boost.";
+            return false;
+        }
+
+        StatBoostDefinition def = StatBoostCatalog.Get(boostId);
+        if ((allowedTiers & def.Tier) == 0)
+        {
+            error = "That stat boost is not available at this milestone.";
+            return false;
+        }
+
+        if (def.RequiredHero.HasValue && def.RequiredHero.Value != hero.HeroClass)
+        {
+            error = "That stat boost is exclusive to another hero.";
+            return false;
+        }
+
+        int currentRank = hero.StatBoosts.GetRank(boostId);
+        if (currentRank >= def.MaxRank)
+        {
+            newRank = currentRank;
+            error = "Stat boost is already at maximum rank.";
+            return false;
+        }
+
+        int cost = def.GetCostForNextRank(currentRank, isMultiplayer);
+        if (hero.Score < cost)
+        {
+            newRank = currentRank;
+            error = $"Need {cost:N0} score (you have {hero.Score:N0}).";
+            return false;
+        }
+
+        hero.Score -= cost;
+        hero.StatBoosts.TryIncrementRank(boostId, out newRank);
+        SetHeroStatBoosts(slot, hero.StatBoosts, refillHealthToNewMax: false);
+
+        costPaid = cost;
+        remainingScore = hero.Score;
+        return true;
+    }
+
+    /// <summary>
+    /// Applies an authoritative stat boost rank update on a client after host confirmation.
+    /// </summary>
+    public void ApplyRemoteStatBoostPurchase(int slot, StatBoostId boostId, int newRank, int newScore)
+    {
+        if (slot < 0 || slot >= MaxPlayers || !StatBoostCatalog.IsValidId(boostId))
+        {
+            return;
+        }
+
+        SimHeroState hero = _heroes[slot];
+        hero.Score = Math.Max(0, newScore);
+        hero.StatBoosts.SetRank(boostId, newRank);
+        SetHeroStatBoosts(slot, hero.StatBoosts, refillHealthToNewMax: false);
     }
 
     /// <summary>
@@ -2045,10 +2204,11 @@ public sealed class GameSimulation
     /// </summary>
     public static int GetHeroShotDamage(SimHeroState hero, HeroProfile profile)
     {
-        float multiplier = 1.0f + 0.20f * hero.OgresStacks;
+        float multiplier = (1.0f + 0.20f * hero.OgresStacks) * hero.StatBoosts.RangedDamageMultiplier;
         if (hero.IsBloodrageActive)
         {
-            multiplier *= PotionConstants.BloodrageDamageMultiplier;
+            float bloodrageMult = PotionConstants.BloodrageDamageMultiplier + hero.StatBoosts.GrokkBloodrageDamageBonus;
+            multiplier *= bloodrageMult;
         }
 
         return Math.Max(1, (int)MathF.Round(profile.ShotDamage * multiplier));
@@ -2056,14 +2216,15 @@ public sealed class GameSimulation
 
     /// <summary>
     /// Computes a hero's deterministic melee damage against enemies and generators
-    /// (including Berserker's Draught stacks and Grokk's +50% Bloodrage bonus when active).
+    /// (including Berserker's Draught stacks, permanent stat boosts, and Grokk's Bloodrage bonus when active).
     /// </summary>
     public static int GetHeroMeleeDamage(SimHeroState hero, HeroProfile profile)
     {
-        float multiplier = 1.0f + 0.20f * hero.BerserkersStacks;
+        float multiplier = (1.0f + 0.20f * hero.BerserkersStacks) * hero.StatBoosts.MeleeDamageMultiplier;
         if (hero.IsBloodrageActive)
         {
-            multiplier *= PotionConstants.BloodrageDamageMultiplier;
+            float bloodrageMult = PotionConstants.BloodrageDamageMultiplier + hero.StatBoosts.GrokkBloodrageDamageBonus;
+            multiplier *= bloodrageMult;
         }
 
         return Math.Max(1, (int)MathF.Round(profile.MeleeDamage * multiplier));
@@ -2071,13 +2232,14 @@ public sealed class GameSimulation
 
     /// <summary>
     /// Computes a hero's deterministic movement speed in world units/sec
-    /// (including Grokk's +50% Bloodrage bonus when active).
+    /// (including permanent stat boosts and Grokk's +50% Bloodrage bonus when active).
     /// </summary>
     public static float GetHeroMoveSpeed(SimHeroState hero)
     {
+        float baseSpeed = hero.MoveSpeed * hero.StatBoosts.MoveSpeedMultiplier;
         return hero.IsBloodrageActive
-            ? hero.MoveSpeed * PotionConstants.BloodrageMoveSpeedMultiplier
-            : hero.MoveSpeed;
+            ? baseSpeed * PotionConstants.BloodrageMoveSpeedMultiplier
+            : baseSpeed;
     }
 
     /// <summary>
@@ -2119,7 +2281,11 @@ public sealed class GameSimulation
         }
 
         HeroProfile profile = HeroData.GetProfile(hero.HeroClass);
-        float armorMultiplier = MathF.Max(0.25f, profile.ArmorDamageMultiplier * MathF.Pow(0.90f, hero.IronbarkStacks));
+        float armorMultiplier = MathF.Max(
+            0.15f,
+            profile.ArmorDamageMultiplier
+            * MathF.Pow(0.90f, hero.IronbarkStacks)
+            * hero.StatBoosts.ArmorDamageMultiplier);
         int afterArmor = ignoreArmor
             ? rawDamage
             : Math.Max(1, (int)MathF.Round(rawDamage * armorMultiplier));
@@ -2128,7 +2294,8 @@ public sealed class GameSimulation
         bool stoneFormTriggered = !ignoreArmor && hero.HeroClass == HeroClass.Vesper && hero.IsStoneForm;
         if (stoneFormTriggered)
         {
-            finalDamage = Math.Max(1, (int)MathF.Round(afterArmor * PotionConstants.StoneFormDamageMultiplier));
+            float stoneFormMult = MathF.Max(0.15f, PotionConstants.StoneFormDamageMultiplier - hero.StatBoosts.VesperStoneFormDamageReductionBonus);
+            finalDamage = Math.Max(1, (int)MathF.Round(afterArmor * stoneFormMult));
         }
 
         hero.Health = Math.Max(0, hero.Health - finalDamage);
@@ -2887,7 +3054,8 @@ public sealed class GameSimulation
                 if (hero.HeroClass == HeroClass.Vesper)
                 {
                     hero.StandStillTimer += FixedDelta;
-                    if (hero.StandStillTimer >= PotionConstants.StoneFormStandThreshold)
+                    float stoneFormDelay = PotionConstants.StoneFormStandThreshold * hero.StatBoosts.VesperStoneFormActivationScale;
+                    if (hero.StandStillTimer >= stoneFormDelay)
                     {
                         hero.IsStoneForm = true;
                     }
@@ -2918,11 +3086,12 @@ public sealed class GameSimulation
                 || hero.MeleeSwingTimer > 0.0f
                 || hero.FireCooldown > 0.0f
                 || hero.MeleeCooldown > 0.0f;
-            float resourceRegenMultiplier = hero.HeroClass == HeroClass.Vesper
+            float stoneFormRegenMult = hero.HeroClass == HeroClass.Vesper
                 && hero.IsStoneForm
                 && !isAttacking
-                ? PotionConstants.StoneFormRegenMultiplier
+                ? PotionConstants.StoneFormRegenMultiplier + hero.StatBoosts.VesperStoneFormRegenBonus
                 : 1.0f;
+            float resourceRegenMultiplier = stoneFormRegenMult * hero.StatBoosts.MagicAndStaminaRegenMultiplier;
 
             if (hero.MagicRegenDelay > 0.0f)
             {
@@ -3018,7 +3187,13 @@ public sealed class GameSimulation
     {
         SimHeroState? caster = casterSlot >= 0 && casterSlot < MaxPlayers ? _heroes[casterSlot] : null;
         float magicDamageMultiplier = caster != null && caster.IsActive
-            ? 1.0f + 0.20f * caster.ArcaneStacks
+            ? (1.0f + 0.20f * caster.ArcaneStacks) * caster.StatBoosts.PotionBlastPowerMultiplier
+            : 1.0f;
+        float durationMultiplier = caster != null && caster.IsActive
+            ? caster.StatBoosts.GetPotionDurationMultiplier(heroClass)
+            : 1.0f;
+        float turretPowerMultiplier = caster != null && caster.IsActive && heroClass == HeroClass.Malachar
+            ? caster.StatBoosts.MalacharImpMasteryMultiplier
             : 1.0f;
 
         PotionTriggerResult result = Potions.TriggerClassPotion(
@@ -3026,7 +3201,9 @@ public sealed class GameSimulation
             casterSlot,
             origin,
             isShotVial,
-            magicDamageMultiplier);
+            magicDamageMultiplier,
+            durationMultiplier,
+            turretPowerMultiplier);
 
         if (caster != null && caster.IsActive && caster.IsAlive)
         {
@@ -3077,8 +3254,14 @@ public sealed class GameSimulation
         Vector2 spawnOrigin = ComputeProjectileSpawnOrigin(hero, profile, aimDir);
         int shotDamage = GetHeroShotDamage(hero, profile);
         float shotSpeedMult = MathF.Min(2.2f, 1.0f + 0.15f * hero.QuicksilverStacks);
-        float cooldownMult = MathF.Max(0.45f, 1.0f / (1.0f + 0.12f * hero.QuicksilverStacks));
+        float cooldownMult = MathF.Max(0.25f, 1.0f / ((1.0f + 0.12f * hero.QuicksilverStacks) * hero.StatBoosts.RangedAttackSpeedMultiplier));
         float effectiveCooldown = profile.ShotCooldown * cooldownMult;
+        float splashRadius = profile.ShotSplashRadius > 0.0f
+            ? profile.ShotSplashRadius * hero.StatBoosts.MalacharFireballSplashRadiusMultiplier
+            : 0.0f;
+        float splashFraction = profile.ShotSplashDamageFraction > 0.0f
+            ? MathF.Min(1.0f, profile.ShotSplashDamageFraction + hero.StatBoosts.MalacharFireballSplashDamageBonus)
+            : 0.0f;
 
         Projectiles.Spawn(new ProjectileSpawnRequest(
             Kind: profile.ProjectileKind,
@@ -3093,8 +3276,8 @@ public sealed class GameSimulation
             AppliesVenom: hero.HeroClass == HeroClass.Nyx,
             RemainingBounces: hero.IsMirrorRuneActive ? MirrorRuneBounceCount : 0,
             PiercesEnemies: hero.IsInfernoSigilActive,
-            SplashRadius: profile.ShotSplashRadius,
-            SplashDamageFraction: profile.ShotSplashDamageFraction));
+            SplashRadius: splashRadius,
+            SplashDamageFraction: splashFraction));
 
         hero.Magic = MathF.Max(0.0f, hero.Magic - profile.ShotMagicCost);
         hero.MagicRegenDelay = HeroData.ResourceRegenDelaySeconds;
@@ -3196,15 +3379,19 @@ public sealed class GameSimulation
         Vector2 swingDir = NormalizeSafe(hero.AimDirection);
         int meleeDamage = GetHeroMeleeDamage(hero, profile);
 
+        float meleeSpeedMult = hero.StatBoosts.MeleeAttackSpeedMultiplier;
+        float effectiveMeleeCooldown = MathF.Max(0.08f, profile.MeleeCooldown / meleeSpeedMult);
+        float effectiveSwingDuration = MathF.Max(0.06f, profile.MeleeSwingDuration / meleeSpeedMult);
+
         hero.ClearMeleeSwingHits();
         hero.ActiveMeleeDamage = meleeDamage;
         hero.Stamina = MathF.Max(0.0f, hero.Stamina - profile.MeleeStaminaCost);
         hero.StaminaRegenDelay = HeroData.ResourceRegenDelaySeconds;
-        hero.MeleeCooldown = profile.MeleeCooldown;
-        hero.MeleeSwingDuration = profile.MeleeSwingDuration;
-        hero.MeleeSwingTimer = profile.MeleeSwingDuration;
+        hero.MeleeCooldown = effectiveMeleeCooldown;
+        hero.MeleeSwingDuration = effectiveSwingDuration;
+        hero.MeleeSwingTimer = effectiveSwingDuration;
         hero.MeleeSwingDirection = swingDir;
-        hero.AttackPoseTimer = MathF.Max(hero.AttackPoseTimer, profile.MeleeSwingDuration);
+        hero.AttackPoseTimer = MathF.Max(hero.AttackPoseTimer, effectiveSwingDuration);
 
         _events.Add(new SimEvent(
             SimEventKind.HeroMeleeSwing,
@@ -3217,7 +3404,7 @@ public sealed class GameSimulation
 
         if (profile.IsMeleeDash)
         {
-            hero.MeleeDashRemainingDistance = profile.MeleeDashDistance;
+            hero.MeleeDashRemainingDistance = profile.MeleeDashDistance * hero.StatBoosts.NyxShadowDashDistanceMultiplier;
             StepHeroMeleeDash(hero, profile, sharedScreenBounds);
             if (CurrentMap != null && TryTriggerHeroTeleporter(hero))
             {
@@ -3233,7 +3420,8 @@ public sealed class GameSimulation
     private void StepHeroMeleeDash(SimHeroState hero, HeroProfile profile, Rect2? sharedScreenBounds)
     {
         Vector2 dashDir = NormalizeSafe(hero.MeleeSwingDirection);
-        float dashSpeed = profile.MeleeDashDistance / MathF.Max(FixedDelta, profile.MeleeSwingDuration);
+        float dashTotalDist = profile.MeleeDashDistance * hero.StatBoosts.NyxShadowDashDistanceMultiplier;
+        float dashSpeed = dashTotalDist / MathF.Max(FixedDelta, hero.MeleeSwingDuration);
         float desiredStep = hero.MeleeSwingTimer <= FixedDelta + 0.0005f
             ? hero.MeleeDashRemainingDistance
             : MathF.Min(hero.MeleeDashRemainingDistance, dashSpeed * FixedDelta);
@@ -3271,8 +3459,10 @@ public sealed class GameSimulation
             return;
         }
 
-        float entityHitRadius = hero.CollisionRadius + 0.15f;
-        float obstacleHitRadius = hero.CollisionRadius + 0.25f;
+        float entityHitRadius = (hero.CollisionRadius + 0.15f) * hero.StatBoosts.MeleeRadiusMultiplier;
+        float obstacleHitRadius = (hero.CollisionRadius + 0.25f) * hero.StatBoosts.MeleeRadiusMultiplier;
+        int venomDamage = Math.Max(1, (int)MathF.Round(VenomConstants.Damage * hero.StatBoosts.NyxVenomPotencyMultiplier));
+        float venomDelay = VenomConstants.DelaySeconds / hero.StatBoosts.NyxVenomSpeedMultiplier;
 
         // Hero melee dash vs enemies (Wraith & Reaper remain melee-immune).
         IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
@@ -3295,7 +3485,9 @@ public sealed class GameSimulation
                     appliesVenom: hero.HeroClass == HeroClass.Nyx,
                     sourceSlot: hero.SlotIndex,
                     out bool wasKilled,
-                    out int scoreReward);
+                    out int scoreReward,
+                    venomDamage: venomDamage,
+                    venomDelaySeconds: venomDelay);
 
                 if (dealt > 0)
                 {
@@ -3404,10 +3596,15 @@ public sealed class GameSimulation
         }
 
         // Match the visual melee slash arc's full outer reach and swept angular coverage.
-        float attackRange = profile.MeleeAttackRange;
-        float arcCos = profile.MeleeEffectiveArcCos;
+        float attackRange = profile.MeleeAttackRange * hero.StatBoosts.MeleeRadiusMultiplier;
+        float effectiveHalfAngle = hero.HeroClass == HeroClass.Grokk
+            ? MathF.Min(MathF.PI, profile.MeleeEffectiveArcHalfAngleRadians * hero.StatBoosts.GrokkCleaveArcWidthMultiplier)
+            : profile.MeleeEffectiveArcHalfAngleRadians;
+        float arcCos = MathF.Cos(effectiveHalfAngle);
+        int venomDamage = Math.Max(1, (int)MathF.Round(VenomConstants.Damage * hero.StatBoosts.NyxVenomPotencyMultiplier));
+        float venomDelay = VenomConstants.DelaySeconds / hero.StatBoosts.NyxVenomSpeedMultiplier;
 
-        // Hero melee vs enemies (Bloodrage +50% applies; Wraith & Reaper are melee-immune).
+        // Hero melee vs enemies (Bloodrage applies; Wraith & Reaper are melee-immune).
         IReadOnlyList<SimEnemyState> enemies = Enemies.Enemies;
         for (int e = 0; e < enemies.Count; e++)
         {
@@ -3428,7 +3625,9 @@ public sealed class GameSimulation
                     appliesVenom: hero.HeroClass == HeroClass.Nyx,
                     sourceSlot: hero.SlotIndex,
                     out bool wasKilled,
-                    out int scoreReward);
+                    out int scoreReward,
+                    venomDamage: venomDamage,
+                    venomDelaySeconds: venomDelay);
 
                 if (dealt > 0)
                 {
@@ -3626,8 +3825,9 @@ public sealed class GameSimulation
             case FloorPickupKind.RoastHaunch:
             case FloorPickupKind.MeadFlask:
                 int baseHeal = pickup.Value > 0 ? pickup.Value : PotionConstants.BaseFoodHeal;
+                float trollFoodMult = PotionConstants.TrollHideFoodHealMultiplier + hero.StatBoosts.GrokkFoodHealMultiplierBonus;
                 int heal = hero.HeroClass == HeroClass.Grokk
-                    ? (int)MathF.Round(baseHeal * PotionConstants.TrollHideFoodHealMultiplier)
+                    ? (int)MathF.Round(baseHeal * trollFoodMult)
                     : baseHeal;
                 hero.Health = Math.Min(hero.MaxHealth, hero.Health + heal);
                 if (hero.HeroClass == HeroClass.Grokk)
@@ -4321,6 +4521,7 @@ public sealed class GameSimulation
         if (_pendingExitWarpTargetFloor > 0
             && DungeonGenerator.CanWarpSafelyToFloor(CurrentFloor, _pendingExitWarpTargetFloor))
         {
+            int previousFloor = CurrentFloor;
             int targetFloor = _pendingExitWarpTargetFloor;
             _pendingExitWarpTargetFloor = 0;
             _events.Add(new SimEvent(
@@ -4332,6 +4533,12 @@ public sealed class GameSimulation
                 Value: targetFloor,
                 HeroClass: heroClass));
             LoadFloor(targetFloor, preserveHeroState: true);
+            StatBoostMilestoneTier crossedWarp = StatBoostCatalog.GetCrossedFloorMilestones(previousFloor, targetFloor);
+            if (crossedWarp != StatBoostMilestoneTier.None)
+            {
+                PendingMilestoneShopTiers = crossedWarp;
+                PendingMilestoneFloor = targetFloor;
+            }
             _events.Add(new SimEvent(
                 SimEventKind.FloorTransitioned,
                 SourceSlot: finalSlot,
@@ -4358,8 +4565,15 @@ public sealed class GameSimulation
             return;
         }
 
+        int prevFloor = CurrentFloor;
         int nextFloor = CurrentFloor + 1;
         LoadFloor(nextFloor, preserveHeroState: true);
+        StatBoostMilestoneTier crossedNext = StatBoostCatalog.GetCrossedFloorMilestones(prevFloor, nextFloor);
+        if (crossedNext != StatBoostMilestoneTier.None)
+        {
+            PendingMilestoneShopTiers = crossedNext;
+            PendingMilestoneFloor = nextFloor;
+        }
         _events.Add(new SimEvent(
             SimEventKind.FloorTransitioned,
             SourceSlot: finalSlot,
@@ -4391,6 +4605,12 @@ public sealed class GameSimulation
             HeroClass: heroClass));
 
         LoadFloor(returnFloor, preserveHeroState: true);
+        StatBoostMilestoneTier crossedTreasure = StatBoostCatalog.GetCrossedFloorMilestones(Math.Max(1, returnFloor - 1), returnFloor);
+        if (crossedTreasure != StatBoostMilestoneTier.None)
+        {
+            PendingMilestoneShopTiers = crossedTreasure;
+            PendingMilestoneFloor = returnFloor;
+        }
 
         _events.Add(new SimEvent(
             SimEventKind.FloorTransitioned,
@@ -4830,6 +5050,15 @@ public sealed class GameSimulation
                 float hitRadius = proj.Radius + enemy.CollisionRadius;
                 if (proj.Position.DistanceSquaredTo(enemy.Position) <= hitRadius * hitRadius)
                 {
+                    int projVenomDamage = VenomConstants.Damage;
+                    float projVenomDelay = VenomConstants.DelaySeconds;
+                    if (proj.AppliesVenom && proj.OwnerSlot >= 0 && proj.OwnerSlot < MaxPlayers)
+                    {
+                        StatBoostLoadout ownerBoosts = _heroes[proj.OwnerSlot].StatBoosts;
+                        projVenomDamage = Math.Max(1, (int)MathF.Round(VenomConstants.Damage * ownerBoosts.NyxVenomPotencyMultiplier));
+                        projVenomDelay = VenomConstants.DelaySeconds / ownerBoosts.NyxVenomSpeedMultiplier;
+                    }
+
                     int dealt = Enemies.ApplyDamage(
                         enemy,
                         proj.Damage,
@@ -4838,7 +5067,9 @@ public sealed class GameSimulation
                         appliesVenom: proj.AppliesVenom,
                         sourceSlot: proj.OwnerSlot,
                         out bool wasKilled,
-                        out int scoreReward);
+                        out int scoreReward,
+                        venomDamage: projVenomDamage,
+                        venomDelaySeconds: projVenomDelay);
 
                     if (dealt > 0)
                     {
@@ -5019,8 +5250,6 @@ public sealed class GameSimulation
 
     private void StepMalacharShoulderImp()
     {
-        float leashRangeSq = PotionConstants.ImpFetchLeashRange * PotionConstants.ImpFetchLeashRange;
-
         for (int i = 0; i < MaxPlayers; i++)
         {
             SimHeroState hero = _heroes[i];
@@ -5028,6 +5257,10 @@ public sealed class GameSimulation
             {
                 continue;
             }
+
+            float impMastery = hero.StatBoosts.MalacharImpMasteryMultiplier;
+            float leashRange = PotionConstants.ImpFetchLeashRange * impMastery;
+            float leashRangeSq = leashRange * leashRange;
 
             Vector2 perchPos = ComputeShoulderImpPerchPosition(hero);
 
@@ -5138,7 +5371,7 @@ public sealed class GameSimulation
             int heroShotDamage = GetHeroShotDamage(hero, HeroData.Malachar);
             int impDamage = Math.Max(
                 1,
-                (int)MathF.Round(heroShotDamage * PotionConstants.ShoulderImpDamageFraction, MidpointRounding.AwayFromZero));
+                (int)MathF.Round(heroShotDamage * PotionConstants.ShoulderImpDamageFraction * impMastery, MidpointRounding.AwayFromZero));
 
             Projectiles.Spawn(new ProjectileSpawnRequest(
                 Kind: ProjectileKind.ImpFelBolt,
@@ -5155,7 +5388,7 @@ public sealed class GameSimulation
                 SplashRadius: 0.0f,
                 SplashDamageFraction: 0.0f));
 
-            hero.ShoulderImpCooldown = PotionConstants.ShoulderImpFireInterval;
+            hero.ShoulderImpCooldown = MathF.Max(0.25f, PotionConstants.ShoulderImpFireInterval / impMastery);
 
             _events.Add(new SimEvent(
                 SimEventKind.ProjectileSpawned,
@@ -5225,7 +5458,8 @@ public sealed class GameSimulation
     {
         bestPickup = null;
         IReadOnlyList<SimFloorPickup> pickups = Potions.FloorPickups;
-        float fetchRangeSq = PotionConstants.ImpFetchRange * PotionConstants.ImpFetchRange;
+        float fetchRange = PotionConstants.ImpFetchRange * hero.StatBoosts.MalacharImpMasteryMultiplier;
+        float fetchRangeSq = fetchRange * fetchRange;
         Vector2 impPos = hero.ShoulderImpPosition;
 
         SimFloorPickup? bestUnclaimed = null;
