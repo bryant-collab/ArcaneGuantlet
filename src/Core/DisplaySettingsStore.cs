@@ -251,9 +251,11 @@ public sealed class DisplaySettingsStore
         if (WindowMode == DisplayWindowMode.Fullscreen)
         {
             DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+            Input.MouseMode = Input.MouseModeEnum.Confined;
             return;
         }
 
+        Input.MouseMode = Input.MouseModeEnum.Visible;
         DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
         DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.Borderless, false);
 
