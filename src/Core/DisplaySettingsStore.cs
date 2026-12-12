@@ -42,6 +42,7 @@ public sealed class DisplaySettingsStore
     public const int MinHeight = 600;
     public const DisplayWindowMode DefaultWindowMode = DisplayWindowMode.Windowed;
     public const bool DefaultLockCursorInFullscreen = true;
+    public const bool DefaultShowMultiplayerNameplates = true;
 
     private static readonly ResolutionOption[] StandardResolutions =
     {
@@ -72,6 +73,7 @@ public sealed class DisplaySettingsStore
     public bool ShowCombatReticle { get; private set; } = true;
     public bool ShowAimChevron { get; private set; } = true;
     public bool ShowAimTether { get; private set; } = true;
+    public bool ShowMultiplayerNameplates { get; private set; } = DefaultShowMultiplayerNameplates;
 
     public event Action? Changed;
 
@@ -84,6 +86,11 @@ public sealed class DisplaySettingsStore
     /// Raised when any local-only aim clarity option (reticle, chevron, tether) changes.
     /// </summary>
     public event Action? AimAssistChanged;
+
+    /// <summary>
+    /// Raised when the overhead multiplayer nameplate visibility option changes.
+    /// </summary>
+    public event Action? MultiplayerNameplatesChanged;
 
     public DisplaySettingsStore(string filePath = DefaultFilePath)
     {
@@ -211,16 +218,37 @@ public sealed class DisplaySettingsStore
     }
 
     /// <summary>
+    /// Updates whether overhead P1-P4 player nameplates are shown during multiplayer matches and persists to disk.
+    /// </summary>
+    public void SetShowMultiplayerNameplates(bool show)
+    {
+        if (ShowMultiplayerNameplates == show)
+        {
+            return;
+        }
+
+        ShowMultiplayerNameplates = show;
+        Save();
+        MultiplayerNameplatesChanged?.Invoke();
+    }
+
+    /// <summary>
     /// Restores default display settings (1280×720 Windowed, cursor locked in fullscreen), applies them, and persists to disk.
     /// </summary>
     public void ResetToDefaults(bool applyImmediately = true)
     {
         bool lockChanged = LockCursorInFullscreen != DefaultLockCursorInFullscreen;
+        bool nameplatesChanged = ShowMultiplayerNameplates != DefaultShowMultiplayerNameplates;
         LockCursorInFullscreen = DefaultLockCursorInFullscreen;
+        ShowMultiplayerNameplates = DefaultShowMultiplayerNameplates;
         SetDisplaySettings(DefaultWindowMode, new ResolutionOption(DefaultWidth, DefaultHeight), applyImmediately);
         if (lockChanged)
         {
             CursorLockChanged?.Invoke();
+        }
+        if (nameplatesChanged)
+        {
+            MultiplayerNameplatesChanged?.Invoke();
         }
     }
 
@@ -235,6 +263,7 @@ public sealed class DisplaySettingsStore
         ShowCombatReticle = true;
         ShowAimChevron = true;
         ShowAimTether = true;
+        ShowMultiplayerNameplates = DefaultShowMultiplayerNameplates;
 
         if (!FileAccess.FileExists(FilePath))
         {
@@ -270,6 +299,7 @@ public sealed class DisplaySettingsStore
             ShowCombatReticle = loaded.ShowCombatReticle;
             ShowAimChevron = loaded.ShowAimChevron;
             ShowAimTether = loaded.ShowAimTether;
+            ShowMultiplayerNameplates = loaded.ShowMultiplayerNameplates;
         }
         catch (Exception ex)
         {
@@ -304,6 +334,7 @@ public sealed class DisplaySettingsStore
                 ShowCombatReticle = ShowCombatReticle,
                 ShowAimChevron = ShowAimChevron,
                 ShowAimTether = ShowAimTether,
+                ShowMultiplayerNameplates = ShowMultiplayerNameplates,
             };
 
             string json = JsonSerializer.Serialize(payload, SerializerOptions);
@@ -420,5 +451,6 @@ public sealed class DisplaySettingsStore
         public bool ShowCombatReticle { get; set; } = true;
         public bool ShowAimChevron { get; set; } = true;
         public bool ShowAimTether { get; set; } = true;
+        public bool ShowMultiplayerNameplates { get; set; } = DefaultShowMultiplayerNameplates;
     }
 }

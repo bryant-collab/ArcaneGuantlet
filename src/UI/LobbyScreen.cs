@@ -9,7 +9,7 @@ namespace ArcaneGuantlet.UI;
 /// <summary>
 /// Pre-game Lobby Screen supporting Solo setup, Online Host Lobby (with Join Code + Copy,
 /// Friendly Fire toggle, and 4-slot party roster), and Online Client Join mode (Join Code / IP entry).
-/// Enforces first-come hero locking across occupied slots so no two players can pick the same hero.
+/// Allows each player to freely choose any hero, including duplicate heroes across slots.
 /// </summary>
 public partial class LobbyScreen : Control
 {
@@ -323,7 +323,7 @@ public partial class LobbyScreen : Control
     }
 
     /// <summary>
-    /// Updates a lobby slot (used by host/client network sync in Phase 7) and refreshes hero locks.
+    /// Updates a lobby slot (used by host/client network sync in Phase 7) and refreshes UI.
     /// </summary>
     public void ApplySlotState(int slotIndex, bool occupied, string displayName, HeroClass heroClass, bool ready)
     {
@@ -338,43 +338,16 @@ public partial class LobbyScreen : Control
         slot.HeroClass = heroClass;
         slot.Ready = occupied && ready;
 
-        // If local slot now conflicts with a remote slot that claimed our hero, reassign local to first free hero
-        if (slotIndex != _config.LocalSlot && occupied && _config.LocalPlayer.HeroClass == heroClass)
-        {
-            AssignFirstAvailableHero(_config.LocalSlot);
-        }
-
         RefreshAllUi();
     }
 
     /// <summary>
-    /// Attempts to select <paramref name="heroClass"/> for <paramref name="slotIndex"/>, respecting first-come hero lock.
+    /// Selects <paramref name="heroClass"/> for <paramref name="slotIndex"/>. Duplicate heroes across slots are allowed.
     /// </summary>
     public bool TrySelectHero(int slotIndex, HeroClass heroClass)
     {
         if (slotIndex < 0 || slotIndex >= GameSimulation.MaxPlayers)
         {
-            return false;
-        }
-
-        if (_config.IsHeroTakenByOtherSlot(heroClass, slotIndex))
-        {
-            // Allow the host to swap heroes with an NPC teammate by clicking that hero's card.
-            if (_config.IsHost && slotIndex == _config.LocalSlot)
-            {
-                int ownerSlot = FindHeroOwnerSlot(heroClass);
-                if (ownerSlot > 0 && _config.Slots[ownerSlot].IsNpc)
-                {
-                    HeroClass previousHero = _config.Slots[slotIndex].HeroClass;
-                    _config.Slots[slotIndex].HeroClass = heroClass;
-                    _config.Slots[ownerSlot].HeroClass = previousHero;
-                    _config.Slots[ownerSlot].DisplayName = PlayerSlotConfig.FormatNpcDisplayName(previousHero);
-                    RefreshAllUi();
-                    EmitLocalPlayerChanged();
-                    return true;
-                }
-            }
-
             return false;
         }
 
@@ -499,7 +472,7 @@ public partial class LobbyScreen : Control
 
         Label heroHeaderLbl = new()
         {
-            Text = "SELECT YOUR HERO  (FIRST-COME LOCKED — NO DUPLICATES)",
+            Text = "SELECT YOUR HERO",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         heroHeaderLbl.AddThemeFontSizeOverride("font_size", 15);
@@ -682,7 +655,7 @@ public partial class LobbyScreen : Control
             hbox.AddChild(addNpcButton);
 
             cycleNpcHeroButton = CreateCompactSlotButton("HERO", TextGold);
-            cycleNpcHeroButton.TooltipText = "Switch this NPC teammate to another available hero";
+            cycleNpcHeroButton.TooltipText = "Switch this NPC teammate's hero";
             cycleNpcHeroButton.Visible = false;
             cycleNpcHeroButton.Pressed += () => CycleNpcHeroRequested?.Invoke(capturedSlot);
             hbox.AddChild(cycleNpcHeroButton);
@@ -1062,7 +1035,7 @@ public partial class LobbyScreen : Control
             if (slot.Occupied)
             {
                 HeroProfile profile = HeroData.GetProfile(slot.HeroClass);
-                w.SlotColorBar.Color = profile.PlayerColor with { A = 1.0f };
+                w.SlotColorBar.Color = HeroData.GetSlotRingColor(i) with { A = 1.0f };
                 w.Portrait.Texture = LoadTextureSafe(profile.PortraitSpritePath);
                 w.PlayerNameLabel.Text = isLocal ? $"{slot.DisplayName} (You)" : slot.DisplayName;
                 w.PlayerNameLabel.AddThemeColorOverride("font_color", slot.IsNpc ? TextNpc : TextParchment);
@@ -1085,7 +1058,7 @@ public partial class LobbyScreen : Control
                 if (w.CycleNpcHeroButton != null)
                 {
                     w.CycleNpcHeroButton.Visible = canHostManageNpc && slot.IsNpc;
-                    w.CycleNpcHeroButton.Disabled = _config.OccupiedSlotCount >= HeroData.Profiles.Count;
+                    w.CycleNpcHeroButton.Disabled = false;
                 }
 
                 if (w.RemoveNpcButton != null)
@@ -1134,9 +1107,8 @@ public partial class LobbyScreen : Control
                 continue;
             }
 
-            int ownerSlot = FindHeroOwnerSlot(profile.HeroClass);
-            bool isLocalSelection = ownerSlot == _config.LocalSlot;
-            bool isLockedByOther = ownerSlot >= 0 && ownerSlot != _config.LocalSlot;
+            bool isLocalSelection = _config.LocalPlayer.HeroClass == profile.HeroClass;
+            string otherPickers = FormatOtherSlotsWithHero(profile.HeroClass);
 
             if (isLocalSelection)
             {
@@ -1144,25 +1116,12 @@ public partial class LobbyScreen : Control
                     new Color(0.15f, 0.135f, 0.19f, 0.98f),
                     profile.PlayerColor with { A = 1.0f },
                     3, 12, 10));
-                w.LockBadge.Text = "YOUR HERO";
+                w.LockBadge.Text = string.IsNullOrEmpty(otherPickers)
+                    ? "YOUR HERO"
+                    : $"YOUR HERO • {otherPickers}";
                 w.LockBadge.AddThemeColorOverride("font_color", TextGold);
                 w.SelectButton.Disabled = false;
                 w.SelectButton.Text = $"SELECTED ({profile.DisplayName.ToUpperInvariant()})";
-            }
-            else if (isLockedByOther)
-            {
-                PlayerSlotConfig owner = _config.Slots[ownerSlot];
-                bool canSwapWithNpc = _config.IsHost && _config.IsOnlineCoop && owner.IsNpc;
-                w.Card.AddThemeStyleboxOverride("panel", CreateStyleBox(
-                    new Color(0.065f, 0.060f, 0.082f, 0.85f),
-                    owner.IsNpc ? TextNpc with { A = 0.55f } : BorderMuted,
-                    1, 12, 10));
-                w.LockBadge.Text = owner.IsNpc ? $"NPC (P{ownerSlot + 1})" : $"LOCKED (P{ownerSlot + 1})";
-                w.LockBadge.AddThemeColorOverride("font_color", owner.IsNpc ? TextNpc : TextCrimson);
-                w.SelectButton.Disabled = !canSwapWithNpc;
-                w.SelectButton.Text = canSwapWithNpc
-                    ? $"SWAP WITH {owner.DisplayName.ToUpperInvariant()}"
-                    : $"TAKEN BY {owner.DisplayName.ToUpperInvariant()}";
             }
             else
             {
@@ -1170,37 +1129,35 @@ public partial class LobbyScreen : Control
                     PanelRecessed,
                     BorderBronze,
                     1, 12, 10));
-                w.LockBadge.Text = "AVAILABLE";
-                w.LockBadge.AddThemeColorOverride("font_color", TextMuted);
+                w.LockBadge.Text = string.IsNullOrEmpty(otherPickers)
+                    ? "AVAILABLE"
+                    : $"PICKED: {otherPickers}";
+                w.LockBadge.AddThemeColorOverride("font_color", string.IsNullOrEmpty(otherPickers) ? TextMuted : TextParchment);
                 w.SelectButton.Disabled = false;
                 w.SelectButton.Text = $"PICK {profile.DisplayName.ToUpperInvariant()}";
             }
         }
     }
 
-    private int FindHeroOwnerSlot(HeroClass heroClass)
+    private string FormatOtherSlotsWithHero(HeroClass heroClass)
     {
+        List<string>? tags = null;
         for (int i = 0; i < GameSimulation.MaxPlayers; i++)
         {
-            if (_config.Slots[i].Occupied && _config.Slots[i].HeroClass == heroClass)
+            if (i == _config.LocalSlot)
             {
-                return i;
+                continue;
+            }
+
+            PlayerSlotConfig slot = _config.Slots[i];
+            if (slot.Occupied && slot.HeroClass == heroClass)
+            {
+                tags ??= new List<string>(GameSimulation.MaxPlayers);
+                tags.Add($"P{i + 1}");
             }
         }
 
-        return -1;
-    }
-
-    private void AssignFirstAvailableHero(int slotIndex)
-    {
-        foreach (HeroProfile profile in HeroData.Profiles)
-        {
-            if (!_config.IsHeroTakenByOtherSlot(profile.HeroClass, slotIndex))
-            {
-                _config.Slots[slotIndex].HeroClass = profile.HeroClass;
-                return;
-            }
-        }
+        return tags == null ? string.Empty : string.Join(", ", tags);
     }
 
     private void OnDisplayNameChanged(string newText)

@@ -16,6 +16,7 @@ public partial class HeroController : Node3D
 {
     private const float ImpHoverBaseY = 1.62f;
     private const float ImpFetchHoverBaseY = 1.05f;
+    private const float NameplateHeightOffset = 0.34f;
 
     public int SlotIndex { get; private set; }
     public HeroClass HeroClass { get; private set; } = HeroClass.Grokk;
@@ -24,6 +25,9 @@ public partial class HeroController : Node3D
     public CardinalDirection Facing => _facing;
 
     private HeroMeleeVisual? _meleeVisual;
+    private Label3D? _nameplateLabel;
+    private string _nameplateDisplayName = string.Empty;
+    private bool _nameplateVisible;
 
     private Texture2D? _idleTexture;
     private Texture2D? _idleBackTexture;
@@ -86,10 +90,24 @@ public partial class HeroController : Node3D
             };
             AddChild(_meleeVisual);
 
+            _nameplateLabel = CreateNameplateLabel(slotIndex);
+            AddChild(_nameplateLabel);
+
             _initialized = true;
         }
 
         ConfigureHeroClass(heroClass);
+        RefreshNameplate();
+    }
+
+    /// <summary>
+    /// Sets the overhead multiplayer nameplate text and visibility for this hero slot.
+    /// </summary>
+    public void SetNameplate(string? displayName, bool visible)
+    {
+        _nameplateDisplayName = displayName?.Trim() ?? string.Empty;
+        _nameplateVisible = visible;
+        RefreshNameplate();
     }
 
     /// <summary>
@@ -126,8 +144,13 @@ public partial class HeroController : Node3D
             texture: _activeTexture,
             heightUnits: _profile.VisualHeightUnits,
             shadowRadius: _profile.ShadowRadius,
-            playerRingColor: _profile.PlayerColor);
+            playerRingColor: HeroData.GetSlotRingColor(SlotIndex));
         BodyActor?.SetSquashStretch(Vector3.One);
+
+        if (_nameplateLabel != null)
+        {
+            _nameplateLabel.Position = new Vector3(0.0f, _profile.VisualHeightUnits + NameplateHeightOffset, 0.0f);
+        }
 
         ConfigureImpFamiliar();
         _meleeVisual?.ConfigureForHero(_profile);
@@ -677,6 +700,44 @@ public partial class HeroController : Node3D
             _impCurrentY + bobY,
             offsetZ + lungeOffset.Y);
         ImpActor.SetFacingFromX(state.AimDirection.X);
+    }
+
+    private static Label3D CreateNameplateLabel(int slotIndex)
+    {
+        Color slotColor = HeroData.GetSlotRingColor(slotIndex) with { A = 1.0f };
+        return new Label3D
+        {
+            Name = "OverheadNameplate",
+            Text = $"P{slotIndex + 1}",
+            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            NoDepthTest = true,
+            RenderPriority = 10,
+            OutlineRenderPriority = 9,
+            FontSize = 36,
+            OutlineSize = 10,
+            PixelSize = 0.0085f,
+            Modulate = slotColor,
+            OutlineModulate = new Color(0.03f, 0.02f, 0.04f, 0.96f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Visible = false,
+        };
+    }
+
+    private void RefreshNameplate()
+    {
+        if (_nameplateLabel == null)
+        {
+            return;
+        }
+
+        string slotTag = $"P{SlotIndex + 1}";
+        _nameplateLabel.Text = string.IsNullOrEmpty(_nameplateDisplayName)
+            ? slotTag
+            : $"{slotTag} · {_nameplateDisplayName}";
+        _nameplateLabel.Modulate = HeroData.GetSlotRingColor(SlotIndex) with { A = 1.0f };
+        _nameplateLabel.Position = new Vector3(0.0f, _profile.VisualHeightUnits + NameplateHeightOffset, 0.0f);
+        _nameplateLabel.Visible = _nameplateVisible;
     }
 
     private static Texture2D? LoadOptionalTexture(string? path, string label)

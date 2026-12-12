@@ -29,6 +29,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
     private CheckButton? _reticleToggle;
     private CheckButton? _chevronToggle;
     private CheckButton? _tetherToggle;
+    private CheckButton? _nameplatesToggle;
     private Button? _resetButton;
 
     private static readonly Color PanelRecessed = new(0.075f, 0.070f, 0.098f, 0.96f);
@@ -52,6 +53,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _store.Changed -= OnStoreChanged;
         _store.CursorLockChanged -= RefreshCursorLockToggle;
         _store.AimAssistChanged -= RefreshAimToggles;
+        _store.MultiplayerNameplatesChanged -= RefreshNameplatesToggle;
     }
 
     public void SetDisplaySettingsStore(DisplaySettingsStore store)
@@ -66,10 +68,12 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _store.Changed -= OnStoreChanged;
         _store.CursorLockChanged -= RefreshCursorLockToggle;
         _store.AimAssistChanged -= RefreshAimToggles;
+        _store.MultiplayerNameplatesChanged -= RefreshNameplatesToggle;
         _store = store;
         _store.Changed += OnStoreChanged;
         _store.CursorLockChanged += RefreshCursorLockToggle;
         _store.AimAssistChanged += RefreshAimToggles;
+        _store.MultiplayerNameplatesChanged += RefreshNameplatesToggle;
         SyncFromStore();
     }
 
@@ -84,6 +88,7 @@ public partial class DisplayOptionsPanel : VBoxContainer
         RefreshControls();
         RefreshCursorLockToggle();
         RefreshAimToggles();
+        RefreshNameplatesToggle();
         SetStatus(FormatActiveSummary(), isHighlight: false);
     }
 
@@ -124,6 +129,23 @@ public partial class DisplayOptionsPanel : VBoxContainer
             _reticleToggle?.ButtonPressed ?? true,
             _chevronToggle?.ButtonPressed ?? true,
             _tetherToggle?.ButtonPressed ?? true);
+    }
+
+    private void RefreshNameplatesToggle()
+    {
+        _suppressUiEvents = true;
+        _nameplatesToggle?.SetPressedNoSignal(_store.ShowMultiplayerNameplates);
+        _suppressUiEvents = false;
+    }
+
+    private void OnNameplatesToggleChanged(bool pressed)
+    {
+        if (_suppressUiEvents)
+        {
+            return;
+        }
+
+        _store.SetShowMultiplayerNameplates(pressed);
     }
 
     private CheckButton AddToggleRow(string title, string subtitle, Action<bool> onToggled)
@@ -273,6 +295,10 @@ public partial class DisplayOptionsPanel : VBoxContainer
         _reticleToggle = AddToggleRow("COMBAT RETICLE", "High-contrast custom crosshair replaces the system cursor during gameplay.", OnAimToggleChanged);
         _chevronToggle = AddToggleRow("AIM CHEVRON", "Directional marker on your hero's ground ring that points where you aim.", OnAimToggleChanged);
         _tetherToggle = AddToggleRow("AIM TETHER", "Faint dotted line from your hero to the cursor.", OnAimToggleChanged);
+        _nameplatesToggle = AddToggleRow(
+            "MULTIPLAYER NAMEPLATES",
+            "Shows slot-colored P1–P4 player names above heroes during multiplayer matches.",
+            OnNameplatesToggleChanged);
 
         // Status line
         _statusLabel = new Label

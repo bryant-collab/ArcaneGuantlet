@@ -24,7 +24,7 @@ public sealed class DropInMatchInfo
 
 /// <summary>
 /// Manages online host and client lobby state over <see cref="INetTransport"/> and <see cref="UpnpHelper"/>:
-/// slot assignment, first-come locked hero selection, display name sanitization, friendly fire sync,
+/// slot assignment, hero selection, display name sanitization, friendly fire sync,
 /// and synchronized match start.
 /// </summary>
 public sealed class LobbyNetSession : IDisposable
@@ -179,27 +179,7 @@ public sealed class LobbyNetSession : IDisposable
             hostSlot.Occupied = true;
             hostSlot.DisplayName = sanitized;
             hostSlot.Ready = ready;
-
-            if (!_config.IsHeroTakenByOtherSlot(heroClass, excludingSlot: 0))
-            {
-                hostSlot.HeroClass = heroClass;
-            }
-            else
-            {
-                // If an NPC holds the hero the host wants, swap heroes with that NPC seamlessly.
-                for (int i = 1; i < GameSimulation.MaxPlayers; i++)
-                {
-                    PlayerSlotConfig other = _config.Slots[i];
-                    if (other.Occupied && other.IsNpc && other.HeroClass == heroClass)
-                    {
-                        HeroClass previousHostHero = hostSlot.HeroClass;
-                        hostSlot.HeroClass = heroClass;
-                        other.HeroClass = previousHostHero;
-                        other.DisplayName = PlayerSlotConfig.FormatNpcDisplayName(previousHostHero);
-                        break;
-                    }
-                }
-            }
+            hostSlot.HeroClass = heroClass;
 
             BroadcastLobbyState();
             LobbyStateChanged?.Invoke(_config.Clone());
@@ -256,9 +236,7 @@ public sealed class LobbyNetSession : IDisposable
             return false;
         }
 
-        HeroClass assignedHero = preferredHero.HasValue && !_config.IsHeroTakenByOtherSlot(preferredHero.Value, excludingSlot: slotIndex)
-            ? preferredHero.Value
-            : FindFirstAvailableHero(slotIndex);
+        HeroClass assignedHero = preferredHero ?? FindFirstAvailableHero(slotIndex);
 
         _slotToPeer[slotIndex] = 0;
         _slotSessionTokens[slotIndex] = 0;
@@ -308,20 +286,12 @@ public sealed class LobbyNetSession : IDisposable
 
         int heroCount = HeroData.Profiles.Count;
         int startIndex = (int)slot.HeroClass;
-        for (int offset = 1; offset < heroCount; offset++)
-        {
-            HeroClass candidate = HeroData.Profiles[(startIndex + offset) % heroCount].HeroClass;
-            if (!_config.IsHeroTakenByOtherSlot(candidate, excludingSlot: slotIndex))
-            {
-                slot.HeroClass = candidate;
-                slot.DisplayName = PlayerSlotConfig.FormatNpcDisplayName(candidate);
-                BroadcastLobbyState();
-                LobbyStateChanged?.Invoke(_config.Clone());
-                return true;
-            }
-        }
-
-        return false;
+        HeroClass candidate = HeroData.Profiles[(startIndex + 1) % heroCount].HeroClass;
+        slot.HeroClass = candidate;
+        slot.DisplayName = PlayerSlotConfig.FormatNpcDisplayName(candidate);
+        BroadcastLobbyState();
+        LobbyStateChanged?.Invoke(_config.Clone());
+        return true;
     }
 
     public bool TryStartMatch(out MatchConfig? matchConfig, out string error)
@@ -699,9 +669,7 @@ public sealed class LobbyNetSession : IDisposable
             FreeSlot(slot);
         }
 
-        HeroClass assignedHero = _config.IsHeroTakenByOtherSlot(preferredHero, excludingSlot: slot)
-            ? FindFirstAvailableHero(slot)
-            : preferredHero;
+        HeroClass assignedHero = preferredHero;
 
         _peerToSlot[senderPeerId] = slot;
         _slotToPeer[slot] = senderPeerId;
@@ -735,11 +703,7 @@ public sealed class LobbyNetSession : IDisposable
         slotCfg.DisplayName = MatchConfig.SanitizeDisplayName(displayName);
         slotCfg.Ready = ready;
 
-        // First-come hero locking: reject duplicate hero picks and keep previous hero.
-        if (!_config.IsHeroTakenByOtherSlot(heroClass, excludingSlot: slot))
-        {
-            slotCfg.HeroClass = heroClass;
-        }
+        slotCfg.HeroClass = heroClass;
 
         BroadcastLobbyState();
         LobbyStateChanged?.Invoke(_config.Clone());

@@ -1094,9 +1094,7 @@ public sealed class MatchNetSession : IDisposable
             ClearSlotConfig(freeSlot);
         }
 
-        HeroClass assignedHero = IsHeroTaken(preferredHero, excludingSlot: freeSlot)
-            ? FindFirstFreeHero(excludingSlot: freeSlot)
-            : preferredHero;
+        HeroClass assignedHero = preferredHero;
 
         _peerToSlot[senderPeerId] = freeSlot;
         _slotToPeer[freeSlot] = senderPeerId;
@@ -1426,32 +1424,6 @@ public sealed class MatchNetSession : IDisposable
         _slots[slot].Ready = false;
         _slots[slot].IsNpc = false;
         _npcAi.ResetSlot(slot);
-    }
-
-    private bool IsHeroTaken(HeroClass heroClass, int excludingSlot)
-    {
-        for (int i = 0; i < GameSimulation.MaxPlayers; i++)
-        {
-            if (i != excludingSlot && _slots[i].Occupied && _slots[i].HeroClass == heroClass)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private HeroClass FindFirstFreeHero(int excludingSlot)
-    {
-        foreach (HeroProfile profile in HeroData.Profiles)
-        {
-            if (!IsHeroTaken(profile.HeroClass, excludingSlot))
-            {
-                return profile.HeroClass;
-            }
-        }
-
-        return HeroClass.Grokk;
     }
 
     private void ResetInternalState()

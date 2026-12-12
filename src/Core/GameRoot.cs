@@ -301,6 +301,7 @@ public partial class GameRoot : Node3D
         Keybinds.Load();
         DisplaySettings.Load();
         DisplaySettings.ApplyToWindow();
+        DisplaySettings.MultiplayerNameplatesChanged += SyncHeroNameplates;
         GameplaySettings.Load();
         InputGatherer = new InputGatherer(Keybinds);
 
@@ -419,6 +420,7 @@ public partial class GameRoot : Node3D
 
     public override void _ExitTree()
     {
+        DisplaySettings.MultiplayerNameplatesChanged -= SyncHeroNameplates;
         if (MatchSession != null)
         {
             MatchSession.RemoteSimEventsReceived -= OnRemoteSimEventsReceived;
@@ -1058,6 +1060,7 @@ public partial class GameRoot : Node3D
             Hud.Visible = true;
             Hud.SyncFromSimulation(Simulation, localSlot, 0.0);
         }
+        SyncHeroNameplates();
 
         FlowState = AppFlowState.Playing;
         _prevPauseActionDown = IsPauseActionDown();
@@ -1953,6 +1956,8 @@ public partial class GameRoot : Node3D
                 Simulation.DespawnHero(slot);
             }
         }
+
+        SyncHeroNameplates();
     }
 
     private void ApplyLoadedFloorVisuals(DungeonMap map)
@@ -2256,6 +2261,7 @@ public partial class GameRoot : Node3D
             Hud.Visible = true;
             Hud.SyncFromSimulation(Simulation, localSlot, 0.0);
         }
+        SyncHeroNameplates();
 
         FlowState = AppFlowState.Playing;
         _prevPauseActionDown = IsPauseActionDown();
@@ -2315,6 +2321,28 @@ public partial class GameRoot : Node3D
         }
 
         Hud?.SetPlayerNames(_playerNames);
+        SyncHeroNameplates();
+    }
+
+    private void SyncHeroNameplates()
+    {
+        int activeCount = 0;
+        if (Simulation != null)
+        {
+            for (int i = 0; i < Simulation.Heroes.Count; i++)
+            {
+                if (Simulation.Heroes[i].IsActive)
+                {
+                    activeCount++;
+                }
+            }
+        }
+
+        bool showNameplates = DisplaySettings.ShowMultiplayerNameplates && (IsOnlineMatch || activeCount > 1);
+        for (int slot = 0; slot < GameSimulation.MaxPlayers; slot++)
+        {
+            _heroControllers[slot]?.SetNameplate(_playerNames[slot], showNameplates);
+        }
     }
 
     private void OnPauseBetweenFloorsChanged(bool paused)
