@@ -401,6 +401,14 @@ public partial class AudioManager : Node
                 PlaySfx(SfxId.PotionBlast, volumeDb: 0.5f);
                 break;
 
+            case SimEventKind.SanctuaryBloomActivated:
+                PlaySfx(SfxId.Revive, volumeDb: -1.0f, pitchScale: 1.15f);
+                break;
+
+            case SimEventKind.AllyResourceTransferred:
+                PlaySfx(SfxId.GoldPickup, volumeDb: -6.5f, pitchScale: simEvent.Value == 0 ? 1.45f : 1.24f);
+                break;
+
             case SimEventKind.BombExploded:
             case SimEventKind.HazardExploded:
                 PlaySfx(SfxId.BombExplode, volumeDb: 0.5f);
@@ -641,6 +649,9 @@ public partial class AudioManager : Node
                 break;
             case ProjectileKind.EnemyHexBolt:
                 PlaySfx(SfxId.ImpFire, volumeDb: -5.0f, pitchScale: 1.25f);
+                break;
+            case ProjectileKind.StarlightBolt:
+                PlaySfx(SfxId.DaggerThrow, volumeDb: -3.5f, pitchScale: 1.48f);
                 break;
         }
     }

@@ -268,7 +268,7 @@ public partial class GameHud : CanvasLayer
 
     private readonly string[] _playerNames = new string[GameSimulation.MaxPlayers];
     private readonly TeammateCardWidgets[] _teammateCards = new TeammateCardWidgets[GameSimulation.MaxPlayers];
-    private readonly Texture2D?[] _portraitTextures = new Texture2D?[4];
+    private readonly Texture2D?[] _portraitTextures = new Texture2D?[HeroData.Profiles.Count];
     private readonly Texture2D?[] _amuletTextures = new Texture2D?[AmuletDescriptors.Length];
     private readonly Texture2D?[] _permanentItemTextures = new Texture2D?[PermanentItemDescriptors.Length];
     private readonly AmuletBadgeWidgets[] _localAmuletBadges = new AmuletBadgeWidgets[AmuletDescriptors.Length];
@@ -724,6 +724,7 @@ public partial class GameHud : CanvasLayer
         _portraitTextures[(int)HeroClass.Vesper] = LoadTextureSafe(HeroData.Vesper.PortraitSpritePath);
         _portraitTextures[(int)HeroClass.Malachar] = LoadTextureSafe(HeroData.Malachar.PortraitSpritePath);
         _portraitTextures[(int)HeroClass.Nyx] = LoadTextureSafe(HeroData.Nyx.PortraitSpritePath);
+        _portraitTextures[(int)HeroClass.Mythic] = LoadTextureSafe(HeroData.Mythic.PortraitSpritePath);
 
         for (int i = 0; i < AmuletDescriptors.Length; i++)
         {
@@ -746,12 +747,27 @@ public partial class GameHud : CanvasLayer
 
     private static Texture2D? LoadTextureSafe(string resourcePath)
     {
-        if (!ResourceLoader.Exists(resourcePath))
+        if (ResourceLoader.Exists(resourcePath))
         {
-            return null;
+            Texture2D? loaded = GD.Load<Texture2D>(resourcePath);
+            if (loaded != null)
+            {
+                return loaded;
+            }
         }
 
-        return GD.Load<Texture2D>(resourcePath);
+        string globalPath = ProjectSettings.GlobalizePath(resourcePath);
+        if (System.IO.File.Exists(globalPath))
+        {
+            var image = new Image();
+            if (image.Load(globalPath) == Error.Ok)
+            {
+                image.GenerateMipmaps();
+                return ImageTexture.CreateFromImage(image);
+            }
+        }
+
+        return null;
     }
 
     private void BuildSceneHierarchy()

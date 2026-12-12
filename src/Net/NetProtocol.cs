@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Text;
@@ -786,7 +786,7 @@ public static class NetProtocol
                 Direction: dir,
                 Value: val,
                 HeroClass: SanitizeHeroClass(heroClassByte),
-                ProjectileKind: projKindByte <= (byte)ProjectileKind.ImpFelBolt ? (ProjectileKind)projKindByte : ProjectileKind.TuskSpear,
+                ProjectileKind: projKindByte <= (byte)ProjectileKind.StarlightBolt ? (ProjectileKind)projKindByte : ProjectileKind.TuskSpear,
                 ImpactReason: impactReasonByte <= (byte)ProjectileImpactReason.GroundImpact ? (ProjectileImpactReason)impactReasonByte : ProjectileImpactReason.None,
                 EnemyKind: enemyKindByte <= (byte)EnemyKind.BoneDragon ? (EnemyKind)enemyKindByte : EnemyKind.Ghoul,
                 GeneratorKind: genKindByte <= (byte)GeneratorKind.BlackObelisk ? (GeneratorKind)genKindByte : GeneratorKind.BonePile));
@@ -1444,6 +1444,6 @@ public static class NetProtocol
 
     internal static HeroClass SanitizeHeroClass(byte heroByte)
     {
-        return heroByte <= (byte)HeroClass.Nyx ? (HeroClass)heroByte : HeroClass.Grokk;
+        return heroByte <= (byte)HeroClass.Mythic ? (HeroClass)heroByte : HeroClass.Grokk;
     }
 }

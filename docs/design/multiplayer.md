@@ -78,7 +78,7 @@ flowchart LR
 ## Friendly Fire (Lobby Setting)
 
 - **Off (default):** shots and melee pass through teammates.
-- **On:** only **direct** player shots and melee damage teammates. Everything else affects **enemies only**: potions (including shot vials), Bloodrage, Venom Blades poison, and the Imp Turret.
+- **On:** only **direct** player shots and melee damage teammates — **except** Mythic's Starlight Bolt, which always acts as a friendly Magic/Stamina transfer (or passes through if the target's Magic and Stamina are both full). Everything else affects **enemies only**: potions (including shot vials), Bloodrage, Venom Blades poison, and the Imp Turret.
 
 ## Open Questions
 - None for now.

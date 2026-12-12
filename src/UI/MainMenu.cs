@@ -1473,6 +1473,7 @@ public partial class MainMenu : Control
             HeroClass.Vesper => ("Petrify (freeze foes 3s)", "Stone Form (-50% dmg, +30% regen idle)"),
             HeroClass.Malachar => ("Summon Pit (6s Imp Turret)", "Imp Fetch (auto-grab nearby loot)"),
             HeroClass.Nyx => ("Shadowstep (invisible 3s)", "Venom Blades (+10 poison after 1s)"),
+            HeroClass.Mythic => ("Sanctuary Bloom (+75 HP & 6s drain pause)", "Fae Aura & Hover (flies, slows nearby drain, 1.5s revives, aid bolts)"),
             _ => ("Soul Blast", "None"),
         };
     }
@@ -1485,12 +1486,32 @@ public partial class MainMenu : Control
 
     private static Texture2D? LoadTextureSafe(string resourcePath)
     {
-        if (string.IsNullOrWhiteSpace(resourcePath) || !ResourceLoader.Exists(resourcePath))
+        if (string.IsNullOrWhiteSpace(resourcePath))
         {
             return null;
         }
 
-        return ResourceLoader.Load<Texture2D>(resourcePath);
+        if (ResourceLoader.Exists(resourcePath))
+        {
+            Texture2D? loaded = ResourceLoader.Load<Texture2D>(resourcePath);
+            if (loaded != null)
+            {
+                return loaded;
+            }
+        }
+
+        string globalPath = ProjectSettings.GlobalizePath(resourcePath);
+        if (System.IO.File.Exists(globalPath))
+        {
+            var image = new Image();
+            if (image.Load(globalPath) == Error.Ok)
+            {
+                image.GenerateMipmaps();
+                return ImageTexture.CreateFromImage(image);
+            }
+        }
+
+        return null;
     }
 
     private static PanelContainer CreateStonePanel(Color fill, Color border, int borderWidth, int padX, int padY)

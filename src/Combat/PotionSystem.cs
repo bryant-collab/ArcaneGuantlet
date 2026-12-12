@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Entities;
 using Godot;
@@ -14,6 +14,9 @@ public static class PotionConstants
     public const float PetrifyDurationDrunk = 3.0f;
     public const float SummonPitDurationDrunk = 6.0f;
     public const float ShadowstepDurationDrunk = 3.0f;
+    public const float SanctuaryBloomDurationDrunk = 6.0f;
+    public const int SanctuaryBloomHealDrunk = 75;
+    public const int SanctuaryBloomHealShot = 35;
 
     public const float BloodrageDamageMultiplier = 1.5f;
     public const float BloodrageMoveSpeedMultiplier = 1.5f;
@@ -429,6 +432,7 @@ public sealed class PotionSystem
             HeroClass.Vesper => PotionConstants.PetrifyDurationDrunk,
             HeroClass.Malachar => PotionConstants.SummonPitDurationDrunk,
             HeroClass.Nyx => PotionConstants.ShadowstepDurationDrunk,
+            HeroClass.Mythic => PotionConstants.SanctuaryBloomDurationDrunk,
             _ => PotionConstants.BloodrageDurationDrunk,
         };
 

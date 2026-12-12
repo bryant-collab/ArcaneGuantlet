@@ -16,6 +16,7 @@ public partial class ProjectileVisualController : Node3D
 
     private const string FireballShaderPath = "res://assets/shaders/projectile_fireball.gdshader";
     private const string StoneShaderPath = "res://assets/shaders/projectile_stone.gdshader";
+    private const string StarlightShaderPath = "res://assets/shaders/projectile_starlight.gdshader";
     private const string TrailShaderPath = "res://assets/shaders/projectile_trail.gdshader";
     private const string ShockwaveShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
     private const string ImpactSpriteShaderPath = "res://assets/shaders/vfx_impact_sprite.gdshader";
@@ -33,6 +34,7 @@ public partial class ProjectileVisualController : Node3D
 
     private Shader? _fireballShader;
     private Shader? _stoneShader;
+    private Shader? _starlightShader;
     private Shader? _trailShader;
     private Shader? _shockwaveShader;
     private Shader? _impactSpriteShader;
@@ -62,6 +64,8 @@ public partial class ProjectileVisualController : Node3D
     private ArrayMesh? _tuskSpearheadMesh;
     private ArrayMesh? _stoneShardMesh;
     private ArrayMesh? _daggerBladeMesh;
+    private ArrayMesh? _starlightLanceMesh;
+    private ArrayMesh? _starSparkMesh;
 
     private uint _vfxCounter;
     private int _activeLightCount;
@@ -178,6 +182,7 @@ public partial class ProjectileVisualController : Node3D
 
         _fireballShader = ResourceLoader.Load<Shader>(FireballShaderPath);
         _stoneShader = ResourceLoader.Load<Shader>(StoneShaderPath);
+        _starlightShader = ResourceLoader.Load<Shader>(StarlightShaderPath);
         _trailShader = ResourceLoader.Load<Shader>(TrailShaderPath);
         _shockwaveShader = ResourceLoader.Load<Shader>(ShockwaveShaderPath);
         _impactSpriteShader = ResourceLoader.Load<Shader>(ImpactSpriteShaderPath);
@@ -308,6 +313,11 @@ public partial class ProjectileVisualController : Node3D
             {
                 entry = AcquireProjectileVisual(proj.Kind, worldPos);
                 _projectileVisuals[proj.Id] = entry;
+                if (proj.Kind == ProjectileKind.StarlightBolt)
+                {
+                    // Crisp lunar wand-cast starburst glint when a Starlight Bolt launches
+                    SpawnFlash(worldPos, new Color(0.68f, 1.00f, 0.98f, 0.78f), 0.16f, 0.56f, 0.09f);
+                }
             }
 
             entry.Root.Position = worldPos;
@@ -476,6 +486,44 @@ public partial class ProjectileVisualController : Node3D
                     useChips: false);
                 break;
 
+            case ProjectileKind.StarlightBolt:
+                // Celestial starburst glint + delicate moonlight ripple ring + two-layer fairy dust burst
+                SpawnFlash(impactPos, new Color(0.76f, 1.00f, 0.99f, 0.96f), 0.34f, 1.08f, 0.15f);
+                SpawnSplashRing(
+                    position,
+                    new Color(0.36f, 0.96f, 0.94f, 0.80f),
+                    splashRadius: 0.78f,
+                    duration: 0.24f,
+                    ringThickness: 0.09f,
+                    noiseStrength: 0.34f);
+                SpawnBurstParticles(
+                    impactPos,
+                    count: 8,
+                    colorA: new Color(0.92f, 1.00f, 1.00f, 0.98f),
+                    colorB: new Color(0.30f, 0.96f, 0.94f, 0.92f),
+                    minSpeed: 2.0f,
+                    maxSpeed: 4.8f,
+                    upBias: 2.2f,
+                    gravity: 1.4f,
+                    duration: 0.30f,
+                    startScale: 0.26f,
+                    endScale: 0.03f,
+                    useChips: false);
+                SpawnBurstParticles(
+                    impactPos,
+                    count: 6,
+                    colorA: new Color(0.68f, 0.96f, 1.00f, 0.86f),
+                    colorB: new Color(0.16f, 0.78f, 0.92f, 0.80f),
+                    minSpeed: 0.8f,
+                    maxSpeed: 2.4f,
+                    upBias: 2.6f,
+                    gravity: -0.6f,
+                    duration: 0.44f,
+                    startScale: 0.20f,
+                    endScale: 0.02f,
+                    useChips: false);
+                break;
+
             case ProjectileKind.GoblinBomb:
                 // Full multi-layered blast VFX is handled by EnemyVisualController on SimEventKind.BombExploded.
                 break;
@@ -483,6 +531,63 @@ public partial class ProjectileVisualController : Node3D
             default:
                 SpawnFlash(impactPos, impactColor, 0.28f, 0.78f, 0.13f);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Spawns a luminous moonlight-cyan sparkle pulse when Mythic's Starlight Bolt transfers
+    /// Magic or Stamina to a teammate.
+    /// </summary>
+    public void SpawnAllyTransferEffect(Vector2 position, bool isMagic)
+    {
+        if (_vfxContainer == null)
+        {
+            return;
+        }
+
+        Color primaryColor = isMagic
+            ? new Color(0.36f, 0.96f, 1.00f, 0.94f)
+            : new Color(0.38f, 1.00f, 0.80f, 0.94f);
+        Color accentColor = isMagic
+            ? new Color(0.84f, 0.98f, 1.00f, 0.96f)
+            : new Color(0.86f, 1.00f, 0.92f, 0.96f);
+
+        Vector3 pulsePos = new(position.X, ProjectileBaseHeightY + 0.14f, position.Y);
+        SpawnFlash(pulsePos, accentColor, 0.34f, 1.12f, 0.18f);
+        SpawnSplashRing(
+            position,
+            primaryColor,
+            splashRadius: 1.05f,
+            duration: 0.34f,
+            ringThickness: 0.11f,
+            noiseStrength: 0.28f);
+
+        // Rising ring of twinkling starlight motes around the infused ally
+        const int moteCount = 10;
+        for (int i = 0; i < moteCount; i++)
+        {
+            if (_particles.Count >= MaxActiveParticles)
+            {
+                break;
+            }
+
+            uint seed = ++_vfxCounter;
+            float angle = (Mathf.Tau / moteCount) * i + (seed % 7) * 0.08f;
+            float ringRadius = 0.28f + ((seed * 19) % 100) / 100.0f * 0.24f;
+            Vector3 offset = new(MathF.Cos(angle) * ringRadius, -0.35f + (i % 3) * 0.22f, MathF.Sin(angle) * ringRadius);
+            Vector3 vel = new(MathF.Cos(angle) * 0.85f, 1.85f + ((seed * 13) % 100) / 100.0f * 1.15f, MathF.Sin(angle) * 0.85f);
+
+            SpawnSingleParticle(
+                pulsePos + offset,
+                velocity: vel,
+                angularVelocity: Vector3.Zero,
+                gravity: -1.2f,
+                color: (i & 1) == 0 ? accentColor : primaryColor,
+                duration: 0.38f + (i % 3) * 0.06f,
+                startScale: (i % 3) == 0 ? 0.34f : 0.22f,
+                endScale: 0.03f,
+                useChip: false,
+                spriteMode: (i % 3) == 0 ? 0.0f : 2.0f);
         }
     }
 
@@ -500,6 +605,7 @@ public partial class ProjectileVisualController : Node3D
             ProjectileKind.GoblinBomb => new Color(1.00f, 0.68f, 0.20f, 0.92f),
             ProjectileKind.EnemyHexBolt => new Color(0.76f, 0.36f, 1.00f, 0.92f),
             ProjectileKind.DragonBreath => new Color(0.48f, 0.98f, 0.72f, 0.94f),
+            ProjectileKind.StarlightBolt => new Color(0.40f, 0.98f, 0.95f, 0.94f),
             _ => new Color(0.95f, 0.92f, 0.85f, 0.82f),
         };
     }
@@ -571,6 +677,17 @@ public partial class ProjectileVisualController : Node3D
             Intensity: 1.95f,
             ScrollSpeed: 12.0f,
             StreakFreq: 8.5f);
+
+        _trailStyles[ProjectileKind.StarlightBolt] = new TrailStyle(
+            Enabled: true,
+            MaxPoints: 14,
+            HalfWidth: 0.14f,
+            PointLifetime: 0.20f,
+            HeadColor: new Color(0.84f, 1.00f, 0.99f, 0.94f),
+            TailColor: new Color(0.12f, 0.68f, 0.92f, 0.00f),
+            Intensity: 2.25f,
+            ScrollSpeed: 12.5f,
+            StreakFreq: 9.0f);
     }
 
     private ProjectileVisualEntry AcquireProjectileVisual(ProjectileKind kind, Vector3 initialPos)
@@ -852,6 +969,12 @@ public partial class ProjectileVisualController : Node3D
                 baseEnergy = 0.50f;
                 break;
 
+            case ProjectileKind.StarlightBolt:
+                color = new Color(0.36f, 0.96f, 0.94f);
+                range = 3.1f;
+                baseEnergy = 0.88f;
+                break;
+
             default:
                 return null;
         }
@@ -974,6 +1097,34 @@ public partial class ProjectileVisualController : Node3D
                 entry.Root.Rotation = new Vector3(0.0f, yaw, 0.0f);
                 entry.BodyPivot.Scale = Vector3.One * pulse;
                 entry.BodyPivot.Rotation = new Vector3(0.0f, 0.0f, entry.SpinPhase);
+                break;
+            }
+
+            case ProjectileKind.StarlightBolt:
+            {
+                // Graceful axial glint-spin on the faceted starlight lance, counter-rotating
+                // translucent corona sheath, helical orbiting starlets, and twinkling moonlight glow
+                entry.SpinPhase = (entry.SpinPhase + dt * 13.5f) % Mathf.Tau;
+                entry.Root.Rotation = new Vector3(0.0f, yaw, 0.0f);
+                float pulse = 1.0f + 0.07f * MathF.Sin(entry.SpinPhase * 1.6f);
+                entry.BodyPivot.Scale = new Vector3(pulse * 1.04f, pulse, pulse);
+                entry.BodyPivot.Rotation = new Vector3(entry.SpinPhase * 0.85f, 0.0f, 0.0f);
+                if (entry.OuterFlameMesh != null)
+                {
+                    entry.OuterFlameMesh.Rotation = new Vector3(-entry.SpinPhase * 1.25f, 0.0f, 0.0f);
+                }
+
+                if (entry.OrbitPivot != null)
+                {
+                    entry.OrbitPivot.Rotation = new Vector3(-entry.SpinPhase * 2.2f, 0.0f, entry.SpinPhase * 0.35f);
+                }
+
+                if (entry.Light != null)
+                {
+                    float twinkle = MathF.Sin(entry.SpinPhase * 2.6f) * 0.14f + MathF.Sin(entry.SpinPhase * 4.3f) * 0.07f;
+                    entry.Light.LightEnergy = entry.BaseLightEnergy + twinkle;
+                }
+
                 break;
             }
 
@@ -1163,6 +1314,9 @@ public partial class ProjectileVisualController : Node3D
             case ProjectileKind.GoblinBomb:
                 interval = 0.045f;
                 break;
+            case ProjectileKind.StarlightBolt:
+                interval = 0.036f;
+                break;
             default:
                 return;
         }
@@ -1305,6 +1459,30 @@ public partial class ProjectileVisualController : Node3D
                     endScale: 0.06f,
                     useChip: false);
                 break;
+
+            case ProjectileKind.StarlightBolt:
+            {
+                // Sparkling fairy dust wake alternating between crisp 4-point star twinkles and soft lunar wisps
+                bool isStarTwinkle = (seed % 3) == 0;
+                Color moteColor = (seed % 3) switch
+                {
+                    0 => new Color(0.92f, 1.00f, 1.00f, 0.96f),
+                    1 => new Color(0.36f, 0.98f, 0.95f, 0.92f),
+                    _ => new Color(0.54f, 0.88f, 1.00f, 0.86f),
+                };
+                SpawnSingleParticle(
+                    spawnPos,
+                    velocity: new Vector3(jitterX * 2.0f, 0.55f + (seed % 3) * 0.28f, jitterZ * 2.0f),
+                    angularVelocity: Vector3.Zero,
+                    gravity: -0.35f,
+                    color: moteColor,
+                    duration: isStarTwinkle ? 0.24f : 0.32f,
+                    startScale: isStarTwinkle ? 0.36f : 0.42f,
+                    endScale: 0.04f,
+                    useChip: false,
+                    spriteMode: isStarTwinkle ? 0.0f : 2.0f);
+                break;
+            }
         }
     }
 
@@ -1361,7 +1539,8 @@ public partial class ProjectileVisualController : Node3D
         float duration,
         float startScale,
         float endScale,
-        bool useChip)
+        bool useChip,
+        float spriteMode = 2.0f)
     {
         if (_vfxContainer == null)
         {
@@ -1394,12 +1573,12 @@ public partial class ProjectileVisualController : Node3D
             _billboardQuadMesh ??= new QuadMesh { Size = new Vector2(1.0f, 1.0f) };
             mesh = _billboardQuadMesh;
             shaderMat = new ShaderMaterial { Shader = _impactSpriteShader };
-            shaderMat.SetShaderParameter("mode", 2.0f); // Pinpoint glowing ember / wisp
+            shaderMat.SetShaderParameter("mode", spriteMode); // Default 2.0 = pinpoint glowing ember/wisp; 0.0 = crisp 4-point starburst twinkle
             shaderMat.SetShaderParameter("tint_color", color);
             shaderMat.SetShaderParameter("core_color", new Color(1.0f, 0.98f, 0.90f, 1.0f));
             shaderMat.SetShaderParameter("progress", 0.0f);
             shaderMat.SetShaderParameter("seed", (++_vfxCounter % 1000U) * 0.013f);
-            shaderMat.SetShaderParameter("spin", 0.0f);
+            shaderMat.SetShaderParameter("spin", spriteMode < 0.5f ? (_vfxCounter % 360U) * Mathf.Pi / 180.0f : 0.0f);
             overrideMat = shaderMat;
             drag = 4.2f;
         }
@@ -1801,6 +1980,7 @@ public partial class ProjectileVisualController : Node3D
             ProjectileKind.GoblinBomb => BuildGoblinBombParts(),
             ProjectileKind.EnemyHexBolt => BuildEnemyHexBoltParts(),
             ProjectileKind.DragonBreath => BuildDragonBreathParts(),
+            ProjectileKind.StarlightBolt => BuildStarlightBoltParts(),
             _ =>
             [
                 new ProjectileVisualPart(
@@ -1814,6 +1994,120 @@ public partial class ProjectileVisualController : Node3D
 
         _partCache[kind] = parts;
         return parts;
+    }
+
+    private ProjectileVisualPart[] BuildStarlightBoltParts()
+    {
+        _starlightLanceMesh ??= BuildStarlightLanceMesh();
+        _starSparkMesh ??= BuildStarSparkMesh();
+
+        Material coreLanceMat = CreateStarlightMaterial(
+            coreColor: new Color(0.96f, 1.00f, 1.00f, 1.0f),
+            midColor: new Color(0.36f, 0.98f, 0.95f, 1.0f),
+            edgeColor: new Color(0.10f, 0.50f, 0.82f, 1.0f),
+            emissionStrength: 2.35f,
+            scrollSpeed: 8.5f,
+            shimmerFreq: 10.0f,
+            baseAlpha: 1.0f,
+            tailFade: 0.0f);
+
+        StandardMaterial3D coronaSheathMat = new()
+        {
+            AlbedoColor = new Color(0.46f, 0.98f, 0.96f, 0.44f),
+            EmissionEnabled = true,
+            Emission = new Color(0.32f, 0.96f, 0.95f),
+            EmissionEnergyMultiplier = 2.1f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+        };
+
+        Material cometPlumeMat = CreateStarlightMaterial(
+            coreColor: new Color(0.86f, 1.00f, 1.00f, 1.0f),
+            midColor: new Color(0.28f, 0.95f, 0.94f, 1.0f),
+            edgeColor: new Color(0.08f, 0.44f, 0.78f, 1.0f),
+            emissionStrength: 2.0f,
+            scrollSpeed: 11.5f,
+            shimmerFreq: 12.0f,
+            baseAlpha: 0.78f,
+            tailFade: 1.0f);
+
+        StandardMaterial3D starletWhiteMat = CreateStandardMaterial(
+            new Color(0.96f, 1.00f, 1.00f),
+            new Color(0.76f, 1.00f, 0.99f),
+            2.9f,
+            roughness: 0.15f);
+
+        StandardMaterial3D starletCyanMat = CreateStandardMaterial(
+            new Color(0.42f, 0.98f, 0.96f),
+            new Color(0.28f, 0.96f, 0.95f),
+            2.5f,
+            roughness: 0.20f);
+
+        StandardMaterial3D starletIceMat = CreateStandardMaterial(
+            new Color(0.68f, 0.92f, 1.00f),
+            new Color(0.42f, 0.84f, 1.00f),
+            2.4f,
+            roughness: 0.20f);
+
+        return
+        [
+            // Sculpted faceted 4-fin celestial starlight lance pointing along +X
+            new ProjectileVisualPart(
+                _starlightLanceMesh,
+                coreLanceMat,
+                Vector3.Zero,
+                Vector3.Zero,
+                Vector3.One),
+
+            // Translucent additive moonlight corona sheath (counter-rotates for ethereal shimmer)
+            new ProjectileVisualPart(
+                _starlightLanceMesh,
+                coronaSheathMat,
+                new Vector3(0.02f, 0.0f, 0.0f),
+                new Vector3(Mathf.Pi * 0.25f, 0.0f, 0.0f),
+                new Vector3(1.12f, 1.36f, 1.36f),
+                IsOuterFlame: true),
+
+            // Animated wispy starlight comet tail plume trailing along -X
+            new ProjectileVisualPart(
+                new CylinderMesh
+                {
+                    TopRadius = 0.13f,
+                    BottomRadius = 0.01f,
+                    Height = 0.62f,
+                    RadialSegments = 10,
+                    Rings = 4,
+                },
+                cometPlumeMat,
+                new Vector3(-0.34f, 0.0f, 0.0f),
+                new Vector3(0.0f, 0.0f, -Mathf.Pi * 0.5f),
+                Vector3.One),
+
+            // Three orbiting faceted 4-point starlets spiraling around the bolt
+            new ProjectileVisualPart(
+                _starSparkMesh,
+                starletWhiteMat,
+                new Vector3(0.06f, 0.22f, 0.14f),
+                Vector3.Zero,
+                Vector3.One * 1.05f,
+                IsOrbitPart: true),
+            new ProjectileVisualPart(
+                _starSparkMesh,
+                starletCyanMat,
+                new Vector3(-0.14f, -0.19f, -0.17f),
+                new Vector3(0.4f, 0.8f, 0.2f),
+                Vector3.One * 0.88f,
+                IsOrbitPart: true),
+            new ProjectileVisualPart(
+                _starSparkMesh,
+                starletIceMat,
+                new Vector3(-0.28f, 0.11f, -0.20f),
+                new Vector3(-0.5f, 0.3f, 0.9f),
+                Vector3.One * 0.72f,
+                IsOrbitPart: true),
+        ];
     }
 
     private ProjectileVisualPart[] BuildTuskSpearParts()
@@ -2460,6 +2754,33 @@ public partial class ProjectileVisualController : Node3D
         return mat;
     }
 
+    private Material CreateStarlightMaterial(
+        Color coreColor,
+        Color midColor,
+        Color edgeColor,
+        float emissionStrength,
+        float scrollSpeed,
+        float shimmerFreq,
+        float baseAlpha,
+        float tailFade)
+    {
+        if (_starlightShader == null)
+        {
+            return CreateStandardMaterial(midColor, coreColor, emissionStrength, transparent: baseAlpha < 0.99f || tailFade > 0.0f);
+        }
+
+        var mat = new ShaderMaterial { Shader = _starlightShader };
+        mat.SetShaderParameter("core_color", coreColor);
+        mat.SetShaderParameter("mid_color", midColor);
+        mat.SetShaderParameter("edge_color", edgeColor);
+        mat.SetShaderParameter("emission_strength", emissionStrength);
+        mat.SetShaderParameter("scroll_speed", scrollSpeed);
+        mat.SetShaderParameter("shimmer_freq", shimmerFreq);
+        mat.SetShaderParameter("base_alpha", baseAlpha);
+        mat.SetShaderParameter("tail_fade", tailFade);
+        return mat;
+    }
+
     private ShaderMaterial? CreateTrailMaterial(TrailStyle style)
     {
         if (_trailShader == null)
@@ -2672,6 +2993,88 @@ public partial class ProjectileVisualController : Node3D
         AddFlatTri(st, midBot, root, rootLeft);
         AddFlatTri(st, midBot, rootRight, root);
         AddFlatTri(st, midBot, rightEdge, rootRight);
+
+        return st.Commit();
+    }
+
+    /// <summary>
+    /// Builds a sculpted, faceted 4-fin celestial starlight lance pointing along +X
+    /// with crisp star-point ridges and pinched inner valleys.
+    /// </summary>
+    private static ArrayMesh BuildStarlightLanceMesh()
+    {
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+
+        Vector3 frontTip = new(0.46f, 0.0f, 0.0f);
+        Vector3 rearTip = new(-0.26f, 0.0f, 0.0f);
+
+        const float ringX = 0.08f;
+        const float outerR = 0.145f;
+        const float innerR = 0.056f;
+        const float diag = 0.70710678f;
+
+        Vector3[] starRing =
+        [
+            new Vector3(ringX, outerR, 0.0f),
+            new Vector3(ringX, innerR * diag, innerR * diag),
+            new Vector3(ringX, 0.0f, outerR),
+            new Vector3(ringX, -innerR * diag, innerR * diag),
+            new Vector3(ringX, -outerR, 0.0f),
+            new Vector3(ringX, -innerR * diag, -innerR * diag),
+            new Vector3(ringX, 0.0f, -outerR),
+            new Vector3(ringX, innerR * diag, -innerR * diag),
+        ];
+
+        for (int i = 0; i < starRing.Length; i++)
+        {
+            Vector3 a = starRing[i];
+            Vector3 b = starRing[(i + 1) % starRing.Length];
+            AddOutwardFlatTri(st, frontTip, a, b);
+            AddOutwardFlatTri(st, rearTip, b, a);
+        }
+
+        return st.Commit();
+    }
+
+    /// <summary>
+    /// Builds a miniature 3D faceted star crystal for Mythic's orbiting starlight motes.
+    /// </summary>
+    private static ArrayMesh BuildStarSparkMesh()
+    {
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+
+        const float arm = 0.085f;
+        const float pinch = 0.022f;
+
+        Vector3 px = new(arm, 0.0f, 0.0f);
+        Vector3 nx = new(-arm, 0.0f, 0.0f);
+        Vector3 py = new(0.0f, arm, 0.0f);
+        Vector3 ny = new(0.0f, -arm, 0.0f);
+        Vector3 pz = new(0.0f, 0.0f, arm);
+        Vector3 nz = new(0.0f, 0.0f, -arm);
+
+        // Pinched 4-point star waist in the YZ plane, plus sharp +X/-X crystal tips
+        Vector3[] ring =
+        [
+            py,
+            new Vector3(0.0f, pinch, pinch),
+            pz,
+            new Vector3(0.0f, -pinch, pinch),
+            ny,
+            new Vector3(0.0f, -pinch, -pinch),
+            nz,
+            new Vector3(0.0f, pinch, -pinch),
+        ];
+
+        for (int i = 0; i < ring.Length; i++)
+        {
+            Vector3 a = ring[i];
+            Vector3 b = ring[(i + 1) % ring.Length];
+            AddOutwardFlatTri(st, px, a, b);
+            AddOutwardFlatTri(st, nx, b, a);
+        }
 
         return st.Commit();
     }

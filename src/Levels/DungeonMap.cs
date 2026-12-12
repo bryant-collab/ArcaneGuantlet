@@ -740,6 +740,47 @@ public sealed class DungeonMap
     }
 
     /// <summary>
+    /// Sub-stepped circle movement along <paramref name="from"/> -&gt; <paramref name="to"/> against solid enemy tiles
+    /// (walls, pillars, closed locked doors, intact cracked/secret walls, and outer bounds).
+    /// Prevents large displacements such as knockback from tunneling through walls or doors,
+    /// stopping or sliding cleanly against them instead. Zero allocations.
+    /// </summary>
+    public Vector2 SweepEnemyCircleCollision(Vector2 from, Vector2 to, float radius)
+    {
+        Vector2 start = SanitizePosition(from);
+        Vector2 end = SanitizePosition(to);
+        float r = float.IsFinite(radius) ? MathF.Max(0.05f, radius) : 0.45f;
+
+        Vector2 current = ResolveEnemyCircleCollision(start, r);
+        Vector2 travel = end - current;
+        float dist = travel.Length();
+        if (dist <= OverlapEpsilon)
+        {
+            return current;
+        }
+
+        float maxStep = MathF.Min(SweepMaxStep, MathF.Max(0.05f, r * 0.4f));
+        int steps = Math.Clamp((int)MathF.Ceiling(dist / maxStep), 1, 512);
+        Vector2 stepDelta = travel / steps;
+
+        for (int s = 0; s < steps; s++)
+        {
+            Vector2 candidate = current + stepDelta;
+            Vector2 resolved = ResolveEnemyCircleCollision(candidate, r);
+
+            // Stop early if completely blocked head-on by a wall or door.
+            if ((resolved - current).LengthSquared() <= 1e-8f)
+            {
+                break;
+            }
+
+            current = resolved;
+        }
+
+        return current;
+    }
+
+    /// <summary>
     /// Returns true if the segment <paramref name="from"/> -&gt; <paramref name="to"/> is unobstructed
     /// by solid walls, pillars, closed locked doors, or intact breakable/secret walls for a projectile
     /// of the given <paramref name="radius"/>. Uses fast 2D grid DDA traversal with zero allocations.

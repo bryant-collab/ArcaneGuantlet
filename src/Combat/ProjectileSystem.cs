@@ -20,6 +20,7 @@ public enum ProjectileKind : byte
     EnemyHexBolt = 7,
     DragonBreath = 8,
     ImpFelBolt = 9,
+    StarlightBolt = 10,
 }
 
 /// <summary>
@@ -98,7 +99,8 @@ public readonly record struct ProjectileSpawnRequest(
     int RemainingBounces = 0,
     bool PiercesEnemies = false,
     float SplashRadius = 0.0f,
-    float SplashDamageFraction = 0.0f);
+    float SplashDamageFraction = 0.0f,
+    float AllyResourceTransferAmount = 0.0f);
 
 /// <summary>
 /// Deterministic simulation state for a single active projectile.
@@ -133,6 +135,7 @@ public sealed class SimProjectile
     // Area-of-effect splash parameters (e.g. Malachar's Fireball).
     public float SplashRadius { get; internal set; }
     public float SplashDamageFraction { get; internal set; }
+    public float AllyResourceTransferAmount { get; internal set; }
     private HashSet<uint>? _hitEnemyIds;
 
     public bool HasHitEnemy(uint enemyId)
@@ -281,6 +284,9 @@ public sealed class ProjectileSystem
         projectile.PiercesEnemies = request.PiercesEnemies;
         projectile.SplashRadius = splashRadius;
         projectile.SplashDamageFraction = splashFraction;
+        projectile.AllyResourceTransferAmount = float.IsFinite(request.AllyResourceTransferAmount)
+            ? MathF.Max(0.0f, request.AllyResourceTransferAmount)
+            : 0.0f;
 
         _projectiles.Add(projectile);
         _tickEvents.Add(new ProjectileEvent(

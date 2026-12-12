@@ -17,6 +17,12 @@ public partial class HeroController : Node3D
     private const float ImpHoverBaseY = 1.62f;
     private const float ImpFetchHoverBaseY = 1.05f;
     private const float NameplateHeightOffset = 0.34f;
+    private const string FaeAuraShaderPath = "res://assets/shaders/fae_aura_ring.gdshader";
+    private const float FaeAuraHeightY = 0.036f;
+
+    private static readonly StringName ParamSanctuaryBoost = new("sanctuary_boost");
+    private static Shader? _cachedFaeAuraShader;
+    private static PlaneMesh? _sharedFaeAuraQuadMesh;
 
     public int SlotIndex { get; private set; }
     public HeroClass HeroClass { get; private set; } = HeroClass.Grokk;
@@ -58,6 +64,28 @@ public partial class HeroController : Node3D
     private readonly List<StonePebbleParticle> _pebbles = new(16);
     private BoxMesh? _pebbleMesh;
     private StandardMaterial3D? _pebbleMaterial;
+
+    private readonly List<FairyDustMote> _fairyDust = new(48);
+    private SphereMesh? _fairyDustMesh;
+    private float _fairyDustSpawnTimer;
+    private uint _fairyDustSeed = 1337u;
+
+    private MeshInstance3D? _faeAuraRing;
+    private ShaderMaterial? _faeAuraMaterial;
+    private float _lastFaeAuraRadius = -1.0f;
+    private float _lastFaeAuraBoost = -1.0f;
+
+    private sealed class FairyDustMote
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public required StandardMaterial3D Material { get; init; }
+        public Vector3 WorldPosition { get; set; }
+        public Vector3 Velocity { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
+        public float BaseScale { get; init; }
+        public float MaxAlpha { get; init; }
+    }
 
     private sealed class StonePebbleParticle
     {
@@ -149,12 +177,14 @@ public partial class HeroController : Node3D
 
         if (_nameplateLabel != null)
         {
-            _nameplateLabel.Position = new Vector3(0.0f, _profile.VisualHeightUnits + NameplateHeightOffset, 0.0f);
+            _nameplateLabel.Position = new Vector3(0.0f, _profile.VisualHeightUnits + _profile.HoverHeightUnits + NameplateHeightOffset, 0.0f);
         }
 
         ConfigureImpFamiliar();
+        ConfigureFaeAura();
         _meleeVisual?.ConfigureForHero(_profile);
         ClearStonePebbles();
+        ClearFairyDust();
     }
 
     /// <summary>
@@ -173,6 +203,7 @@ public partial class HeroController : Node3D
         if (!isVisible)
         {
             ClearStonePebbles();
+            ClearFairyDust();
             _meleeVisual?.ClearSparks();
             return;
         }
@@ -187,14 +218,23 @@ public partial class HeroController : Node3D
 
         UpdateCardinalFacing(state);
 
-        bool hasWalkFrames = !state.IsStoneForm && HasWalkFramesForFacing(_facing);
-        BodyActor.UpdateWalkAnimation(state.WalkTime, state.IsMoving, delta, hasWalkFrames);
+        if (_profile.IsAlwaysFlying)
+        {
+            BodyActor.UpdateFlightAnimation(state.WalkTime, state.IsMoving, _profile.HoverHeightUnits, delta);
+        }
+        else
+        {
+            bool hasWalkFrames = !state.IsStoneForm && HasWalkFramesForFacing(_facing);
+            BodyActor.UpdateWalkAnimation(state.WalkTime, state.IsMoving, delta, hasWalkFrames);
+        }
 
         UpdateStatusShaders(state, delta);
         UpdatePoseAndSquash(state);
         UpdateImpFamiliar(state, interpPos, alpha, delta);
         _meleeVisual?.SyncFromSimulation(state, delta);
         UpdateStonePebbles(delta);
+        UpdateFairyDust(state, delta);
+        UpdateFaeAura(state);
     }
 
     /// <summary>
@@ -290,6 +330,11 @@ public partial class HeroController : Node3D
         else if (state.IsStenchCharmActive)
         {
             BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.56f, 0.92f, 0.22f, 1.0f), 0.68f);
+        }
+        else if (state.IsSanctuaryDrainPaused)
+        {
+            float bloomPulse = 0.55f + 0.25f * MathF.Sin(_statusPulseTime * 1.4f);
+            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.32f, 0.98f, 0.94f, 1.0f), bloomPulse);
         }
         else
         {
@@ -433,7 +478,7 @@ public partial class HeroController : Node3D
                 1.0f - lunge * 0.07f,
                 1.0f);
         }
-        else if (state.IsMoving)
+        else if (_profile.IsAlwaysFlying || state.IsMoving)
         {
             desiredTexture = ResolveWalkPose(state.WalkTime, out effectiveFlip);
         }
@@ -736,8 +781,198 @@ public partial class HeroController : Node3D
             ? slotTag
             : $"{slotTag} · {_nameplateDisplayName}";
         _nameplateLabel.Modulate = HeroData.GetSlotRingColor(SlotIndex) with { A = 1.0f };
-        _nameplateLabel.Position = new Vector3(0.0f, _profile.VisualHeightUnits + NameplateHeightOffset, 0.0f);
+        _nameplateLabel.Position = new Vector3(0.0f, _profile.VisualHeightUnits + _profile.HoverHeightUnits + NameplateHeightOffset, 0.0f);
         _nameplateLabel.Visible = _nameplateVisible;
+    }
+
+    private void ClearFairyDust()
+    {
+        for (int i = 0; i < _fairyDust.Count; i++)
+        {
+            _fairyDust[i].Mesh.QueueFree();
+        }
+
+        _fairyDust.Clear();
+        _fairyDustSpawnTimer = 0.0f;
+    }
+
+    private void UpdateFairyDust(SimHeroState state, float delta)
+    {
+        float dt = MathF.Max(0.0f, delta);
+
+        // Spawn faint moonlight-cyan fairy dust trail while Mythic flies.
+        if (_profile.IsAlwaysFlying && state.IsInPlay)
+        {
+            _fairyDustSpawnTimer -= dt;
+            float interval = state.IsMoving ? 0.045f : 0.14f;
+            if (_fairyDustSpawnTimer <= 0.0f && _fairyDust.Count < 44)
+            {
+                _fairyDustSpawnTimer = interval;
+                SpawnFairyDustMote(state.IsMoving);
+            }
+        }
+
+        for (int i = _fairyDust.Count - 1; i >= 0; i--)
+        {
+            FairyDustMote mote = _fairyDust[i];
+            mote.Elapsed += dt;
+            if (mote.Elapsed >= mote.Duration)
+            {
+                mote.Mesh.QueueFree();
+                _fairyDust.RemoveAt(i);
+                continue;
+            }
+
+            mote.WorldPosition += mote.Velocity * dt;
+            mote.Mesh.Position = mote.WorldPosition - GlobalPosition;
+
+            float t = mote.Elapsed / mote.Duration;
+            float fade = (1.0f - t) * (1.0f - t);
+            float scale = mote.BaseScale * (1.0f - t * 0.65f);
+            mote.Mesh.Scale = Vector3.One * MathF.Max(0.01f, scale);
+            Color c = mote.Material.AlbedoColor;
+            c.A = mote.MaxAlpha * fade;
+            mote.Material.AlbedoColor = c;
+        }
+    }
+
+    private void SpawnFairyDustMote(bool isMoving)
+    {
+        _fairyDustMesh ??= new SphereMesh
+        {
+            Radius = 0.045f,
+            Height = 0.09f,
+            RadialSegments = 6,
+            Rings = 3,
+        };
+
+        _fairyDustSeed = _fairyDustSeed * 1664525u + 1013904223u;
+        float r1 = ((_fairyDustSeed >> 8) & 0xFF) / 255.0f;
+        float r2 = ((_fairyDustSeed >> 16) & 0xFF) / 255.0f;
+        float r3 = ((_fairyDustSeed >> 24) & 0xFF) / 255.0f;
+
+        float angle = r1 * Mathf.Tau;
+        float spread = isMoving ? 0.28f : 0.34f;
+        Vector3 worldPos = GlobalPosition + new Vector3(
+            MathF.Cos(angle) * spread * r2,
+            0.62f + r3 * 0.72f,
+            MathF.Sin(angle) * spread * r2);
+
+        Color tint = r1 > 0.45f
+            ? new Color(0.46f, 0.99f, 0.96f, 0.42f)
+            : new Color(0.84f, 1.00f, 0.99f, 0.38f);
+
+        var mat = new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            AlbedoColor = tint,
+            NoDepthTest = false,
+            BillboardMode = BaseMaterial3D.BillboardModeEnum.Disabled,
+        };
+
+        float baseScale = 0.65f + r2 * 0.60f;
+        var mesh = new MeshInstance3D
+        {
+            Name = "FairyDustMote",
+            Mesh = _fairyDustMesh,
+            MaterialOverride = mat,
+            Position = worldPos - GlobalPosition,
+            Scale = Vector3.One * baseScale,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        AddChild(mesh);
+
+        _fairyDust.Add(new FairyDustMote
+        {
+            Mesh = mesh,
+            Material = mat,
+            WorldPosition = worldPos,
+            Velocity = new Vector3((r1 - 0.5f) * 0.25f, -0.22f - r3 * 0.18f, (r2 - 0.5f) * 0.25f),
+            Elapsed = 0.0f,
+            Duration = isMoving ? 0.76f : 0.50f,
+            BaseScale = baseScale,
+            MaxAlpha = isMoving ? 0.42f : 0.30f,
+        });
+    }
+
+    private void ConfigureFaeAura()
+    {
+        if (HeroClass != HeroClass.Mythic)
+        {
+            if (_faeAuraRing != null)
+            {
+                _faeAuraRing.Visible = false;
+            }
+
+            return;
+        }
+
+        if (_faeAuraRing == null)
+        {
+            _sharedFaeAuraQuadMesh ??= new PlaneMesh
+            {
+                Size = Vector2.One,
+            };
+
+            _cachedFaeAuraShader ??= ResourceLoader.Load<Shader>(FaeAuraShaderPath);
+            if (_cachedFaeAuraShader == null)
+            {
+                GD.PushWarning($"HeroController: Could not load Fae Aura shader at '{FaeAuraShaderPath}'.");
+                return;
+            }
+
+            _faeAuraMaterial = new ShaderMaterial
+            {
+                Shader = _cachedFaeAuraShader,
+            };
+
+            _faeAuraRing = new MeshInstance3D
+            {
+                Name = "FaeAuraRing",
+                Mesh = _sharedFaeAuraQuadMesh,
+                MaterialOverride = _faeAuraMaterial,
+                Position = new Vector3(0.0f, FaeAuraHeightY, 0.0f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            AddChild(_faeAuraRing);
+        }
+
+        float baseDiameter = GameSimulation.MythicFaeAuraBaseRadius * 2.0f;
+        _faeAuraRing.Scale = new Vector3(baseDiameter, 1.0f, baseDiameter);
+        _faeAuraRing.Visible = true;
+        _lastFaeAuraRadius = GameSimulation.MythicFaeAuraBaseRadius;
+        _lastFaeAuraBoost = -1.0f;
+    }
+
+    private void UpdateFaeAura(SimHeroState state)
+    {
+        if (_faeAuraRing == null || _faeAuraMaterial == null)
+        {
+            return;
+        }
+
+        bool shouldShow = HeroClass == HeroClass.Mythic && state.IsInPlay;
+        _faeAuraRing.Visible = shouldShow;
+        if (!shouldShow)
+        {
+            return;
+        }
+
+        float radius = GameSimulation.GetMythicFaeAuraRadius(state);
+        if (MathF.Abs(radius - _lastFaeAuraRadius) > 0.001f)
+        {
+            _lastFaeAuraRadius = radius;
+            float diameter = radius * 2.0f;
+            _faeAuraRing.Scale = new Vector3(diameter, 1.0f, diameter);
+        }
+
+        float boost = state.IsSanctuaryDrainPaused ? 1.0f : 0.0f;
+        if (MathF.Abs(boost - _lastFaeAuraBoost) > 0.001f)
+        {
+            _lastFaeAuraBoost = boost;
+            _faeAuraMaterial.SetShaderParameter(ParamSanctuaryBoost, boost);
+        }
     }
 
     private static Texture2D? LoadOptionalTexture(string? path, string label)
@@ -778,7 +1013,7 @@ public partial class HeroController : Node3D
 
     private static Texture2D? LoadTextureOrWarn(string path, string label)
     {
-        Texture2D? tex = ResourceLoader.Load<Texture2D>(path);
+        Texture2D? tex = LoadOptionalTextureIfExists(path);
         if (tex == null)
         {
             GD.PushWarning($"HeroController: Could not load {label} sprite at '{path}'.");

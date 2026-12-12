@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using ArcaneGuantlet.Core;
 using ArcaneGuantlet.Entities;
@@ -138,6 +138,10 @@ public partial class HeroMeleeVisual : Node3D
             case HeroClass.Nyx:
                 BuildNyxShadowDash(profile);
                 break;
+
+            case HeroClass.Mythic:
+                BuildMythicWingGust(profile);
+                break;
         }
 
         if (_swingLight != null)
@@ -148,6 +152,7 @@ public partial class HeroMeleeVisual : Node3D
                 HeroClass.Vesper => new Color(0.46f, 0.82f, 1.00f),
                 HeroClass.Malachar => new Color(1.00f, 0.80f, 0.24f),
                 HeroClass.Nyx => new Color(0.30f, 1.00f, 0.44f),
+                HeroClass.Mythic => new Color(0.38f, 0.98f, 0.94f),
                 _ => Colors.White,
             };
             _swingLight.Visible = false;
@@ -296,6 +301,7 @@ public partial class HeroMeleeVisual : Node3D
                 HeroClass.Vesper => 1.35f,
                 HeroClass.Malachar => 1.45f,
                 HeroClass.Nyx => 1.25f,
+                HeroClass.Mythic => 1.40f,
                 _ => 1.10f,
             };
 
@@ -408,6 +414,34 @@ public partial class HeroMeleeVisual : Node3D
                 edgeSharpness: 0.16f,
                 heightOffsetY: heights[i],
                 baseRotation: new Vector3(tilts[i], 0.0f, 0.0f),
+                delay: delays[i],
+                radialScale: scales[i]);
+        }
+    }
+
+    private void BuildMythicWingGust(HeroProfile profile)
+    {
+        // Dual billowing moonlight-cyan wind ribbons sweeping outward for Mythic's knockback Wing Gust.
+        float[] heights = [-0.14f, 0.18f];
+        float[] scales = [0.96f, 1.06f];
+        float[] delays = [0.00f, 0.05f];
+
+        for (int i = 0; i < 2; i++)
+        {
+            AddArcLayer(
+                name: $"MythicWingGust_{i}",
+                halfAngle: profile.MeleeArcHalfAngleRadians * (i == 0 ? 1.00f : 1.08f),
+                innerRMin: 0.58f,
+                innerRMax: 0.92f,
+                outerR: 1.02f,
+                edgeColor: new Color(0.90f, 1.00f, 0.99f, 1.0f),
+                midColor: new Color(0.32f, 0.96f, 0.92f, 0.92f),
+                tailColor: new Color(0.14f, 0.62f, 0.74f, 0.0f),
+                intensity: i == 0 ? 2.20f : 1.85f,
+                streakFreq: 10.0f,
+                edgeSharpness: 0.12f,
+                heightOffsetY: heights[i],
+                baseRotation: new Vector3(i == 0 ? 0.08f : -0.08f, 0.0f, 0.0f),
                 delay: delays[i],
                 radialScale: scales[i]);
         }
@@ -679,6 +713,7 @@ public partial class HeroMeleeVisual : Node3D
             HeroClass.Vesper => 6,
             HeroClass.Malachar => 5,
             HeroClass.Nyx => 8,
+            HeroClass.Mythic => 8,
             _ => 5,
         };
 
@@ -744,6 +779,9 @@ public partial class HeroMeleeVisual : Node3D
                 HeroClass.Nyx => (i & 1) == 0
                     ? new Color(0.42f, 1.00f, 0.48f, 0.96f)
                     : new Color(0.20f, 0.78f, 0.30f, 0.88f),
+                HeroClass.Mythic => (i & 1) == 0
+                    ? new Color(0.76f, 1.00f, 0.99f, 0.96f)
+                    : new Color(0.28f, 0.96f, 0.92f, 0.90f),
                 _ => Colors.White,
             };
 

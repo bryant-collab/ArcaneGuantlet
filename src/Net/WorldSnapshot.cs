@@ -101,6 +101,7 @@ public struct HeroSnapshot
     public Vector2 MeleeSwingDirection;
     public float BloodrageTimer;
     public float ShadowstepTimer;
+    public float SanctuaryDrainPauseTimer;
     public float RegenShimmerTimer;
     public float WalkTime;
 
@@ -408,6 +409,7 @@ public sealed class WorldSnapshot
                 MeleeSwingDirection = h.MeleeSwingDirection,
                 BloodrageTimer = h.BloodrageTimer,
                 ShadowstepTimer = h.ShadowstepTimer,
+                SanctuaryDrainPauseTimer = h.SanctuaryDrainPauseTimer,
                 RegenShimmerTimer = h.RegenShimmerTimer,
                 WalkTime = h.WalkTime,
                 ShadowCloakTimer = h.ShadowCloakTimer,
@@ -661,6 +663,7 @@ public sealed class WorldSnapshot
             w.WriteVector2(h.MeleeSwingDirection);
             w.WriteSingle(h.BloodrageTimer);
             w.WriteSingle(h.ShadowstepTimer);
+            w.WriteSingle(h.SanctuaryDrainPauseTimer);
             w.WriteSingle(h.RegenShimmerTimer);
             w.WriteSingle(h.WalkTime);
 
@@ -873,6 +876,7 @@ public sealed class WorldSnapshot
                     || !r.TryReadVector2(out Vector2 meleeDir)
                     || !r.TryReadSingle(out float bloodrage)
                     || !r.TryReadSingle(out float shadowstep)
+                    || !r.TryReadSingle(out float sanctuaryDrainPause)
                     || !r.TryReadSingle(out float regenShimmer)
                     || !r.TryReadSingle(out float walkTime)
                     || !r.TryReadByte(out byte amuletMaskByte))
@@ -932,6 +936,7 @@ public sealed class WorldSnapshot
                 h.MeleeSwingDirection = SanitizeVec(meleeDir);
                 h.BloodrageTimer = SanitizeNonNeg(bloodrage);
                 h.ShadowstepTimer = SanitizeNonNeg(shadowstep);
+                h.SanctuaryDrainPauseTimer = SanitizeNonNeg(sanctuaryDrainPause);
                 h.RegenShimmerTimer = SanitizeNonNeg(regenShimmer);
                 h.WalkTime = float.IsFinite(walkTime) ? walkTime : 0.0f;
                 h.ShadowCloakTimer = SanitizeNonNeg(shadowCloak);
@@ -1043,7 +1048,7 @@ public sealed class WorldSnapshot
             snapshot.Projectiles.Add(new ProjectileSnapshot
             {
                 Id = id,
-                Kind = kindByte <= (byte)ProjectileKind.ImpFelBolt ? (ProjectileKind)kindByte : ProjectileKind.TuskSpear,
+                Kind = kindByte <= (byte)ProjectileKind.StarlightBolt ? (ProjectileKind)kindByte : ProjectileKind.TuskSpear,
                 OwnerKind = ownerKindByte <= (byte)ProjectileOwnerKind.ImpTurret ? (ProjectileOwnerKind)ownerKindByte : ProjectileOwnerKind.Hero,
                 OwnerSlot = (sbyte)Math.Clamp((int)ownerSlot, -1, GameSimulation.MaxPlayers - 1),
                 Position = pos,

@@ -1,4 +1,4 @@
-using Godot;
+﻿using Godot;
 
 namespace ArcaneGuantlet.Core;
 
@@ -322,6 +322,30 @@ public partial class BillboardActor : Node3D
             _walkOffsetY = Mathf.Lerp(_walkOffsetY, 0f, decay);
             float breath = Mathf.Sin(walkTime) * 0.025f;
             _walkAnimScale = new Vector3(1.0f - breath, 1.0f + breath, 1.0f);
+        }
+
+        ApplySpriteTransform();
+    }
+
+    /// <summary>
+    /// Applies continuous elevated hover-bob and subtle wing-beat squash for always-flying heroes (e.g. Mythic).
+    /// Keeps the sprite hovering above the ground shadow disc while gently pulsing the shadow scale.
+    /// </summary>
+    public void UpdateFlightAnimation(float walkTime, bool isMoving, float hoverHeightUnits, float delta)
+    {
+        float bobAmp = isMoving ? 0.08f : 0.11f;
+        float bob = Mathf.Sin(walkTime) * bobAmp;
+        float targetY = Mathf.Max(0.0f, hoverHeightUnits) + bob;
+        float blend = 1.0f - Mathf.Exp(-18.0f * Mathf.Max(0f, delta));
+        _walkOffsetY = Mathf.Lerp(_walkOffsetY, targetY, blend);
+
+        float beat = Mathf.Cos(walkTime) * (isMoving ? 0.03f : 0.02f);
+        _walkAnimScale = new Vector3(1.0f + beat, 1.0f - beat * 0.7f, 1.0f);
+
+        if (_shadowDisc != null)
+        {
+            float shadowScale = Mathf.Clamp(1.0f - (_walkOffsetY * 0.22f), 0.72f, 1.0f);
+            _shadowDisc.Scale = new Vector3(_shadowBaseRadius * shadowScale, 1.0f, _shadowBaseRadius * shadowScale);
         }
 
         ApplySpriteTransform();

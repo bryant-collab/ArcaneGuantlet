@@ -4,7 +4,7 @@ using ArcaneGuantlet.Entities;
 namespace ArcaneGuantlet.Core;
 
 /// <summary>
-/// Central deterministic player-count scaling table (1–4 players) for combat durability,
+/// Central deterministic player-count scaling table (1–5 players) for combat durability,
 /// horde pacing, floor/boss loot economy, and co-op revival tuning.
 /// </summary>
 public static class MultiplayerBalance
@@ -36,6 +36,7 @@ public static class MultiplayerBalance
             2 => 1.25f,
             3 => 1.50f,
             4 => 1.75f,
+            5 => 2.00f,
             _ => 1.00f,
         };
     }
@@ -47,6 +48,7 @@ public static class MultiplayerBalance
             2 => 1.30f,
             3 => 1.60f,
             4 => 1.90f,
+            5 => 2.20f,
             _ => 1.00f,
         };
     }
@@ -71,6 +73,7 @@ public static class MultiplayerBalance
             2 => 1.15f,
             3 => 1.30f,
             4 => 1.45f,
+            5 => 1.60f,
             _ => 1.00f,
         };
 
@@ -84,6 +87,7 @@ public static class MultiplayerBalance
             2 => 76,
             3 => 88,
             4 => 100,
+            5 => 112,
             _ => EnemySystem.MaxActiveEnemies,
         };
     }
@@ -96,6 +100,7 @@ public static class MultiplayerBalance
             2 => 1.50f,
             3 => 2.00f,
             4 => 2.50f,
+            5 => 3.00f,
             _ => 1.00f,
         };
 
@@ -110,6 +115,7 @@ public static class MultiplayerBalance
             2 => 1,
             3 => 1,
             4 => 2,
+            5 => 3,
             _ => 0,
         };
 
@@ -128,6 +134,7 @@ public static class MultiplayerBalance
             2 => (floor % 2 == 0) ? 2 : 1,
             3 => 2,
             4 => (floor % 2 == 0) ? 3 : 2,
+            5 => 3,
             _ => 1,
         };
     }
@@ -139,6 +146,7 @@ public static class MultiplayerBalance
             2 => 2,
             3 => 2,
             4 => 3,
+            5 => 4,
             _ => 1,
         };
     }
@@ -150,6 +158,7 @@ public static class MultiplayerBalance
             2 => 1,
             3 => 2,
             4 => 2,
+            5 => 3,
             _ => 1,
         };
     }

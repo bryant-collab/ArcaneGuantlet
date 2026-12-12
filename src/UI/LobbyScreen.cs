@@ -1328,18 +1328,39 @@ public partial class LobbyScreen : Control
             HeroClass.Vesper => ("Petrify", "Freezes surviving enemies for 3s", "Stone Form", "-50% dmg still 0.5s; +30% mana/stamina regen when not attacking"),
             HeroClass.Malachar => ("Summon Pit", "Strongest blast + 6s Imp Turret", "Imp Fetch", "Imp auto-grabs nearby loot"),
             HeroClass.Nyx => ("Shadowstep", "Invisible 3s (aggro shifts to allies)", "Venom Blades", "+10 delayed poison dmg after 1s"),
+            HeroClass.Mythic => ("Sanctuary Bloom", "Heals all allies +75 HP & pauses drain 6s", "Fae Aura & Hover", "Flies over hazards, 1.5s revives, faint aura slows nearby drain (-25%); bolts aid allies"),
             _ => ("Soul Blast", "Screen-wide damage", "None", ""),
         };
     }
 
     private static Texture2D? LoadTextureSafe(string resourcePath)
     {
-        if (string.IsNullOrWhiteSpace(resourcePath) || !ResourceLoader.Exists(resourcePath))
+        if (string.IsNullOrWhiteSpace(resourcePath))
         {
             return null;
         }
 
-        return ResourceLoader.Load<Texture2D>(resourcePath);
+        if (ResourceLoader.Exists(resourcePath))
+        {
+            Texture2D? loaded = ResourceLoader.Load<Texture2D>(resourcePath);
+            if (loaded != null)
+            {
+                return loaded;
+            }
+        }
+
+        string globalPath = ProjectSettings.GlobalizePath(resourcePath);
+        if (System.IO.File.Exists(globalPath))
+        {
+            var image = new Image();
+            if (image.Load(globalPath) == Error.Ok)
+            {
+                image.GenerateMipmaps();
+                return ImageTexture.CreateFromImage(image);
+            }
+        }
+
+        return null;
     }
 
     private static PanelContainer CreateStonePanel(Color fill, Color border, int borderWidth, int padX, int padY)

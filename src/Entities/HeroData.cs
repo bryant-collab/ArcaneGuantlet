@@ -7,7 +7,7 @@ using Godot;
 namespace ArcaneGuantlet.Entities;
 
 /// <summary>
-/// The 4 locked playable hero classes in Arcane Gauntlet.
+/// The 5 locked playable hero classes in Arcane Gauntlet.
 /// </summary>
 public enum HeroClass : byte
 {
@@ -15,6 +15,7 @@ public enum HeroClass : byte
     Vesper = 1,
     Malachar = 2,
     Nyx = 3,
+    Mythic = 4,
 }
 
 /// <summary>
@@ -61,6 +62,9 @@ public sealed class HeroProfile
     public float MeleeSwingDuration { get; }
     public float MeleeDashDistance { get; }
     public bool IsMeleeDash => MeleeDashDistance > 0.0f;
+    public float MeleeKnockbackDistance { get; }
+    public bool IsAlwaysFlying { get; }
+    public float HoverHeightUnits { get; }
     public int MagicBaseDamage { get; }
     public float MaxMagic { get; }
     public float ShotMagicCost { get; }
@@ -133,6 +137,10 @@ public sealed class HeroProfile
         float shotSplashRadius = 0.0f,
         float shotSplashDamageFraction = 0.0f,
         float meleeDashDistance = 0.0f,
+        float meleeKnockbackDistance = 0.0f,
+        bool isAlwaysFlying = false,
+        float hoverHeightUnits = 0.0f,
+        int? magicBaseDamageOverride = null,
         string? idleBackSpritePath = null,
         string? idleSideSpritePath = null,
         string? walk1SpritePath = null,
@@ -185,17 +193,20 @@ public sealed class HeroProfile
         MeleeCooldown = meleeCooldown;
         MeleeSwingDuration = meleeSwingDuration;
         MeleeDashDistance = MathF.Max(0.0f, meleeDashDistance);
+        MeleeKnockbackDistance = MathF.Max(0.0f, meleeKnockbackDistance);
+        IsAlwaysFlying = isAlwaysFlying;
+        HoverHeightUnits = MathF.Max(0.0f, hoverHeightUnits);
 
         // Scaled so Grokk (1) deals low damage, Vesper/Nyx (3) deal medium damage that leaves
         // healthy enemies alive for Petrify/Shadowstep, and Malachar (5) delivers the strongest blast.
-        MagicBaseDamage = magicStat switch
+        MagicBaseDamage = magicBaseDamageOverride ?? (magicStat switch
         {
             <= 1 => 10,
             2 => 15,
             3 => 18,
             4 => 35,
             _ => 55,
-        };
+        });
 
         MaxMagic = MathF.Max(1.0f, maxMagic);
         ShotMagicCost = MathF.Max(0.0f, shotMagicCost);
@@ -250,6 +261,7 @@ public static class HeroData
     public static readonly Color PlayerTwoColor = new(0.20f, 0.56f, 0.96f, 0.76f);   // Blue (Vesper)
     public static readonly Color PlayerThreeColor = new(0.96f, 0.80f, 0.18f, 0.76f); // Yellow (Malachar)
     public static readonly Color PlayerFourColor = new(0.22f, 0.86f, 0.36f, 0.76f);  // Green (Nyx)
+    public static readonly Color PlayerFiveColor = new(0.26f, 0.95f, 0.91f, 0.78f);  // Moonlight Cyan (Mythic)
 
     private static readonly Color[] SlotRingColors =
     [
@@ -257,6 +269,7 @@ public static class HeroData
         PlayerTwoColor,
         PlayerThreeColor,
         PlayerFourColor,
+        PlayerFiveColor,
     ];
 
     public static readonly HeroProfile Grokk = new(
@@ -433,12 +446,60 @@ public static class HeroData
         walkSide2SpritePath: "res://assets/sprites/heroes/nyx_walk_side_2.png",
         attackSideSpritePath: "res://assets/sprites/heroes/nyx_attack_side.png");
 
+    public static readonly HeroProfile Mythic = new(
+        heroClass: HeroClass.Mythic,
+        displayName: "Mythic",
+        title: "Sylvan Fairy",
+        playerColor: PlayerFiveColor,
+        meleeSlashColor: new Color(0.42f, 0.98f, 0.94f, 0.88f),
+        armorStat: 1,
+        shotPowerStat: 2,
+        shotSpeedStat: 4,
+        meleeStat: 1,
+        magicStat: 5,
+        moveSpeedStat: 4,
+        projectileKind: ProjectileKind.StarlightBolt,
+        shotRadius: 0.22f,
+        shotLifetime: 1.45f,
+        meleeArcHalfAngleDegrees: 75.0f,
+        meleeCooldown: 0.34f,
+        meleeSwingDuration: 0.20f,
+        collisionRadius: 0.46f,
+        visualHeightUnits: 2.05f,
+        shadowRadius: 0.56f,
+        idleSpritePath: "res://assets/sprites/heroes/mythic.png",
+        attackSpritePath: "res://assets/sprites/heroes/mythic_attack.png",
+        stoneFormSpritePath: null,
+        companionSpritePath: null,
+        portraitSpritePath: "res://assets/sprites/ui/portrait_mythic.png",
+        maxMagic: 130.0f,
+        shotMagicCost: 10.0f,
+        magicRegenPerSecond: 27.0f,
+        maxStamina: 100.0f,
+        meleeStaminaCost: 14.0f,
+        staminaRegenPerSecond: 24.0f,
+        meleeKnockbackDistance: 3.4f,
+        isAlwaysFlying: true,
+        hoverHeightUnits: 0.42f,
+        magicBaseDamageOverride: 16,
+        idleBackSpritePath: "res://assets/sprites/heroes/mythic_back.png",
+        idleSideSpritePath: "res://assets/sprites/heroes/mythic_side.png",
+        walk1SpritePath: "res://assets/sprites/heroes/mythic_walk_1.png",
+        walk2SpritePath: "res://assets/sprites/heroes/mythic_walk_2.png",
+        walkBack1SpritePath: "res://assets/sprites/heroes/mythic_walk_back_1.png",
+        walkBack2SpritePath: "res://assets/sprites/heroes/mythic_walk_back_2.png",
+        walkSide1SpritePath: "res://assets/sprites/heroes/mythic_walk_side_1.png",
+        walkSide2SpritePath: "res://assets/sprites/heroes/mythic_walk_side_2.png",
+        attackBackSpritePath: "res://assets/sprites/heroes/mythic_attack_back.png",
+        attackSideSpritePath: "res://assets/sprites/heroes/mythic_attack_side.png");
+
     private static readonly HeroProfile[] AllProfiles =
     [
         Grokk,
         Vesper,
         Malachar,
         Nyx,
+        Mythic,
     ];
 
     public static IReadOnlyList<HeroProfile> Profiles => AllProfiles;
@@ -451,6 +512,7 @@ public static class HeroData
             HeroClass.Vesper => Vesper,
             HeroClass.Malachar => Malachar,
             HeroClass.Nyx => Nyx,
+            HeroClass.Mythic => Mythic,
             _ => Grokk,
         };
     }

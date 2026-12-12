@@ -55,6 +55,8 @@ public enum SimEventKind : byte
     HazardDestroyed = 39,
     HazardExploded = 40,
     HeroReachedExit = 41,
+    SanctuaryBloomActivated = 42,
+    AllyResourceTransferred = 43,
 }
 
 /// <summary>
@@ -224,6 +226,13 @@ public sealed class SimHeroState
     public float ShadowstepTimer { get; internal set; }
     public bool IsShadowstepActive => ShadowstepTimer > 0.0f;
 
+    /// <summary>Remaining duration of Mythic's Sanctuary Bloom health-drain pause.</summary>
+    public float SanctuaryDrainPauseTimer { get; internal set; }
+    public bool IsSanctuaryDrainPaused => SanctuaryDrainPauseTimer > 0.0f;
+
+    /// <summary>True when this hero is currently covered by a living Mythic's Fae Aura.</summary>
+    public bool IsInFaeAura { get; internal set; }
+
     // Permanent stat upgrade stacks (cleared on death, even if revived).
     public int IronbarkStacks { get; internal set; }
     public int ArcaneStacks { get; internal set; }
@@ -340,7 +349,7 @@ public sealed class GameSimulation
 {
     public const int TickRate = 60;
     public const float FixedDelta = 1.0f / TickRate;
-    public const int MaxPlayers = 4;
+    public const int MaxPlayers = 5;
     public const float DefaultMoveSpeed = 5.5f;
     public const float DefaultCollisionRadius = 0.55f;
     public const float HitFlashDuration = 0.14f;
@@ -348,6 +357,10 @@ public sealed class GameSimulation
     public const int ReviveHealth = 300;
     public const float CoopReviveDuration = 3.0f;
     public const int CoopReviveTicks = 3 * TickRate;
+    public const int MythicReviveTicks = (int)(1.5f * TickRate);
+    public const float MythicFaeAuraBaseRadius = 2.25f;
+    public const float MythicFaeAuraBaseDrainReduction = 0.25f;
+    public const float MythicFaeAuraMaxDrainReduction = 0.75f;
     public const float CoopReviveRadius = 1.15f;
     public const int CoopReviveBaseScoreCost = 1000;
     public const int CoopReviveEscalationCost = 500;
@@ -721,6 +734,7 @@ public sealed class GameSimulation
                 hero.PostReviveInvulnTimer = 0.0f;
                 hero.BloodrageTimer = 0.0f;
                 hero.ShadowstepTimer = 0.0f;
+                hero.SanctuaryDrainPauseTimer = 0.0f;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
                 hero.RegenShimmerTimer = 0.0f;
@@ -877,6 +891,7 @@ public sealed class GameSimulation
         hero.PostReviveInvulnTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
+        hero.SanctuaryDrainPauseTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
         hero.IsStoneForm = false;
         hero.RegenShimmerTimer = 0.0f;
@@ -922,6 +937,7 @@ public sealed class GameSimulation
         hero.MeleeSwingDuration = profile.MeleeSwingDuration;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
+        hero.SanctuaryDrainPauseTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
         hero.IsStoneForm = false;
         hero.RegenShimmerTimer = 0.0f;
@@ -1119,6 +1135,7 @@ public sealed class GameSimulation
         hero.PostReviveInvulnTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
+        hero.SanctuaryDrainPauseTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
         hero.IsStoneForm = false;
         hero.RegenShimmerTimer = 0.0f;
@@ -1768,6 +1785,7 @@ public sealed class GameSimulation
             hero.ClearMeleeSwingHits();
             hero.BloodrageTimer = hs.BloodrageTimer;
             hero.ShadowstepTimer = hs.ShadowstepTimer;
+            hero.SanctuaryDrainPauseTimer = hs.SanctuaryDrainPauseTimer;
             hero.RegenShimmerTimer = hs.RegenShimmerTimer;
             hero.IsStoneForm = hs.IsStoneForm;
             hero.ShadowCloakTimer = hs.ShadowCloakTimer;
@@ -2505,6 +2523,7 @@ public sealed class GameSimulation
         hero.PostReviveInvulnTimer = 0.0f;
         hero.BloodrageTimer = 0.0f;
         hero.ShadowstepTimer = 0.0f;
+        hero.SanctuaryDrainPauseTimer = 0.0f;
         hero.StandStillTimer = 0.0f;
         hero.IsStoneForm = false;
         hero.RegenShimmerTimer = 0.0f;
@@ -2807,6 +2826,11 @@ public sealed class GameSimulation
                 continue;
             }
 
+            int effectiveRequiredTicks = reviver.HeroClass == HeroClass.Mythic
+                ? Math.Min(requiredReviveTicks, MythicReviveTicks)
+                : requiredReviveTicks;
+            stone.RequiredReviveTicks = effectiveRequiredTicks;
+
             if (stone.ReviverSlot != reviver.SlotIndex)
             {
                 stone.ReviverSlot = reviver.SlotIndex;
@@ -2814,7 +2838,7 @@ public sealed class GameSimulation
             }
 
             stone.ReviveTicks++;
-            if (stone.ReviveTicks >= requiredReviveTicks)
+            if (stone.ReviveTicks >= effectiveRequiredTicks)
             {
                 int cost = CoopReviveBaseScoreCost + CoopReviveEscalationCost * fallenHero.LevelReviveCount;
                 int paid = Math.Min(fallenHero.Score, cost);
@@ -2961,6 +2985,7 @@ public sealed class GameSimulation
             hero.MirrorRuneTimer = MathF.Max(0.0f, hero.MirrorRuneTimer - FixedDelta);
             hero.BlinkStoneTimer = MathF.Max(0.0f, hero.BlinkStoneTimer - FixedDelta);
             hero.InfernoSigilTimer = MathF.Max(0.0f, hero.InfernoSigilTimer - FixedDelta);
+            hero.SanctuaryDrainPauseTimer = MathF.Max(0.0f, hero.SanctuaryDrainPauseTimer - FixedDelta);
             hero.TeleporterCooldown = MathF.Max(0.0f, hero.TeleporterCooldown - FixedDelta);
 
             if (!hero.IsAlive)
@@ -2975,6 +3000,8 @@ public sealed class GameSimulation
                 hero.IsStoneForm = false;
                 hero.BloodrageTimer = 0.0f;
                 hero.ShadowstepTimer = 0.0f;
+                hero.SanctuaryDrainPauseTimer = 0.0f;
+                hero.IsInFaeAura = false;
                 hero.RegenShimmerTimer = 0.0f;
                 hero.ClearTimedAmulets();
                 hero.LastButtons = InputButtons.None;
@@ -2995,12 +3022,17 @@ public sealed class GameSimulation
                 hero.Position = pushedOut;
             }
 
-            if (HealthDrainEnabled && !IsInTreasureRoom)
+            float faeDrainReduction = GetActiveFaeAuraDrainReductionForHero(hero);
+            hero.IsInFaeAura = faeDrainReduction > 0.0f;
+
+            if (HealthDrainEnabled && !IsInTreasureRoom && !hero.IsSanctuaryDrainPaused)
             {
+                float drainRateScale = MathF.Max(1.0f - MythicFaeAuraMaxDrainReduction, 1.0f - faeDrainReduction);
+                int effectiveDrainIntervalTicks = Math.Max(1, (int)MathF.Round(HealthDrainIntervalTicks / drainRateScale));
                 hero.HealthDrainTicks++;
-                while (hero.HealthDrainTicks >= HealthDrainIntervalTicks && hero.IsAlive)
+                while (hero.HealthDrainTicks >= effectiveDrainIntervalTicks && hero.IsAlive)
                 {
-                    hero.HealthDrainTicks -= HealthDrainIntervalTicks;
+                    hero.HealthDrainTicks -= effectiveDrainIntervalTicks;
                     hero.Health = Math.Max(0, hero.Health - 1);
                     if (hero.Health <= 0)
                     {
@@ -3042,7 +3074,8 @@ public sealed class GameSimulation
                 Vector2 desiredPosition = hero.Position + moveInput * (effectiveMoveSpeed * FixedDelta);
                 hero.Position = ResolveHeroMovementPosition(hero, desiredPosition, sharedScreenBounds);
                 float walkSpeedScale = hero.IsBloodrageActive ? PotionConstants.BloodrageMoveSpeedMultiplier : 1.0f;
-                hero.WalkTime = (hero.WalkTime + FixedDelta * 12.0f * walkSpeedScale * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
+                float moveCycleRate = profile.IsAlwaysFlying ? 14.5f : 12.0f;
+                hero.WalkTime = (hero.WalkTime + FixedDelta * moveCycleRate * walkSpeedScale * MathF.Sqrt(moveLenSq)) % Mathf.Tau;
                 hero.StandStillTimer = 0.0f;
                 hero.IsStoneForm = false;
             }
@@ -3050,7 +3083,8 @@ public sealed class GameSimulation
             {
                 hero.IsMoving = false;
                 hero.MoveDirection = Vector2.Zero;
-                hero.WalkTime = (hero.WalkTime + FixedDelta * 3.0f) % Mathf.Tau;
+                float idleCycleRate = profile.IsAlwaysFlying ? 8.5f : 3.0f;
+                hero.WalkTime = (hero.WalkTime + FixedDelta * idleCycleRate) % Mathf.Tau;
                 if (hero.HeroClass == HeroClass.Vesper)
                 {
                     hero.StandStillTimer += FixedDelta;
@@ -3183,6 +3217,60 @@ public sealed class GameSimulation
         CurrentTick++;
     }
 
+    /// <summary>
+    /// Returns the world-unit radius of Mythic's Fae Aura, scaled by her Level 20 Fae Aura Mastery boost.
+    /// </summary>
+    public static float GetMythicFaeAuraRadius(SimHeroState mythicHero)
+    {
+        return MythicFaeAuraBaseRadius * mythicHero.StatBoosts.MythicFaeAuraRadiusMultiplier;
+    }
+
+    /// <summary>
+    /// Returns the fractional health-drain reduction (0.25..0.75) provided by a living Mythic's Fae Aura.
+    /// </summary>
+    public static float GetMythicFaeAuraDrainReduction(SimHeroState mythicHero)
+    {
+        return MathF.Min(
+            MythicFaeAuraMaxDrainReduction,
+            MythicFaeAuraBaseDrainReduction + mythicHero.StatBoosts.MythicFaeAuraDrainReductionBonus);
+    }
+
+    /// <summary>
+    /// Computes the strongest active Fae Aura health-drain reduction covering <paramref name="hero"/>
+    /// from herself (if Mythic) or any living Mythic teammate within her Fae Aura radius.
+    /// </summary>
+    public float GetActiveFaeAuraDrainReductionForHero(SimHeroState hero)
+    {
+        if (!hero.IsInPlay)
+        {
+            return 0.0f;
+        }
+
+        float bestReduction = 0.0f;
+        for (int m = 0; m < MaxPlayers; m++)
+        {
+            SimHeroState source = _heroes[m];
+            if (!source.IsInPlay || source.HeroClass != HeroClass.Mythic)
+            {
+                continue;
+            }
+
+            if (source.SlotIndex == hero.SlotIndex)
+            {
+                bestReduction = MathF.Max(bestReduction, GetMythicFaeAuraDrainReduction(source));
+                continue;
+            }
+
+            float radius = GetMythicFaeAuraRadius(source);
+            if (hero.Position.DistanceSquaredTo(source.Position) <= radius * radius)
+            {
+                bestReduction = MathF.Max(bestReduction, GetMythicFaeAuraDrainReduction(source));
+            }
+        }
+
+        return bestReduction;
+    }
+
     private void TriggerClassPotionInternal(HeroClass heroClass, int casterSlot, Vector2 origin, bool isShotVial)
     {
         SimHeroState? caster = casterSlot >= 0 && casterSlot < MaxPlayers ? _heroes[casterSlot] : null;
@@ -3226,6 +3314,36 @@ public sealed class GameSimulation
             }
         }
 
+        if (heroClass == HeroClass.Mythic)
+        {
+            float healMult = caster != null && caster.IsActive
+                ? caster.StatBoosts.MythicSanctuaryHealMultiplier
+                : 1.0f;
+            int baseHeal = isShotVial ? PotionConstants.SanctuaryBloomHealShot : PotionConstants.SanctuaryBloomHealDrunk;
+            int healAmount = Math.Max(1, (int)MathF.Round(baseHeal * healMult));
+            for (int h = 0; h < MaxPlayers; h++)
+            {
+                SimHeroState ally = _heroes[h];
+                if (!ally.IsInPlay)
+                {
+                    continue;
+                }
+
+                ally.Health = Math.Min(ally.MaxHealth, ally.Health + healAmount);
+                ally.SanctuaryDrainPauseTimer = MathF.Max(ally.SanctuaryDrainPauseTimer, result.EffectDuration);
+                ally.RegenShimmerTimer = MathF.Max(ally.RegenShimmerTimer, PotionConstants.RegenShimmerDuration);
+            }
+
+            _events.Add(new SimEvent(
+                SimEventKind.SanctuaryBloomActivated,
+                SourceSlot: casterSlot,
+                TargetSlot: isShotVial ? 1 : 0,
+                Position: result.Origin,
+                Direction: Vector2.Zero,
+                Value: healAmount,
+                HeroClass: heroClass));
+        }
+
         if (heroClass == HeroClass.Malachar && result.SpawnedTurretId != 0)
         {
             _events.Add(new SimEvent(
@@ -3263,6 +3381,10 @@ public sealed class GameSimulation
             ? MathF.Min(1.0f, profile.ShotSplashDamageFraction + hero.StatBoosts.MalacharFireballSplashDamageBonus)
             : 0.0f;
 
+        float allyTransferAmount = profile.ProjectileKind == ProjectileKind.StarlightBolt
+            ? profile.ShotMagicCost * hero.StatBoosts.MythicStarlightTransferMultiplier
+            : 0.0f;
+
         Projectiles.Spawn(new ProjectileSpawnRequest(
             Kind: profile.ProjectileKind,
             OwnerKind: ProjectileOwnerKind.Hero,
@@ -3277,7 +3399,8 @@ public sealed class GameSimulation
             RemainingBounces: hero.IsMirrorRuneActive ? MirrorRuneBounceCount : 0,
             PiercesEnemies: hero.IsInfernoSigilActive,
             SplashRadius: splashRadius,
-            SplashDamageFraction: splashFraction));
+            SplashDamageFraction: splashFraction,
+            AllyResourceTransferAmount: allyTransferAmount));
 
         hero.Magic = MathF.Max(0.0f, hero.Magic - profile.ShotMagicCost);
         hero.MagicRegenDelay = HeroData.ResourceRegenDelaySeconds;
@@ -3597,9 +3720,15 @@ public sealed class GameSimulation
 
         // Match the visual melee slash arc's full outer reach and swept angular coverage.
         float attackRange = profile.MeleeAttackRange * hero.StatBoosts.MeleeRadiusMultiplier;
-        float effectiveHalfAngle = hero.HeroClass == HeroClass.Grokk
-            ? MathF.Min(MathF.PI, profile.MeleeEffectiveArcHalfAngleRadians * hero.StatBoosts.GrokkCleaveArcWidthMultiplier)
-            : profile.MeleeEffectiveArcHalfAngleRadians;
+        float effectiveHalfAngle = hero.HeroClass switch
+        {
+            HeroClass.Grokk => MathF.Min(MathF.PI, profile.MeleeEffectiveArcHalfAngleRadians * hero.StatBoosts.GrokkCleaveArcWidthMultiplier),
+            HeroClass.Mythic => MathF.Min(MathF.PI, profile.MeleeEffectiveArcHalfAngleRadians * (1.0f + 0.05f * hero.StatBoosts.GetRank(StatBoostId.MythicWingGustForce))),
+            _ => profile.MeleeEffectiveArcHalfAngleRadians,
+        };
+        float knockbackDistance = profile.MeleeKnockbackDistance > 0.0f
+            ? profile.MeleeKnockbackDistance * hero.StatBoosts.MythicWingGustForceMultiplier
+            : 0.0f;
         float arcCos = MathF.Cos(effectiveHalfAngle);
         int venomDamage = Math.Max(1, (int)MathF.Round(VenomConstants.Damage * hero.StatBoosts.NyxVenomPotencyMultiplier));
         float venomDelay = VenomConstants.DelaySeconds / hero.StatBoosts.NyxVenomSpeedMultiplier;
@@ -3632,6 +3761,28 @@ public sealed class GameSimulation
                 if (dealt > 0)
                 {
                     OnEnemyDamagedInternal(enemy, hero.SlotIndex, dealt, wasKilled, scoreReward);
+                }
+
+                // Mythic's Wing Gust knocks back non-boss, non-slime enemies (even melee-immune Wraiths/Reapers get pushed slightly or skip Reaper).
+                if (knockbackDistance > 0.0f
+                    && enemy.IsAlive
+                    && enemy.Kind is not (EnemyKind.BoneDragon or EnemyKind.CorrosiveSlime or EnemyKind.Reaper))
+                {
+                    Vector2 pushDir = enemy.Position - hero.Position;
+                    pushDir = pushDir.LengthSquared() > MotionEpsilonSq ? pushDir.Normalized() : swingDir;
+                    Vector2 targetPos = enemy.Position + pushDir * knockbackDistance;
+                    if (CurrentMap != null)
+                    {
+                        targetPos = CurrentMap.SweepEnemyCircleCollision(
+                            enemy.Position,
+                            targetPos,
+                            enemy.CollisionRadius);
+                    }
+                    else
+                    {
+                        targetPos = ClampToPlayableBounds(targetPos, enemy.CollisionRadius);
+                    }
+                    enemy.Position = targetPos;
                 }
             }
         }
@@ -5188,7 +5339,11 @@ public sealed class GameSimulation
                 continue;
             }
 
-            if (proj.OwnerKind == ProjectileOwnerKind.Hero && !FriendlyFireEnabled)
+            bool isStarlightTransfer = proj.OwnerKind == ProjectileOwnerKind.Hero
+                && proj.Kind == ProjectileKind.StarlightBolt
+                && proj.AllyResourceTransferAmount > 0.0f;
+
+            if (proj.OwnerKind == ProjectileOwnerKind.Hero && !FriendlyFireEnabled && !isStarlightTransfer)
             {
                 continue;
             }
@@ -5209,6 +5364,45 @@ public sealed class GameSimulation
                 float hitRadius = proj.Radius + target.CollisionRadius;
                 if (proj.Position.DistanceSquaredTo(target.Position) <= hitRadius * hitRadius)
                 {
+                    if (isStarlightTransfer)
+                    {
+                        bool magicFull = target.Magic >= target.MaxMagic - 0.01f;
+                        bool staminaFull = target.Stamina >= target.MaxStamina - 0.01f;
+                        if (magicFull && staminaFull)
+                        {
+                            // Pass straight through full-resource teammates so hallways aren't body-blocked.
+                            continue;
+                        }
+
+                        float magicPct = target.MaxMagic > 0.0f ? target.Magic / target.MaxMagic : 1.0f;
+                        float staminaPct = target.MaxStamina > 0.0f ? target.Stamina / target.MaxStamina : 1.0f;
+                        int restoredResourceKind;
+                        if (magicPct <= staminaPct && !magicFull)
+                        {
+                            target.Magic = MathF.Min(target.MaxMagic, target.Magic + proj.AllyResourceTransferAmount);
+                            restoredResourceKind = 0; // Magic
+                        }
+                        else
+                        {
+                            target.Stamina = MathF.Min(target.MaxStamina, target.Stamina + proj.AllyResourceTransferAmount);
+                            restoredResourceKind = 1; // Stamina
+                        }
+
+                        target.RegenShimmerTimer = MathF.Max(target.RegenShimmerTimer, 0.35f);
+                        _events.Add(new SimEvent(
+                            SimEventKind.AllyResourceTransferred,
+                            SourceSlot: proj.OwnerSlot,
+                            TargetSlot: h,
+                            Position: target.Position,
+                            Direction: Vector2.Zero,
+                            Value: restoredResourceKind,
+                            HeroClass: HeroClass.Mythic,
+                            ProjectileKind: ProjectileKind.StarlightBolt));
+
+                        Projectiles.Deactivate(proj, ProjectileImpactReason.TargetHit, targetSlot: h);
+                        break;
+                    }
+
                     // Friendly Fire rule: Bloodrage bonus & Venom Blades never apply to teammates.
                     int damageToHero = proj.OwnerKind == ProjectileOwnerKind.Hero
                         && proj.OwnerSlot >= 0
@@ -5799,7 +5993,7 @@ public sealed class GameSimulation
                     for (int s = 0; s < MaxPlayers; s++)
                     {
                         SimHeroState hero = _heroes[s];
-                        if (!hero.IsInPlay)
+                        if (!hero.IsInPlay || HeroData.GetProfile(hero.HeroClass).IsAlwaysFlying)
                         {
                             continue;
                         }
@@ -5830,7 +6024,7 @@ public sealed class GameSimulation
                     for (int s = 0; s < MaxPlayers; s++)
                     {
                         SimHeroState hero = _heroes[s];
-                        if (!hero.IsInPlay || hero.LavaTickCooldown > 0.0f)
+                        if (!hero.IsInPlay || hero.LavaTickCooldown > 0.0f || HeroData.GetProfile(hero.HeroClass).IsAlwaysFlying)
                         {
                             continue;
                         }
@@ -5944,7 +6138,7 @@ public sealed class GameSimulation
                     for (int s = 0; s < MaxPlayers; s++)
                     {
                         SimHeroState hero = _heroes[s];
-                        if (!hero.IsInPlay || hero.IsInvisibleToEnemies)
+                        if (!hero.IsInPlay || hero.IsInvisibleToEnemies || HeroData.GetProfile(hero.HeroClass).IsAlwaysFlying)
                         {
                             continue;
                         }

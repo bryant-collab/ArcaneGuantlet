@@ -844,6 +844,11 @@ public sealed class NpcTeammateAI
                 preferredMax = 7.0f;
                 break;
 
+            case HeroClass.Mythic:
+                preferredMin = 4.6f;
+                preferredMax = 8.2f;
+                break;
+
             default:
                 preferredMin = 3.5f;
                 preferredMax = 6.5f;
@@ -888,6 +893,12 @@ public sealed class NpcTeammateAI
         {
             // Malachar avoids melee unless very close or out of magic.
             return targetDist <= meleeReach * 0.78f && hero.Magic < profile.ShotMagicCost;
+        }
+
+        if (hero.HeroClass == HeroClass.Mythic)
+        {
+            // Mythic uses Wing Gust to knock back enemies crowding close (not generators).
+            return !targetIsGenerator && targetDist <= meleeReach * 0.92f;
         }
 
         return targetDist <= meleeReach * 0.90f;

@@ -59,6 +59,8 @@
 | Shadowstep (Shadow Elf) | All enemies lose track of Nyx, including Shades and the Reaper. |
 | Imp Turret (Demonologist) | Targets the nearest enemy. Cannot hit invisible Shades or the Reaper. |
 | Bloodrage (Troll) | Bonus damage applies to generators too, so Grokk is the generator breaker. |
+| Sanctuary Bloom (Fairy) | Medium-low damage kills the Reaper as normal, while healing all living heroes and pausing health drain. |
+| Wing Gust (Fairy) | Knocks back non-boss enemies in the melee arc. Generators and the Bone Dragon are unaffected. |
 
 ## Extras (Inspired by Later Gauntlet Entries)
 
@@ -81,6 +83,8 @@ These enemies have **no generators**. They are placed by the level designer or a
 | Shadowstep (Shadow Elf) | If Nyx is Hexed, the Hex jumps to the nearest teammate. The co-op tension is intended. |
 | Petrify (Gargoyle) | Freezes the Kobold, Leech, and Archmage. The Slime and Bone Dragon are only slowed. |
 | Stone Form (Gargoyle) | Leeches cannot latch onto a Gargoyle in Stone Form. |
+| Hovering Grace (Fairy) | Mythic flies safely over Corrosive Slime and floor-step hazards without taking damage. |
+| Wing Gust (Fairy) | Knocks back Kobolds, Blood Leeches, and Archmages. The Slime and Bone Dragon are immune to knockback. |
 
 ## Open Questions
 - None for now.

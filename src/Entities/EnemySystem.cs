@@ -2449,7 +2449,7 @@ public sealed class EnemySystem
             for (int h = 0; h < GameSimulation.MaxPlayers; h++)
             {
                 SimHeroState hero = simulation.Heroes[h];
-                if (!hero.IsInPlay || hero.IsMeleeDashing)
+                if (!hero.IsInPlay || hero.IsMeleeDashing || HeroData.GetProfile(hero.HeroClass).IsAlwaysFlying)
                 {
                     continue;
                 }

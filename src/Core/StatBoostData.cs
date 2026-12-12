@@ -51,6 +51,13 @@ public enum StatBoostId : byte
     NyxVenomPotency = 25,
     NyxShadowstepDuration = 26,
     NyxShadowDashDistance = 27,
+
+    // Level 20 Hero-Specific Boosts: Mythic (Sylvan Fairy)
+    MythicStarlightTransfer = 28,
+    MythicWingGustForce = 29,
+    MythicSanctuaryHeal = 30,
+    MythicSanctuaryDuration = 31,
+    MythicFaeAura = 32,
 }
 
 /// <summary>
@@ -135,7 +142,7 @@ public sealed class StatBoostDefinition
 /// </summary>
 public static class StatBoostCatalog
 {
-    public const int Count = 28;
+    public const int Count = 33;
     public const int SoloPurchaseCost = 10000;
     public const int MultiplayerPurchaseCost = 2000;
 
@@ -440,6 +447,58 @@ public static class StatBoostCatalog
             perRankValue: 10.0f,
             valueSuffix: "%",
             baseScoreCost: 3000),
+
+        // Level 20 Mythic
+        new(
+            StatBoostId.MythicStarlightTransfer,
+            "Starlight Infusion",
+            "Increases Magic or Stamina restored to teammates by Starlight Bolt.",
+            StatBoostMilestoneTier.Level20,
+            requiredHero: HeroClass.Mythic,
+            maxRank: 10,
+            perRankValue: 10.0f,
+            valueSuffix: "%",
+            baseScoreCost: 3000),
+        new(
+            StatBoostId.MythicWingGustForce,
+            "Gale Force",
+            "Increases Wing Gust knockback distance and arc width.",
+            StatBoostMilestoneTier.Level20,
+            requiredHero: HeroClass.Mythic,
+            maxRank: 10,
+            perRankValue: 10.0f,
+            valueSuffix: "%",
+            baseScoreCost: 3000),
+        new(
+            StatBoostId.MythicSanctuaryHeal,
+            "Sanctuary Potency",
+            "Increases the team heal amount of Mythic's Sanctuary Bloom.",
+            StatBoostMilestoneTier.Level20,
+            requiredHero: HeroClass.Mythic,
+            maxRank: 10,
+            perRankValue: 10.0f,
+            valueSuffix: "%",
+            baseScoreCost: 3000),
+        new(
+            StatBoostId.MythicSanctuaryDuration,
+            "Sanctuary Grace",
+            "Extends Sanctuary Bloom's health-drain pause duration.",
+            StatBoostMilestoneTier.Level20,
+            requiredHero: HeroClass.Mythic,
+            maxRank: 10,
+            perRankValue: 10.0f,
+            valueSuffix: "%",
+            baseScoreCost: 3000),
+        new(
+            StatBoostId.MythicFaeAura,
+            "Fae Aura Mastery",
+            "Increases Fae Aura health-drain slowdown (+5%/rank) and expands its radius (+10%/rank).",
+            StatBoostMilestoneTier.Level20,
+            requiredHero: HeroClass.Mythic,
+            maxRank: 10,
+            perRankValue: 5.0f,
+            valueSuffix: "%",
+            baseScoreCost: 3000),
     ];
 
     public static IReadOnlyList<StatBoostDefinition> All => Definitions;
@@ -731,6 +790,14 @@ public sealed class StatBoostLoadout
     public float NyxShadowstepDurationMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.NyxShadowstepDuration);
     public float NyxShadowDashDistanceMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.NyxShadowDashDistance);
 
+    // ── Mythic Derived Modifiers ──────────────────────────────────────────
+    public float MythicStarlightTransferMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.MythicStarlightTransfer);
+    public float MythicWingGustForceMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.MythicWingGustForce);
+    public float MythicSanctuaryHealMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.MythicSanctuaryHeal);
+    public float MythicSanctuaryDurationMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.MythicSanctuaryDuration);
+    public float MythicFaeAuraDrainReductionBonus => 0.05f * GetRank(StatBoostId.MythicFaeAura);
+    public float MythicFaeAuraRadiusMultiplier => 1.0f + 0.10f * GetRank(StatBoostId.MythicFaeAura);
+
     public float GetPotionDurationMultiplier(HeroClass heroClass)
     {
         return heroClass switch
@@ -739,6 +806,7 @@ public sealed class StatBoostLoadout
             HeroClass.Vesper => VesperPetrifyDurationMultiplier,
             HeroClass.Malachar => MalacharSummonPitDurationMultiplier,
             HeroClass.Nyx => NyxShadowstepDurationMultiplier,
+            HeroClass.Mythic => MythicSanctuaryDurationMultiplier,
             _ => 1.0f,
         };
     }

@@ -17,8 +17,8 @@
 ## Characters & Enemies (Stylized 2D Cutouts)
 
 - **Style:** Bold dark ink outlines, painterly dark-fantasy shading, chunky readable silhouettes designed for a shared-screen top-down angled camera with large enemy hordes.
-- **Color coding:** Strong player identity colors (**Red** Grokk, **Blue** Vesper, **Yellow** Malachar, **Green** Nyx) so all four heroes stay easy to track in chaos.
-- **Animation:** Dedicated attack/action poses and/or separate weapon/limb layers (club swings, spear throws, dagger slashes, claw swipes, casting, and Gargoyle's **Stone Form**) animated in Godot alongside movement hops, directional leans, slash arcs, hit-flashes, and death dissolves.
+- **Color coding:** Strong player identity colors (**Red** Grokk, **Blue** Vesper, **Yellow** Malachar, **Green** Nyx, **Moonlight Cyan** Mythic) so all five heroes stay easy to track in chaos.
+- **Animation:** Dedicated attack/action poses and/or separate weapon/limb layers (club swings, spear throws, dagger slashes, claw swipes, casting, Gargoyle's **Stone Form**, and Mythic's **continuous wing-flap flight** with elevated hover bob and a short, faint moonlight-cyan fairy dust trail) animated in Godot alongside movement hops, directional leans, slash arcs, hit-flashes, and death dissolves.
 - **3D Tooling:** Blender 5.2 is available for authoring modular low-poly 3D dungeon pieces, props, and generators exported as `.glb`.
 
 ## Tiers & Status Effects (Godot Shaders)
@@ -33,6 +33,8 @@ Rather than multiplying sprite sheets, visual variants are driven by shaders and
 | **Venom Blades (Shadow Elf)** | Sickly green tint + rising toxic motes |
 | **Shadowstep / Shadow Cloak** | Semi-transparent dark silhouette fade |
 | **Cultist Shade Invisibility** | Flickering translucent ghostly shimmer |
+| **Sanctuary Bloom (Sylvan Fairy)** | Soft moonlight-cyan aura shimmer + rising lunar dust motes |
+| **Fae Aura (Sylvan Fairy)** | Faint translucent moonlight-cyan ground ring + delicate lunar filigree marking the exact drain-slowdown radius |
 
 ## Open Questions
 - None for now.

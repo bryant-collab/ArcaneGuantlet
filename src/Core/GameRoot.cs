@@ -2481,6 +2481,10 @@ public partial class GameRoot : Node3D
 
                     break;
 
+                case SimEventKind.AllyResourceTransferred:
+                    ProjectileVisuals?.SpawnAllyTransferEffect(ev.Position, isMagic: ev.Value == 0);
+                    break;
+
                 case SimEventKind.PotionTriggered:
                 {
                     bool isShotVial = ev.TargetSlot != 0;
@@ -3611,6 +3615,7 @@ public partial class GameRoot : Node3D
             HeroClass.Grokk => new Color(1.00f, 0.68f, 0.42f, 0.82f),
             HeroClass.Malachar => new Color(1.00f, 0.82f, 0.34f, 0.82f),
             HeroClass.Nyx => new Color(0.55f, 0.96f, 0.62f, 0.82f),
+            HeroClass.Mythic => new Color(0.56f, 0.99f, 0.96f, 0.86f),
             _ => new Color(0.95f, 0.95f, 0.95f, 0.80f),
         };
     }
@@ -3623,6 +3628,7 @@ public partial class GameRoot : Node3D
             HeroClass.Vesper => new Color(0.52f, 0.78f, 1.00f, 0.88f),   // Petrify stone-ice blue
             HeroClass.Malachar => new Color(1.00f, 0.64f, 0.14f, 0.92f), // Summon Pit hellmouth amber
             HeroClass.Nyx => new Color(0.28f, 0.92f, 0.56f, 0.86f),      // Shadowstep emerald-shadow
+            HeroClass.Mythic => new Color(0.32f, 0.98f, 0.94f, 0.90f),   // Sanctuary Bloom moonlight cyan
             _ => new Color(0.82f, 0.64f, 1.00f, 0.85f),
         };
     }
