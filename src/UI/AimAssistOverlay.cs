@@ -88,6 +88,7 @@ public partial class AimAssistOverlay : Node
 
         bool active = _game.FlowState == AppFlowState.Playing
             && !_game.IsStatBoostShopOpen
+            && !_game.IsPauseMenuOpen
             && camera != null && sim != null && input != null && hero != null
             && IsGameplayInteractive(sim, _game.ActiveLocalSlot);
 

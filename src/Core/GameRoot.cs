@@ -57,6 +57,7 @@ public partial class GameRoot : Node3D
     public LobbyNetSession? LobbySession { get; private set; }
     public MatchNetSession? MatchSession { get; private set; }
     public AppFlowState FlowState { get; private set; } = AppFlowState.MainMenu;
+    public bool IsPauseMenuOpen => PauseMenu is { Visible: true };
     public bool IsStatBoostShopOpen => StatBoostShopScreen is { Visible: true };
     public int ActiveLocalSlot => _activeMatchConfig != null
         ? Math.Clamp(_activeMatchConfig.LocalSlot, 0, GameSimulation.MaxPlayers - 1)
@@ -412,7 +413,7 @@ public partial class GameRoot : Node3D
         StatBoostShopScreen.ContinueOrReadyRequested += OnStatBoostShopContinueOrReadyRequested;
         StatBoostShopScreen.HostForceContinueRequested += OnStatBoostShopHostForceContinueRequested;
 
-        PauseMenu.ResumeRequested += ResumeSinglePlayer;
+        PauseMenu.ResumeRequested += OnPauseResumeRequested;
         PauseMenu.MainMenuRequested += OnPauseMainMenuRequested;
 
         ShowMainMenu();
@@ -497,12 +498,26 @@ public partial class GameRoot : Node3D
         {
             if (IsOnlineMatch)
             {
-                Audio?.PlaySfx(SfxId.UiClick);
-                ShowMainMenu();
-                return;
+                if (IsPauseMenuOpen)
+                {
+                    if (PauseMenu is { IsOptionsOpen: true })
+                    {
+                        PauseMenu.CloseOptions();
+                    }
+                    else
+                    {
+                        CloseMultiplayerMenu();
+                    }
+                }
+                else if (!Simulation.IsCampaignVictoryPromptActive
+                    && !Simulation.IsRunOver
+                    && !Simulation.IsRunVictoryComplete
+                    && !(MatchSession?.IsStatBoostShopOpen ?? false))
+                {
+                    OpenMultiplayerMenu();
+                }
             }
-
-            if (!Simulation.IsAwaitingSoloContinue
+            else if (!Simulation.IsAwaitingSoloContinue
                 && !Simulation.IsCampaignVictoryPromptActive
                 && !Simulation.IsRunOver
                 && !Simulation.IsRunVictoryComplete
@@ -543,6 +558,7 @@ public partial class GameRoot : Node3D
             SimHeroState localHero = Simulation.Heroes[localSlot];
             PlayerInput localInput = PlayerInput.Empty;
             if (localHero.IsInPlay
+                && !IsPauseMenuOpen
                 && !Simulation.IsAwaitingSoloContinue
                 && !Simulation.IsRunOver
                 && !Simulation.IsCampaignVictoryPromptActive
@@ -1078,7 +1094,9 @@ public partial class GameRoot : Node3D
         _simAccumulator = 0.0;
         InputGatherer?.ConsumeLatchedEdges();
         Audio?.PlaySfx(SfxId.UiClick);
-        PauseMenu?.ShowPauseMenu(Keybinds.GetBindings(BindableAction.Pause).GetShortSummary());
+        PauseMenu?.ShowPauseMenu(
+            Keybinds.GetBindings(BindableAction.Pause).GetShortSummary(),
+            isGamePaused: true);
     }
 
     public void ResumeSinglePlayer()
@@ -1094,6 +1112,45 @@ public partial class GameRoot : Node3D
         _prevPauseActionDown = IsPauseActionDown();
         FlowState = AppFlowState.Playing;
         Audio?.PlaySfx(SfxId.UiClick);
+    }
+
+    public void OpenMultiplayerMenu()
+    {
+        if (FlowState != AppFlowState.Playing || !IsOnlineMatch || IsPauseMenuOpen)
+        {
+            return;
+        }
+
+        InputGatherer?.ConsumeLatchedEdges();
+        Audio?.PlaySfx(SfxId.UiClick);
+        PauseMenu?.ShowPauseMenu(
+            Keybinds.GetBindings(BindableAction.Pause).GetShortSummary(),
+            isGamePaused: false);
+    }
+
+    public void CloseMultiplayerMenu()
+    {
+        if (!IsPauseMenuOpen)
+        {
+            return;
+        }
+
+        if (PauseMenu != null) PauseMenu.Visible = false;
+        InputGatherer?.ConsumeLatchedEdges();
+        _prevPauseActionDown = IsPauseActionDown();
+        Audio?.PlaySfx(SfxId.UiClick);
+    }
+
+    private void OnPauseResumeRequested()
+    {
+        if (FlowState == AppFlowState.Paused)
+        {
+            ResumeSinglePlayer();
+        }
+        else if (IsPauseMenuOpen)
+        {
+            CloseMultiplayerMenu();
+        }
     }
 
     private void OnPauseMainMenuRequested()
@@ -1329,6 +1386,7 @@ public partial class GameRoot : Node3D
 
         if (!StatBoostShopScreen.Visible || StatBoostShopScreen.IsPostVictoryModal)
         {
+            if (PauseMenu != null) PauseMenu.Visible = false;
             _milestoneShopPurchasedThisScreen = false;
             _milestoneShopPurchasedBoostId = null;
             Audio?.PlaySfx(SfxId.UiConfirm);
@@ -2023,6 +2081,7 @@ public partial class GameRoot : Node3D
             SimHeroState localHero = Simulation.Heroes[localSlot];
             PlayerInput localInput = PlayerInput.Empty;
             if (localHero.IsInPlay
+                && !IsPauseMenuOpen
                 && !MatchSession.IsPausedBetweenFloors
                 && !MatchSession.IsStatBoostShopOpen
                 && !Simulation.IsRunOver

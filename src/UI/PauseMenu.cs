@@ -5,7 +5,7 @@ using Godot;
 namespace ArcaneGuantlet.UI;
 
 /// <summary>
-/// Single-player pause overlay displaying Resume, Options (Display), and Main Menu actions.
+/// In-game pause/options overlay displaying Resume, Options (Display), and Main Menu actions.
 /// </summary>
 public partial class PauseMenu : Control
 {
@@ -18,10 +18,12 @@ public partial class PauseMenu : Control
     private PanelContainer? _pauseCard;
     private PanelContainer? _optionsCard;
     private DisplayOptionsPanel? _displayOptionsPanel;
+    private Label? _titleLabel;
     private Label? _hintLabel;
     private Button? _resumeButton;
     private Button? _optionsButton;
     private Button? _mainMenuButton;
+    private Button? _optionsBackButton;
 
     private static readonly Color BgOverlay = new(0.035f, 0.030f, 0.050f, 0.78f);
     private static readonly Color PanelStone = new(0.105f, 0.098f, 0.135f, 0.98f);
@@ -46,14 +48,35 @@ public partial class PauseMenu : Control
         _displayOptionsPanel?.SetDisplaySettingsStore(store);
     }
 
-    public void ShowPauseMenu(string? resumeBindingSummary = null)
+    public void ShowPauseMenu(string? resumeBindingSummary = null, bool isGamePaused = true)
     {
+        if (_titleLabel != null)
+        {
+            _titleLabel.Text = isGamePaused ? "PAUSED" : "MENU";
+        }
+
         if (_hintLabel != null)
         {
-            _hintLabel.Text = !string.IsNullOrWhiteSpace(resumeBindingSummary)
-                && !string.Equals(resumeBindingSummary, "Unbound", StringComparison.OrdinalIgnoreCase)
-                ? $"Press {resumeBindingSummary} to resume"
-                : "Game paused";
+            bool hasBinding = !string.IsNullOrWhiteSpace(resumeBindingSummary)
+                && !string.Equals(resumeBindingSummary, "Unbound", StringComparison.OrdinalIgnoreCase);
+
+            if (isGamePaused)
+            {
+                _hintLabel.Text = hasBinding
+                    ? $"Press {resumeBindingSummary} to resume"
+                    : "Game paused";
+            }
+            else
+            {
+                _hintLabel.Text = hasBinding
+                    ? $"Game still running — press {resumeBindingSummary} to close"
+                    : "Game still running in multiplayer";
+            }
+        }
+
+        if (_optionsBackButton != null)
+        {
+            _optionsBackButton.Text = isGamePaused ? "BACK TO PAUSE MENU" : "BACK TO MENU";
         }
 
         if (_pauseCard != null) _pauseCard.Visible = true;
@@ -98,16 +121,16 @@ public partial class PauseMenu : Control
         vbox.AddThemeConstantOverride("separation", 14);
         _pauseCard.AddChild(vbox);
 
-        Label titleLabel = new()
+        _titleLabel = new Label
         {
             Text = "PAUSED",
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        titleLabel.AddThemeFontSizeOverride("font_size", 38);
-        titleLabel.AddThemeColorOverride("font_color", TextGold);
-        titleLabel.AddThemeColorOverride("font_outline_color", new Color(0.08f, 0.05f, 0.03f, 1.0f));
-        titleLabel.AddThemeConstantOverride("outline_size", 5);
-        vbox.AddChild(titleLabel);
+        _titleLabel.AddThemeFontSizeOverride("font_size", 38);
+        _titleLabel.AddThemeColorOverride("font_color", TextGold);
+        _titleLabel.AddThemeColorOverride("font_outline_color", new Color(0.08f, 0.05f, 0.03f, 1.0f));
+        _titleLabel.AddThemeConstantOverride("outline_size", 5);
+        vbox.AddChild(_titleLabel);
 
         _hintLabel = new Label
         {
@@ -162,9 +185,9 @@ public partial class PauseMenu : Control
         HSeparator optionsFooterSep = new();
         optionsBox.AddChild(optionsFooterSep);
 
-        Button backBtn = CreateStyledButton("BACK TO PAUSE MENU");
-        backBtn.Pressed += CloseOptions;
-        optionsBox.AddChild(backBtn);
+        _optionsBackButton = CreateStyledButton("BACK TO PAUSE MENU");
+        _optionsBackButton.Pressed += CloseOptions;
+        optionsBox.AddChild(_optionsBackButton);
     }
 
     private static PanelContainer CreateStonePanel(Color fill, Color border, int borderWidth, int padX, int padY)

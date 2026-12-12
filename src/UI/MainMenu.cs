@@ -376,18 +376,58 @@ public partial class MainMenu : Control
         _optionsView.Visible = false;
         centerStage.AddChild(_optionsView);
 
-        // Controls footer
-        PanelContainer footerPanel = CreateStonePanel(PanelRecessed, BorderBronze, 1, 8, 6);
+        // Controls footer + version badge
+        PanelContainer footerPanel = CreateStonePanel(PanelRecessed, BorderBronze, 1, 12, 6);
         rootColumn.AddChild(footerPanel);
+
+        HBoxContainer footerRow = new()
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        footerRow.AddThemeConstantOverride("separation", 12);
+        footerPanel.AddChild(footerRow);
 
         _footerLabel = new Label
         {
             Text = KeybindStore.FormatControlsFooter(),
             HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
         _footerLabel.AddThemeFontSizeOverride("font_size", 13);
         _footerLabel.AddThemeColorOverride("font_color", TextMuted);
-        footerPanel.AddChild(_footerLabel);
+        footerRow.AddChild(_footerLabel);
+
+        string versionText = GetGameVersionText();
+        if (!string.IsNullOrEmpty(versionText))
+        {
+            VSeparator versionSep = new();
+            footerRow.AddChild(versionSep);
+
+            Label versionLabel = new()
+            {
+                Text = versionText,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            versionLabel.AddThemeFontSizeOverride("font_size", 13);
+            versionLabel.AddThemeColorOverride("font_color", TextParchment);
+            footerRow.AddChild(versionLabel);
+        }
+    }
+
+    private static string GetGameVersionText()
+    {
+        string version = ProjectSettings.GetSetting("application/config/version", string.Empty).AsString().Trim();
+        if (string.IsNullOrEmpty(version))
+        {
+            return string.Empty;
+        }
+
+        return version.StartsWith("v", StringComparison.OrdinalIgnoreCase)
+            ? version
+            : $"v{version}";
     }
 
     private Control BuildMainView()

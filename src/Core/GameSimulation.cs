@@ -3825,17 +3825,7 @@ public sealed class GameSimulation
             case FloorPickupKind.RoastHaunch:
             case FloorPickupKind.MeadFlask:
                 int baseHeal = pickup.Value > 0 ? pickup.Value : PotionConstants.BaseFoodHeal;
-                float trollFoodMult = PotionConstants.TrollHideFoodHealMultiplier + hero.StatBoosts.GrokkFoodHealMultiplierBonus;
-                int heal = hero.HeroClass == HeroClass.Grokk
-                    ? (int)MathF.Round(baseHeal * trollFoodMult)
-                    : baseHeal;
-                hero.Health = Math.Min(hero.MaxHealth, hero.Health + heal);
-                if (hero.HeroClass == HeroClass.Grokk)
-                {
-                    hero.RegenShimmerTimer = PotionConstants.RegenShimmerDuration;
-                }
-
-                appliedValue = heal;
+                appliedValue = ApplyFoodHeal(hero, baseHeal);
                 break;
 
             case FloorPickupKind.TaintedMead:
@@ -4455,6 +4445,22 @@ public sealed class GameSimulation
         return false;
     }
 
+    private static int ApplyFoodHeal(SimHeroState hero, int baseHeal = PotionConstants.BaseFoodHeal)
+    {
+        float trollFoodMult = PotionConstants.TrollHideFoodHealMultiplier + hero.StatBoosts.GrokkFoodHealMultiplierBonus;
+        int heal = hero.HeroClass == HeroClass.Grokk
+            ? (int)MathF.Round(baseHeal * trollFoodMult)
+            : baseHeal;
+        int previousHealth = hero.Health;
+        hero.Health = Math.Min(hero.MaxHealth, hero.Health + heal);
+        if (hero.HeroClass == HeroClass.Grokk && hero.Health > previousHealth)
+        {
+            hero.RegenShimmerTimer = PotionConstants.RegenShimmerDuration;
+        }
+
+        return heal;
+    }
+
     private void MarkHeroReachedExit(SimHeroState hero, Vector2 exitPos)
     {
         hero.HasReachedExit = true;
@@ -4467,6 +4473,7 @@ public sealed class GameSimulation
         hero.IsStoneForm = false;
         hero.LastButtons = InputButtons.None;
         ResetShoulderImpToPerch(hero);
+        ApplyFoodHeal(hero);
 
         if (HexedHeroSlot == hero.SlotIndex)
         {
