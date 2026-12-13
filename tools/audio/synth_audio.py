@@ -519,16 +519,19 @@ def add_bone_xylophone(
 
 def synth_dungeon_theme() -> List[float]:
     """
-    8 bars at 120 BPM = 16.0 seconds exact (352,800 samples).
-    D harmonic minor / Phrygian dark-fantasy cathedral organ + driving bass + baroque arp.
+    16 bars at 128 BPM = 30.00 seconds exact (661,500 samples).
+    D harmonic minor / Phrygian dark-fantasy cathedral organ + driving bass + baroque arp
+    in an A-B (8+8 bar) repeating structure.
     """
-    bpm = 120.0
-    beat = 60.0 / bpm  # 0.5s
-    bar = beat * 4.0   # 2.0s
-    buf = make_buffer(bar * 8.0)
+    bpm = 128.0
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    buf = make_buffer(bar * 16.0)
     rng = random.Random(101)
 
-    # Chord progression (8 bars): Dm - Bb - Gm - A7 | Dm - C - Bb - A7
+    # Chord progression (16 bars):
+    # A: Dm - Bb - Gm - A7 | Dm - C - Bb - A7
+    # B: Gm - C - F - Bb   | Gm - Dm/A - Bb - A7
     chords = [
         ("D2", ["D3", "F3", "A3", "D4"]),
         ("Bb1", ["Bb2", "D3", "F3", "Bb3"]),
@@ -538,10 +541,20 @@ def synth_dungeon_theme() -> List[float]:
         ("C2", ["C3", "E3", "G3", "C4"]),
         ("Bb1", ["Bb2", "D3", "F3", "A3"]),
         ("A1", ["A2", "C#3", "E3", "G3"]),
+        # B section
+        ("G1", ["G2", "Bb2", "D3", "G3"]),
+        ("C2", ["C3", "E3", "G3", "C4"]),
+        ("F1", ["F2", "A2", "C3", "F3"]),
+        ("Bb1", ["Bb2", "D3", "F3", "Bb3"]),
+        ("G1", ["G2", "Bb2", "D3", "G3"]),
+        ("A1", ["D3", "F3", "A3", "D4"]),
+        ("Bb1", ["Bb2", "D3", "F3", "A3"]),
+        ("A1", ["A2", "C#3", "E3", "G3"]),
     ]
 
     # Lead melody (step in 8th notes, note name, duration in 8th notes)
     melody = [
+        # A section (bars 0-7)
         (0, "D4", 3), (3, "F4", 1), (4, "A4", 2), (6, "G4", 2),
         (8, "F4", 3), (11, "D4", 1), (12, "F4", 2), (14, "E4", 2),
         (16, "G4", 3), (19, "Bb4", 1), (20, "A4", 2), (22, "G4", 2),
@@ -550,6 +563,15 @@ def synth_dungeon_theme() -> List[float]:
         (40, "G4", 2), (42, "F4", 2), (44, "E4", 2), (46, "G4", 2),
         (48, "F4", 3), (51, "E4", 1), (52, "D4", 2), (54, "F4", 2),
         (56, "E4", 4), (60, "C#4", 4),
+        # B section (bars 8-15)
+        (64, "G4", 3), (67, "A4", 1), (68, "Bb4", 2), (70, "D5", 2),
+        (72, "C5", 3), (75, "Bb4", 1), (76, "A4", 2), (78, "G4", 2),
+        (80, "A4", 3), (83, "C5", 1), (84, "F4", 2), (86, "A4", 2),
+        (88, "Bb4", 4), (92, "A4", 2), (94, "G4", 2),
+        (96, "G4", 2), (98, "Bb4", 2), (100, "D5", 2), (102, "C5", 2),
+        (104, "A4", 3), (107, "F4", 1), (108, "A4", 2), (110, "D5", 2),
+        (112, "Bb4", 2), (114, "A4", 2), (116, "G4", 2), (118, "F4", 2),
+        (120, "E4", 4), (124, "A4", 2), (126, "C#4", 2),
     ]
 
     eighth = beat * 0.5
@@ -557,6 +579,7 @@ def synth_dungeon_theme() -> List[float]:
 
     for b_idx, (bass_root, arp_notes) in enumerate(chords):
         t_bar = b_idx * bar
+        in_b = b_idx >= 8
         # Pulsing bassline (8th-note gothic gallop)
         root_hz = note_freq(bass_root)
         for step in range(8):
@@ -569,17 +592,18 @@ def synth_dungeon_theme() -> List[float]:
             for cn in arp_notes[:3]:
                 add_fm_organ_note(buf, t_bar + pad_t, beat * 1.85, note_freq(cn), 0.065, mod_index=1.2)
 
-        # Baroque harpsichord/arcade 16th-note arpeggio
+        # Baroque harpsichord/arcade 16th-note arpeggio (alternating contour in B section)
         for step in range(16):
-            note_name = arp_notes[step % len(arp_notes)]
+            idx = (len(arp_notes) - 1 - (step % len(arp_notes))) if in_b and (step // 4) % 2 == 1 else (step % len(arp_notes))
+            note_name = arp_notes[idx]
             accent = 0.10 if step % 4 == 0 else 0.065
             add_arp_pluck(buf, t_bar + step * sixteenth, sixteenth * 0.8, note_freq(note_name), accent, duty=0.25)
 
         # Retro dungeon percussion
         for step in range(8):
             t_s = t_bar + step * eighth
-            if step in (0, 4):
-                add_kick(buf, t_s, 0.22)
+            if step in (0, 4) or (in_b and step == 7 and b_idx in (11, 15)):
+                add_kick(buf, t_s, 0.22 if step in (0, 4) else 0.16)
             if step in (2, 6):
                 add_snare(buf, t_s, 0.13, rng)
             add_hat(buf, t_s, 0.055 if step % 2 == 0 else 0.035, rng)
@@ -605,20 +629,21 @@ def synth_dungeon_theme() -> List[float]:
 
 def synth_boss_theme() -> List[float]:
     """
-    8 bars at 150 BPM = 12.8 seconds exact (282,240 samples).
-    Intense E Phrygian / tritone Bone Dragon boss battle theme.
+    16 bars at 150 BPM = 25.60 seconds exact (564,480 samples).
+    Intense E Phrygian / tritone Bone Dragon boss battle theme in an A-B (8+8 bar) loop.
     """
     bpm = 150.0
     beat = 60.0 / bpm  # 0.4s
     bar = beat * 4.0   # 1.6s
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 16.0)
     rng = random.Random(202)
 
     eighth = beat * 0.5
     sixteenth = beat * 0.25
 
-    # Aggressive E Phrygian / diminished progression
+    # Aggressive E Phrygian / diminished progression (16 bars)
     bars = [
+        # A section
         ("E1", ["E3", "G3", "B3", "E4"]),
         ("F1", ["F3", "A3", "C4", "F4"]),
         ("E1", ["E3", "G3", "Bb3", "E4"]),
@@ -627,9 +652,19 @@ def synth_boss_theme() -> List[float]:
         ("G1", ["G3", "Bb3", "Db4", "G4"]),
         ("F1", ["F3", "A3", "C4", "E4"]),
         ("B1", ["B2", "D#3", "F#3", "B3"]),
+        # B section
+        ("A1", ["A2", "C3", "E3", "A3"]),
+        ("Bb1", ["Bb2", "D3", "F3", "Bb3"]),
+        ("A1", ["A2", "C3", "E3", "A3"]),
+        ("G1", ["G2", "B2", "D3", "G3"]),
+        ("F1", ["F2", "A2", "C3", "F3"]),
+        ("E1", ["E2", "G#2", "B2", "E3"]),
+        ("F1", ["F2", "A2", "C3", "F3"]),
+        ("B1", ["B2", "D#3", "F#3", "A3"]),
     ]
 
     riff = [
+        # A section (bars 0-7)
         (0, "E4", 2), (2, "F4", 1), (3, "E4", 1), (4, "G4", 2), (6, "F4", 2),
         (8, "A4", 2), (10, "G4", 2), (12, "F4", 2), (14, "E4", 2),
         (16, "E4", 2), (18, "Bb4", 2), (20, "A4", 2), (22, "G4", 2),
@@ -638,6 +673,15 @@ def synth_boss_theme() -> List[float]:
         (40, "Bb4", 2), (42, "A4", 2), (44, "G4", 2), (46, "F4", 2),
         (48, "E4", 2), (50, "F4", 2), (52, "G4", 2), (54, "A4", 2),
         (56, "B4", 4), (60, "D#4", 2), (62, "F#4", 2),
+        # B section (bars 8-15)
+        (64, "A4", 2), (66, "C5", 2), (68, "E5", 2), (70, "D5", 2),
+        (72, "Bb4", 2), (74, "D5", 2), (76, "F5", 2), (78, "E5", 2),
+        (80, "C5", 2), (82, "A4", 2), (84, "E5", 2), (86, "C5", 2),
+        (88, "B4", 3), (91, "A4", 1), (92, "G4", 4),
+        (96, "A4", 2), (98, "F4", 2), (100, "C5", 2), (102, "A4", 2),
+        (104, "G#4", 3), (107, "B4", 1), (108, "E5", 2), (110, "D5", 2),
+        (112, "C5", 2), (114, "A4", 2), (116, "F4", 2), (118, "A4", 2),
+        (120, "B4", 2), (122, "A4", 2), (124, "F#4", 2), (126, "D#4", 2),
     ]
 
     for b_idx, (bass_root, arp_notes) in enumerate(bars):
@@ -684,19 +728,20 @@ def synth_boss_theme() -> List[float]:
 
 def synth_treasure_room() -> List[float]:
     """
-    8 bars at 150 BPM = 12.8 seconds exact (282,240 samples).
-    Energetic, glittering retro arcade treasure scramble in G major / Lydian.
+    16 bars at 150 BPM = 25.60 seconds exact (564,480 samples).
+    Energetic, glittering retro arcade treasure scramble in G major / Lydian (A-B 8+8 bar loop).
     """
     bpm = 150.0
     beat = 60.0 / bpm
     bar = beat * 4.0
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 16.0)
     rng = random.Random(303)
 
     eighth = beat * 0.5
     sixteenth = beat * 0.25
 
     chords = [
+        # A section
         ("G2", ["G3", "B3", "D4", "G4"]),
         ("D2", ["D3", "F#3", "A3", "D4"]),
         ("E2", ["E3", "G3", "B3", "E4"]),
@@ -705,9 +750,19 @@ def synth_treasure_room() -> List[float]:
         ("A2", ["A3", "C#4", "E4", "A4"]),
         ("C2", ["C3", "E3", "G3", "B3"]),
         ("D2", ["D3", "F#3", "A3", "C4"]),
+        # B section
+        ("C2", ["C3", "E3", "G3", "C4"]),
+        ("D2", ["D3", "F#3", "A3", "D4"]),
+        ("B1", ["B2", "D3", "F#3", "B3"]),
+        ("E2", ["E3", "G3", "B3", "E4"]),
+        ("A1", ["A2", "C3", "E3", "A3"]),
+        ("B1", ["B2", "D#3", "F#3", "B3"]),
+        ("C2", ["C3", "E3", "G3", "C4"]),
+        ("D2", ["D3", "F#3", "A3", "C4"]),
     ]
 
     melody = [
+        # A section (bars 0-7)
         (0, "G4", 1), (1, "B4", 1), (2, "D5", 2), (4, "G5", 2), (6, "D5", 2),
         (8, "F#5", 2), (10, "E5", 1), (11, "D5", 1), (12, "A4", 2), (14, "D5", 2),
         (16, "E5", 2), (18, "B4", 2), (20, "G4", 2), (22, "B4", 2),
@@ -716,6 +771,15 @@ def synth_treasure_room() -> List[float]:
         (40, "E5", 2), (42, "C#5", 2), (44, "A4", 2), (46, "E5", 2),
         (48, "G5", 2), (50, "E5", 2), (52, "C5", 2), (54, "E5", 2),
         (56, "D5", 2), (58, "F#5", 2), (60, "A5", 4),
+        # B section (bars 8-15)
+        (64, "E5", 1), (65, "G5", 1), (66, "C6", 2), (68, "B5", 2), (70, "G5", 2),
+        (72, "A5", 2), (74, "F#5", 2), (76, "D5", 2), (78, "A5", 2),
+        (80, "B5", 2), (82, "F#5", 2), (84, "D5", 2), (86, "F#5", 2),
+        (88, "G5", 2), (90, "E5", 2), (92, "B4", 2), (94, "E5", 2),
+        (96, "C5", 1), (97, "E5", 1), (98, "A5", 2), (100, "G5", 2), (102, "E5", 2),
+        (104, "F#5", 2), (106, "D#5", 2), (108, "B4", 2), (110, "F#5", 2),
+        (112, "G5", 2), (114, "E5", 2), (116, "C5", 2), (118, "G5", 2),
+        (120, "F#5", 2), (122, "A5", 2), (124, "D5", 2), (126, "F#5", 2),
     ]
 
     for b_idx, (bass_root, arp_notes) in enumerate(chords):
@@ -753,18 +817,20 @@ def synth_treasure_room() -> List[float]:
 
 def synth_title_theme() -> List[float]:
     """
-    8 bars at 120 BPM (half-time majestic gothic feel) = 16.0 seconds exact (352,800 samples).
-    Solemn dark-fantasy cathedral organ + deep bass drone + haunted bell arpeggios.
+    12 bars at 110 BPM (half-time majestic gothic feel) = 26.18 seconds exact.
+    Solemn dark-fantasy cathedral organ + deep bass drone + haunted bell arpeggios
+    in an A1-A2-B (4+4+4 bar) repeating form.
     """
-    bpm = 120.0
+    bpm = 110.0
     beat = 60.0 / bpm
     bar = beat * 4.0
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 12.0)
 
     eighth = beat * 0.5
     quarter = beat
 
     chords = [
+        # A section (bars 0-7)
         ("D1", ["D3", "A3", "D4", "F4"]),
         ("C1", ["C3", "G3", "C4", "E4"]),
         ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
@@ -773,9 +839,15 @@ def synth_title_theme() -> List[float]:
         ("F1", ["F2", "C3", "F3", "A3"]),
         ("E1", ["E2", "B2", "E3", "G3"]),
         ("A1", ["A2", "E3", "A3", "C#4"]),
+        # B section (bars 8-11)
+        ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
+        ("C1", ["C3", "G3", "C4", "E4"]),
+        ("D1", ["D3", "A3", "D4", "F4"]),
+        ("A1", ["A2", "E3", "A3", "C#4"]),
     ]
 
     melody = [
+        # A section (bars 0-7)
         (0, "A4", 4), (4, "F4", 2), (6, "D4", 2),
         (8, "G4", 4), (12, "E4", 4),
         (16, "F4", 4), (20, "D4", 2), (22, "F4", 2),
@@ -784,6 +856,11 @@ def synth_title_theme() -> List[float]:
         (40, "A4", 4), (44, "F4", 4),
         (48, "G4", 4), (52, "E4", 2), (54, "G4", 2),
         (56, "A4", 6), (62, "E4", 2),
+        # B section (bars 8-11)
+        (64, "D5", 4), (68, "Bb4", 2), (70, "F4", 2),
+        (72, "C5", 4), (76, "G4", 2), (78, "E4", 2),
+        (80, "A4", 4), (84, "F4", 2), (86, "D4", 2),
+        (88, "E4", 4), (92, "C#4", 2), (94, "E4", 2),
     ]
 
     for b_idx, (drone_root, chord_notes) in enumerate(chords):
@@ -820,21 +897,23 @@ def synth_title_theme() -> List[float]:
 
 def synth_blighted_cisterns_theme() -> List[float]:
     """
-    The Blighted Cisterns (Floors 5-8): 8 bars at 108 BPM = 17.78 seconds exact.
+    The Blighted Cisterns (Floors 5-8): 12 bars at 108 BPM = 26.67 seconds exact.
     Murky, bioluminescent subterranean cavern groove in C Dorian / Phrygian-tinged minor:
     deep pulsing cavern bass, eerie hollow flute melody, dripping water-droplet pings,
-    and echoing damp percussion.
+    and echoing damp percussion in an A1-A2-B (4+4+4 bar) repeating form.
     """
     bpm = 108.0
     beat = 60.0 / bpm
     bar = beat * 4.0
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 12.0)
     rng = random.Random(404)
 
     eighth = beat * 0.5
     sixteenth = beat * 0.25
 
-    # 8-bar murky C Dorian / minor progression: Cm - Ab - Fm - G7 | Cm - Eb - Db - G7
+    # 12-bar murky C Dorian / minor progression:
+    # A: Cm - Ab - Fm - G7 | Cm - Eb - Db - G7
+    # B: Fm - Ab - Dm7b5 - G7
     chords = [
         ("C2", ["C3", "Eb3", "G3", "Bb3"]),
         ("Ab1", ["Ab2", "C3", "Eb3", "G3"]),
@@ -844,10 +923,16 @@ def synth_blighted_cisterns_theme() -> List[float]:
         ("Eb2", ["Eb3", "G3", "Bb3", "D4"]),
         ("Db2", ["Db3", "F3", "Ab3", "C4"]),
         ("G1", ["G2", "B2", "D3", "F3"]),
+        # B section
+        ("F1", ["F2", "Ab2", "C3", "Eb3"]),
+        ("Ab1", ["Ab2", "C3", "Eb3", "G3"]),
+        ("D2", ["D3", "F3", "Ab3", "C4"]),
+        ("G1", ["G2", "B2", "D3", "F3"]),
     ]
 
     # Haunting hollow flute melody (step in 8th notes, note, duration in 8th notes)
     melody = [
+        # A section (bars 0-7)
         (0, "G4", 3), (3, "Eb4", 1), (4, "F4", 2), (6, "D4", 2),
         (8, "Eb4", 4), (12, "C4", 2), (14, "Eb4", 2),
         (16, "F4", 3), (19, "Ab4", 1), (20, "G4", 2), (22, "F4", 2),
@@ -856,6 +941,11 @@ def synth_blighted_cisterns_theme() -> List[float]:
         (40, "Bb4", 3), (43, "G4", 1), (44, "Eb4", 4),
         (48, "F4", 2), (50, "Ab4", 2), (52, "G4", 2), (54, "F4", 2),
         (56, "D4", 4), (60, "G4", 2), (62, "F4", 2),
+        # B section (bars 8-11)
+        (64, "Ab4", 3), (67, "G4", 1), (68, "F4", 2), (70, "C5", 2),
+        (72, "Bb4", 3), (75, "Ab4", 1), (76, "G4", 4),
+        (80, "F4", 2), (82, "Ab4", 2), (84, "G4", 2), (86, "F4", 2),
+        (88, "D4", 3), (91, "B3", 1), (92, "D4", 2), (94, "F4", 2),
     ]
 
     drop_pitches = ["C5", "Eb5", "G5", "Bb5", "D5", "F5"]
@@ -912,21 +1002,23 @@ def synth_blighted_cisterns_theme() -> List[float]:
 
 def synth_obsidian_foundry_theme() -> List[float]:
     """
-    The Obsidian Foundry (Floors 9-12): 8 bars at 128 BPM = 15.0 seconds exact.
+    The Obsidian Foundry (Floors 9-12): 16 bars at 128 BPM = 30.00 seconds exact.
     Heavy volcanic forge march in A Phrygian / Phrygian Dominant:
     pounding industrial bass, clanging metallic anvil strikes, gritty FM brass stabs,
-    and relentless smithy percussion.
+    and relentless smithy percussion in an A-B (8+8 bar) repeating loop.
     """
     bpm = 128.0
     beat = 60.0 / bpm
     bar = beat * 4.0
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 16.0)
     rng = random.Random(505)
 
     eighth = beat * 0.5
     sixteenth = beat * 0.25
 
-    # 8-bar heavy volcanic A Phrygian progression: Am - Bb - Gm - A | Am - Bb - C - E7/B
+    # 16-bar heavy volcanic A Phrygian progression:
+    # A: Am - Bb - Gm - A | Am - Bb - C - E7
+    # B: Dm - C - Bb - A  | Dm - Gm - Bb - E7
     chords = [
         ("A1", ["A2", "E3", "A3", "C4"]),
         ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
@@ -936,10 +1028,20 @@ def synth_obsidian_foundry_theme() -> List[float]:
         ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
         ("C2", ["C3", "G3", "C4", "E4"]),
         ("E1", ["E2", "G#2", "B2", "E3"]),
+        # B section
+        ("D1", ["D2", "A2", "D3", "F3"]),
+        ("C2", ["C3", "G3", "C4", "E4"]),
+        ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
+        ("A1", ["A2", "C#3", "E3", "A3"]),
+        ("D1", ["D2", "A2", "D3", "F3"]),
+        ("G1", ["G2", "D3", "G3", "Bb3"]),
+        ("Bb1", ["Bb2", "F3", "Bb3", "D4"]),
+        ("E1", ["E2", "G#2", "B2", "E3"]),
     ]
 
     # Bold menacing FM brass lead
     melody = [
+        # A section (bars 0-7)
         (0, "A4", 3), (3, "Bb4", 1), (4, "A4", 2), (6, "E4", 2),
         (8, "F4", 3), (11, "G4", 1), (12, "F4", 2), (14, "D4", 2),
         (16, "G4", 2), (18, "F4", 2), (20, "E4", 2), (22, "D4", 2),
@@ -948,6 +1050,15 @@ def synth_obsidian_foundry_theme() -> List[float]:
         (40, "F4", 2), (42, "G4", 2), (44, "Bb4", 2), (46, "A4", 2),
         (48, "G4", 3), (51, "A4", 1), (52, "G4", 2), (54, "E4", 2),
         (56, "E4", 4), (60, "G#4", 2), (62, "B4", 2),
+        # B section (bars 8-15)
+        (64, "D5", 3), (67, "C5", 1), (68, "A4", 2), (70, "F4", 2),
+        (72, "G4", 3), (75, "A4", 1), (76, "G4", 2), (78, "E4", 2),
+        (80, "F4", 2), (82, "G4", 2), (84, "Bb4", 2), (86, "A4", 2),
+        (88, "A4", 4), (92, "E4", 2), (94, "C#4", 2),
+        (96, "D4", 2), (98, "F4", 2), (100, "A4", 2), (102, "D5", 2),
+        (104, "Bb4", 2), (106, "A4", 2), (108, "G4", 2), (110, "F4", 2),
+        (112, "F4", 3), (115, "G4", 1), (116, "Bb4", 2), (118, "A4", 2),
+        (120, "G#4", 4), (124, "B4", 2), (126, "E4", 2),
     ]
 
     for b_idx, (bass_root, arp_notes) in enumerate(chords):
@@ -1002,21 +1113,23 @@ def synth_obsidian_foundry_theme() -> List[float]:
 
 def synth_astral_sanctum_theme() -> List[float]:
     """
-    The Astral Sanctum (Floors 13-16): 8 bars at 116 BPM = 16.55 seconds exact.
+    The Astral Sanctum (Floors 13-16): 12 bars at 112 BPM = 25.71 seconds exact.
     Ethereal, eldritch arcane wizardry in F# minor / mystical Dorian:
     shimmering detuned cosmic pads, cascading starry celesta arpeggios,
-    glassy bell-synth lead, and hypnotic pulsing arcane bass.
+    glassy bell-synth lead, and hypnotic pulsing arcane bass in an A1-A2-B (4+4+4 bar) loop.
     """
-    bpm = 116.0
+    bpm = 112.0
     beat = 60.0 / bpm
     bar = beat * 4.0
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 12.0)
     rng = random.Random(606)
 
     eighth = beat * 0.5
     sixteenth = beat * 0.25
 
-    # 8-bar mystical F# minor progression: F#m - Dmaj7 - Bm7 - C#7 | F#m - E - Dmaj7 - C#7
+    # 12-bar mystical F# minor progression:
+    # A: F#m - Dmaj7 - Bm7 - C#7 | F#m - E - Dmaj7 - C#7
+    # B: A - E - Bm7 - C#7
     chords = [
         ("F#2", ["F#3", "A3", "C#4", "F#4", "A4"]),
         ("D2", ["D3", "F#3", "A3", "C#4", "F#4"]),
@@ -1026,10 +1139,16 @@ def synth_astral_sanctum_theme() -> List[float]:
         ("E2", ["E3", "G#3", "B3", "E4", "G#4"]),
         ("D2", ["D3", "F#3", "A3", "C#4", "E4"]),
         ("C#2", ["C#3", "F3", "G#3", "C#4", "F4"]),
+        # B section
+        ("A1", ["A2", "C#3", "E3", "A3", "C#4"]),
+        ("E2", ["E3", "G#3", "B3", "E4", "G#4"]),
+        ("B1", ["B2", "D3", "F#3", "A3", "D4"]),
+        ("C#2", ["C#3", "F3", "G#3", "B3", "F4"]),
     ]
 
     # Floating arcane melody (layered glass bell + ethereal organ)
     melody = [
+        # A section (bars 0-7)
         (0, "C#5", 3), (3, "A4", 1), (4, "F#4", 2), (6, "G#4", 2),
         (8, "A4", 4), (12, "F#4", 2), (14, "A4", 2),
         (16, "B4", 3), (19, "D5", 1), (20, "C#5", 2), (22, "B4", 2),
@@ -1038,6 +1157,11 @@ def synth_astral_sanctum_theme() -> List[float]:
         (40, "B4", 3), (43, "A4", 1), (44, "G#4", 4),
         (48, "F#4", 2), (50, "A4", 2), (52, "C#5", 2), (54, "A4", 2),
         (56, "G#4", 4), (60, "C#5", 4),
+        # B section (bars 8-11)
+        (64, "E5", 3), (67, "F#5", 1), (68, "E5", 2), (70, "C#5", 2),
+        (72, "B4", 3), (75, "C#5", 1), (76, "E5", 2), (78, "B4", 2),
+        (80, "D5", 2), (82, "C#5", 2), (84, "B4", 2), (86, "A4", 2),
+        (88, "G#4", 4), (92, "B4", 2), (94, "G#4", 2),
     ]
 
     for b_idx, (bass_root, arp_notes) in enumerate(chords):
@@ -1093,21 +1217,23 @@ def synth_astral_sanctum_theme() -> List[float]:
 
 def synth_ashen_ossuary_theme() -> List[float]:
     """
-    The Ashen Ossuary (Floors 17-20): 8 bars at 132 BPM = 14.55 seconds exact.
+    The Ashen Ossuary (Floors 17-20): 16 bars at 132 BPM = 29.09 seconds exact.
     High-stakes gothic Danse Macabre in B harmonic minor:
     rattling bone-xylophone ostinato, solemn cathedral organ, galloping dark bass,
-    and urgent climactic percussion leading up to the Bone Dragon.
+    and urgent climactic percussion leading up to the Bone Dragon (A-B 8+8 bar loop).
     """
     bpm = 132.0
     beat = 60.0 / bpm
     bar = beat * 4.0
-    buf = make_buffer(bar * 8.0)
+    buf = make_buffer(bar * 16.0)
     rng = random.Random(707)
 
     eighth = beat * 0.5
     sixteenth = beat * 0.25
 
-    # 8-bar urgent B harmonic minor progression: Bm - G - Em - F#7 | Bm - A - G - F#7
+    # 16-bar urgent B harmonic minor progression:
+    # A: Bm - G - Em - F#7 | Bm - A - G - F#7
+    # B: Em - A - D - G    | C#dim7 - F#7 - G - F#7
     chords = [
         ("B1", ["B2", "D3", "F#3", "B3"]),
         ("G1", ["G2", "B2", "D3", "G3"]),
@@ -1117,10 +1243,20 @@ def synth_ashen_ossuary_theme() -> List[float]:
         ("A1", ["A2", "C#3", "E3", "A3"]),
         ("G1", ["G2", "B2", "D3", "F#3"]),
         ("F#1", ["F#2", "A#2", "C#3", "E3"]),
+        # B section
+        ("E1", ["E2", "G2", "B2", "E3"]),
+        ("A1", ["A2", "C#3", "E3", "A3"]),
+        ("D2", ["D3", "F#3", "A3", "D4"]),
+        ("G1", ["G2", "B2", "D3", "G3"]),
+        ("C#2", ["C#3", "E3", "G3", "B3"]),
+        ("F#1", ["F#2", "A#2", "C#3", "F#3"]),
+        ("G1", ["G2", "B2", "D3", "G3"]),
+        ("F#1", ["F#2", "A#2", "C#3", "E3"]),
     ]
 
     # Dramatic soaring gothic lead
     melody = [
+        # A section (bars 0-7)
         (0, "F#4", 2), (2, "B4", 2), (4, "D5", 2), (6, "C#5", 2),
         (8, "B4", 3), (11, "A4", 1), (12, "G4", 2), (14, "B4", 2),
         (16, "E4", 2), (18, "G4", 2), (20, "B4", 2), (22, "A4", 2),
@@ -1129,6 +1265,15 @@ def synth_ashen_ossuary_theme() -> List[float]:
         (40, "A4", 2), (42, "G4", 2), (44, "F#4", 2), (46, "E4", 2),
         (48, "G4", 3), (51, "F#4", 1), (52, "D4", 2), (54, "G4", 2),
         (56, "F#4", 4), (60, "A#4", 4),
+        # B section (bars 8-15)
+        (64, "E5", 2), (66, "D5", 2), (68, "B4", 2), (70, "G4", 2),
+        (72, "C#5", 2), (74, "B4", 2), (76, "A4", 2), (78, "G4", 2),
+        (80, "F#4", 2), (82, "A4", 2), (84, "D5", 2), (86, "F#5", 2),
+        (88, "D5", 3), (91, "C#5", 1), (92, "B4", 4),
+        (96, "C#5", 2), (98, "B4", 2), (100, "A4", 2), (102, "G4", 2),
+        (104, "F#4", 2), (106, "A#4", 2), (108, "C#5", 2), (110, "E5", 2),
+        (112, "D5", 2), (114, "B4", 2), (116, "G4", 2), (118, "B4", 2),
+        (120, "A#4", 4), (124, "C#5", 2), (126, "A#4", 2),
     ]
 
     for b_idx, (bass_root, arp_notes) in enumerate(chords):
