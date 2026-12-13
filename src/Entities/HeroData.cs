@@ -362,9 +362,9 @@ public static class HeroData
                 LocalScale = 0.88f,
             },
         ],
-        preferredIdleAnims: ["Idle_02", "Idle_5", "Idle"],
+        preferredIdleAnims: ["Idle_4", "Idle_02", "Idle"],
         preferredMoveAnims: ["Running", "Walking"],
-        preferredAttackAnims: ["mage_soell_cast_8"]);
+        preferredAttackAnims: ["mage_soell_cast_4", "mage_soell_cast_8"]);
 
     public static readonly HeroProfile Nyx = new(
         heroClass: HeroClass.Nyx,

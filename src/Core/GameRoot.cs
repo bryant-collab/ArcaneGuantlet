@@ -922,7 +922,14 @@ public partial class GameRoot : Node3D
 
         if (result.Succeeded)
         {
-            LobbyScreen.SetHostFallbackInfo(result.JoinCode, result.FallbackHint, upnpSucceeded: true);
+            string backupAddress = !string.IsNullOrWhiteSpace(result.ExternalIp)
+                ? $"{result.ExternalIp}:{result.Port}"
+                : string.Empty;
+            LobbyScreen.SetHostFallbackInfo(
+                result.JoinCode,
+                result.FallbackHint,
+                upnpSucceeded: true,
+                backupAddress: backupAddress);
         }
         else
         {
