@@ -150,6 +150,7 @@ public partial class GameRoot : Node3D
     private DungeonMap? _renderedMap;
     private bool _awaitingInitialDropInSnap;
     private bool _allHeroesDebugActive;
+    private bool _debugGodModeEnabled;
     private bool _prevKey1;
     private bool _prevKey2;
     private bool _prevKey3;
@@ -389,6 +390,8 @@ public partial class GameRoot : Node3D
         MatchSession.HostDisconnected += OnHostDisconnected;
 
         MainMenu.StartMatchRequested += StartMatchFromConfig;
+        MainMenu.DebugJumpToLevelRequested += OnMainMenuDebugJumpToLevelRequested;
+        MainMenu.DebugGodModeToggled += SetDebugGodMode;
         MainMenu.StartSoloRequested += OnMainMenuStartSoloRequested;
         MainMenu.OpenLobbyRequested += OpenCoopLobby;
         MainMenu.QuitRequested += OnQuitRequested;
@@ -415,6 +418,8 @@ public partial class GameRoot : Node3D
 
         PauseMenu.ResumeRequested += OnPauseResumeRequested;
         PauseMenu.MainMenuRequested += OnPauseMainMenuRequested;
+        PauseMenu.DebugJumpToLevelRequested += OnPauseDebugJumpToLevelRequested;
+        PauseMenu.DebugGodModeToggled += SetDebugGodMode;
 
         ShowMainMenu();
     }
@@ -1029,6 +1034,8 @@ public partial class GameRoot : Node3D
             floor1 = Simulation.LoadFloor(1, preserveHeroState: true);
         }
 
+        Simulation.SetDebugGodMode(OS.IsDebugBuild() && !_activeMatchConfig.IsOnlineCoop && _debugGodModeEnabled);
+
         _renderedMap = null;
         ApplyLoadedFloorVisuals(floor1);
 
@@ -1096,7 +1103,8 @@ public partial class GameRoot : Node3D
         Audio?.PlaySfx(SfxId.UiClick);
         PauseMenu?.ShowPauseMenu(
             Keybinds.GetBindings(BindableAction.Pause).GetShortSummary(),
-            isGamePaused: true);
+            isGamePaused: true,
+            currentLevel: Simulation?.CurrentFloor ?? 1);
     }
 
     public void ResumeSinglePlayer()
@@ -1151,6 +1159,63 @@ public partial class GameRoot : Node3D
         {
             CloseMultiplayerMenu();
         }
+    }
+
+    private void OnPauseDebugJumpToLevelRequested(int targetFloor)
+    {
+        if (!OS.IsDebugBuild() || Simulation == null || IsOnlineMatch)
+        {
+            return;
+        }
+
+        JumpToDebugFloor(targetFloor);
+        ResumeSinglePlayer();
+    }
+
+    private void SetDebugGodMode(bool enabled)
+    {
+        if (!OS.IsDebugBuild())
+        {
+            return;
+        }
+
+        _debugGodModeEnabled = enabled;
+        MainMenu?.SetDebugGodMode(enabled);
+        PauseMenu?.SetDebugGodMode(enabled);
+
+        if (Simulation != null && !IsOnlineMatch)
+        {
+            Simulation.SetDebugGodMode(enabled);
+            Hud?.SyncFromSimulation(Simulation, ActiveLocalSlot, 0.0);
+        }
+    }
+
+    private void OnMainMenuDebugJumpToLevelRequested(MatchConfig config, int targetFloor)
+    {
+        if (!OS.IsDebugBuild())
+        {
+            return;
+        }
+
+        StartMatchFromConfig(config);
+        if (targetFloor > 1)
+        {
+            JumpToDebugFloor(targetFloor);
+        }
+    }
+
+    private void JumpToDebugFloor(int targetFloor)
+    {
+        if (Simulation == null)
+        {
+            return;
+        }
+
+        int clampedFloor = Math.Max(1, targetFloor);
+        DungeonMap map = Simulation.LoadFloor(clampedFloor, preserveHeroState: true);
+        ApplyLoadedFloorVisuals(map);
+        ConsumeSimulationEvents();
+        Hud?.SyncFromSimulation(Simulation, ActiveLocalSlot, 0.0);
     }
 
     private void OnPauseMainMenuRequested()

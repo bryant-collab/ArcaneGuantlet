@@ -17,6 +17,8 @@ public partial class MainMenu : Control
     public event Action? OpenLobbyRequested;
     public event Action? QuitRequested;
     public event Action<MatchConfig>? StartMatchRequested;
+    public event Action<MatchConfig, int>? DebugJumpToLevelRequested;
+    public event Action<bool>? DebugGodModeToggled;
 
     /// <summary>
     /// When true (default), clicking Solo Quest opens the inline Solo Quick-Start panel on the title screen
@@ -35,6 +37,7 @@ public partial class MainMenu : Control
         Gameplay = 0,
         Display = 1,
         Keybinds = 2,
+        Debug = 3,
     }
 
     private Control? _mainView;
@@ -44,10 +47,13 @@ public partial class MainMenu : Control
     private Control? _gameplayOptionsTabContent;
     private Control? _displayOptionsTabContent;
     private Control? _keybindsTabContent;
+    private Control? _debugOptionsTabContent;
     private DisplayOptionsPanel? _displayOptionsPanel;
+    private DebugOptionsPanel? _debugOptionsPanel;
     private Button? _gameplayTabButton;
     private Button? _displayTabButton;
     private Button? _keybindsTabButton;
+    private Button? _debugTabButton;
     private Button? _resetKeybindsButton;
     private readonly Dictionary<GameDifficulty, Button> _difficultyButtons = new();
     private Label? _difficultyDescriptionLabel;
@@ -747,6 +753,13 @@ public partial class MainMenu : Control
         _keybindsTabButton.Pressed += () => SelectOptionsTab(OptionsTab.Keybinds);
         tabRow.AddChild(_keybindsTabButton);
 
+        if (OS.IsDebugBuild())
+        {
+            _debugTabButton = CreateOptionsTabButton("DEBUG");
+            _debugTabButton.Pressed += () => SelectOptionsTab(OptionsTab.Debug);
+            tabRow.AddChild(_debugTabButton);
+        }
+
         HSeparator topSep = new();
         vbox.AddChild(topSep);
 
@@ -973,6 +986,25 @@ public partial class MainMenu : Control
 
         _keybindsTabContent = keybindsContainer;
 
+        if (OS.IsDebugBuild())
+        {
+            VBoxContainer debugContainer = new()
+            {
+                SizeFlagsVertical = SizeFlags.ExpandFill,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                Visible = false,
+            };
+            debugContainer.AddThemeConstantOverride("separation", 10);
+            vbox.AddChild(debugContainer);
+
+            _debugOptionsPanel = new DebugOptionsPanel();
+            _debugOptionsPanel.SetJumpSubtitle("Start a solo run directly on any floor number.");
+            _debugOptionsPanel.GodModeToggled += enabled => DebugGodModeToggled?.Invoke(enabled);
+            _debugOptionsPanel.JumpToLevelRequested += TriggerDebugLevelJump;
+            debugContainer.AddChild(_debugOptionsPanel);
+            _debugOptionsTabContent = debugContainer;
+        }
+
         HSeparator footerSep = new();
         vbox.AddChild(footerSep);
 
@@ -1008,10 +1040,12 @@ public partial class MainMenu : Control
         bool isGameplay = tab == OptionsTab.Gameplay;
         bool isDisplay = tab == OptionsTab.Display;
         bool isKeybinds = tab == OptionsTab.Keybinds;
+        bool isDebug = tab == OptionsTab.Debug && OS.IsDebugBuild();
 
         if (_gameplayOptionsTabContent != null) _gameplayOptionsTabContent.Visible = isGameplay;
         if (_displayOptionsTabContent != null) _displayOptionsTabContent.Visible = isDisplay;
         if (_keybindsTabContent != null) _keybindsTabContent.Visible = isKeybinds;
+        if (_debugOptionsTabContent != null) _debugOptionsTabContent.Visible = isDebug;
         if (_resetKeybindsButton != null) _resetKeybindsButton.Visible = isKeybinds;
 
         if (_gameplayTabButton != null)
@@ -1027,6 +1061,11 @@ public partial class MainMenu : Control
         if (_keybindsTabButton != null)
         {
             ApplyOptionsTabButtonStyle(_keybindsTabButton, isActive: isKeybinds);
+        }
+
+        if (_debugTabButton != null)
+        {
+            ApplyOptionsTabButtonStyle(_debugTabButton, isActive: isDebug);
         }
 
         if (isGameplay)
@@ -1380,6 +1419,28 @@ public partial class MainMenu : Control
             difficulty: GameplaySettingsStore.Difficulty,
             customSpawnRate: GameplaySettingsStore.CustomSpawnRate);
         StartMatchRequested?.Invoke(config);
+    }
+
+    public void SetDebugGodMode(bool enabled)
+    {
+        _debugOptionsPanel?.SetGodMode(enabled);
+    }
+
+    private void TriggerDebugLevelJump(int targetLevel)
+    {
+        if (!OS.IsDebugBuild())
+        {
+            return;
+        }
+
+        int clampedLevel = Math.Max(1, targetLevel);
+        string displayName = MatchConfig.SanitizeDisplayName(_soloNameInput?.Text);
+        MatchConfig config = MatchConfig.CreateSolo(
+            displayName,
+            _selectedSoloHero,
+            difficulty: GameplaySettingsStore.Difficulty,
+            customSpawnRate: GameplaySettingsStore.CustomSpawnRate);
+        DebugJumpToLevelRequested?.Invoke(config, clampedLevel);
     }
 
     private void OnClearScoresPressed()

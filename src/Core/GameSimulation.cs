@@ -446,6 +446,36 @@ public sealed class GameSimulation
     public bool IsCampaignCompleted { get; private set; }
     public bool IsEndlessLoop { get; private set; }
     public bool IsRunVictoryComplete { get; private set; }
+    public bool DebugGodModeEnabled { get; private set; }
+
+    /// <summary>
+    /// Enables or disables debug god mode (invincible, no health drain, infinite magic and stamina)
+    /// for human-controlled heroes.
+    /// </summary>
+    public void SetDebugGodMode(bool enabled)
+    {
+        DebugGodModeEnabled = enabled;
+        if (!enabled)
+        {
+            return;
+        }
+
+        for (int i = 0; i < MaxPlayers; i++)
+        {
+            SimHeroState hero = _heroes[i];
+            if (!hero.IsActive || !hero.IsAlive || hero.IsNpc)
+            {
+                continue;
+            }
+
+            hero.Health = Math.Max(hero.Health, hero.MaxHealth);
+            hero.HealthDrainTicks = 0;
+            hero.Magic = hero.MaxMagic;
+            hero.MagicRegenDelay = 0.0f;
+            hero.Stamina = hero.MaxStamina;
+            hero.StaminaRegenDelay = 0.0f;
+        }
+    }
 
     public int ActivePlayerCount
     {
@@ -2278,6 +2308,11 @@ public sealed class GameSimulation
             return 0;
         }
 
+        if (DebugGodModeEnabled && !hero.IsNpc)
+        {
+            return 0;
+        }
+
         // Post-revive grace period blocks incoming combat damage without emitting Aegis Ward events.
         if (hero.IsPostReviveInvulnerable)
         {
@@ -3025,7 +3060,9 @@ public sealed class GameSimulation
             float faeDrainReduction = GetActiveFaeAuraDrainReductionForHero(hero);
             hero.IsInFaeAura = faeDrainReduction > 0.0f;
 
-            if (HealthDrainEnabled && !IsInTreasureRoom && !hero.IsSanctuaryDrainPaused)
+            bool isGodModeHero = DebugGodModeEnabled && !hero.IsNpc;
+
+            if (HealthDrainEnabled && !IsInTreasureRoom && !hero.IsSanctuaryDrainPaused && !isGodModeHero)
             {
                 float drainRateScale = MathF.Max(1.0f - MythicFaeAuraMaxDrainReduction, 1.0f - faeDrainReduction);
                 int effectiveDrainIntervalTicks = Math.Max(1, (int)MathF.Round(HealthDrainIntervalTicks / drainRateScale));
@@ -3127,26 +3164,36 @@ public sealed class GameSimulation
                 : 1.0f;
             float resourceRegenMultiplier = stoneFormRegenMult * hero.StatBoosts.MagicAndStaminaRegenMultiplier;
 
-            if (hero.MagicRegenDelay > 0.0f)
+            if (isGodModeHero)
             {
-                hero.MagicRegenDelay = MathF.Max(0.0f, hero.MagicRegenDelay - FixedDelta);
+                hero.Magic = hero.MaxMagic;
+                hero.MagicRegenDelay = 0.0f;
+                hero.Stamina = hero.MaxStamina;
+                hero.StaminaRegenDelay = 0.0f;
             }
-            else if (hero.Magic < hero.MaxMagic)
+            else
             {
-                hero.Magic = MathF.Min(
-                    hero.MaxMagic,
-                    hero.Magic + profile.MagicRegenPerSecond * resourceRegenMultiplier * FixedDelta);
-            }
+                if (hero.MagicRegenDelay > 0.0f)
+                {
+                    hero.MagicRegenDelay = MathF.Max(0.0f, hero.MagicRegenDelay - FixedDelta);
+                }
+                else if (hero.Magic < hero.MaxMagic)
+                {
+                    hero.Magic = MathF.Min(
+                        hero.MaxMagic,
+                        hero.Magic + profile.MagicRegenPerSecond * resourceRegenMultiplier * FixedDelta);
+                }
 
-            if (hero.StaminaRegenDelay > 0.0f)
-            {
-                hero.StaminaRegenDelay = MathF.Max(0.0f, hero.StaminaRegenDelay - FixedDelta);
-            }
-            else if (hero.Stamina < hero.MaxStamina)
-            {
-                hero.Stamina = MathF.Min(
-                    hero.MaxStamina,
-                    hero.Stamina + profile.StaminaRegenPerSecond * resourceRegenMultiplier * FixedDelta);
+                if (hero.StaminaRegenDelay > 0.0f)
+                {
+                    hero.StaminaRegenDelay = MathF.Max(0.0f, hero.StaminaRegenDelay - FixedDelta);
+                }
+                else if (hero.Stamina < hero.MaxStamina)
+                {
+                    hero.Stamina = MathF.Min(
+                        hero.MaxStamina,
+                        hero.Stamina + profile.StaminaRegenPerSecond * resourceRegenMultiplier * FixedDelta);
+                }
             }
 
             bool potionPressed = input.UsePotion && (hero.LastButtons & InputButtons.Potion) == 0;
@@ -3402,8 +3449,11 @@ public sealed class GameSimulation
             SplashDamageFraction: splashFraction,
             AllyResourceTransferAmount: allyTransferAmount));
 
-        hero.Magic = MathF.Max(0.0f, hero.Magic - profile.ShotMagicCost);
-        hero.MagicRegenDelay = HeroData.ResourceRegenDelaySeconds;
+        if (!(DebugGodModeEnabled && !hero.IsNpc))
+        {
+            hero.Magic = MathF.Max(0.0f, hero.Magic - profile.ShotMagicCost);
+            hero.MagicRegenDelay = HeroData.ResourceRegenDelaySeconds;
+        }
         hero.FireCooldown = effectiveCooldown;
         float poseDuration = MathF.Min(0.18f, effectiveCooldown * 0.65f);
         hero.AttackPoseTimer = MathF.Max(hero.AttackPoseTimer, poseDuration);
@@ -3508,8 +3558,11 @@ public sealed class GameSimulation
 
         hero.ClearMeleeSwingHits();
         hero.ActiveMeleeDamage = meleeDamage;
-        hero.Stamina = MathF.Max(0.0f, hero.Stamina - profile.MeleeStaminaCost);
-        hero.StaminaRegenDelay = HeroData.ResourceRegenDelaySeconds;
+        if (!(DebugGodModeEnabled && !hero.IsNpc))
+        {
+            hero.Stamina = MathF.Max(0.0f, hero.Stamina - profile.MeleeStaminaCost);
+            hero.StaminaRegenDelay = HeroData.ResourceRegenDelaySeconds;
+        }
         hero.MeleeCooldown = effectiveMeleeCooldown;
         hero.MeleeSwingDuration = effectiveSwingDuration;
         hero.MeleeSwingTimer = effectiveSwingDuration;
