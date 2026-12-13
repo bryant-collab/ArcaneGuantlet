@@ -3,7 +3,7 @@
 ;   "C:\Program Files\Inno Setup 7\ISCC.exe" installer\ArcaneGauntlet.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0"
+  #define MyAppVersion "0.3.1"
 #endif
 
 #define MyAppName "Arcane Gauntlet"
