@@ -15,6 +15,7 @@ public sealed class PlayerSlotConfig
     public bool Ready { get; set; }
     public bool IsNpc { get; set; }
     public StatBoostLoadout StatBoosts { get; set; } = new();
+    public HeroClothingColors ClothingColors { get; set; } = HeroClothingColors.Default;
 
     public PlayerSlotConfig()
     {
@@ -27,7 +28,8 @@ public sealed class PlayerSlotConfig
         HeroClass heroClass,
         bool ready,
         bool isNpc = false,
-        StatBoostLoadout? statBoosts = null)
+        StatBoostLoadout? statBoosts = null,
+        HeroClothingColors? clothingColors = null)
     {
         SlotIndex = slotIndex;
         Occupied = occupied;
@@ -36,11 +38,12 @@ public sealed class PlayerSlotConfig
         Ready = ready;
         IsNpc = occupied && isNpc;
         StatBoosts = statBoosts != null ? statBoosts.Clone() : new StatBoostLoadout();
+        ClothingColors = clothingColors ?? HeroClothingColors.Default;
     }
 
     public PlayerSlotConfig Clone()
     {
-        return new PlayerSlotConfig(SlotIndex, Occupied, DisplayName, HeroClass, Ready, IsNpc, StatBoosts);
+        return new PlayerSlotConfig(SlotIndex, Occupied, DisplayName, HeroClass, Ready, IsNpc, StatBoosts, ClothingColors);
     }
 
     public static string FormatNpcDisplayName(HeroClass heroClass)
@@ -155,7 +158,8 @@ public sealed class MatchConfig
         HeroClass heroClass,
         ulong? seed = null,
         GameDifficulty difficulty = GameplaySettingsStore.DefaultDifficulty,
-        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
+        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate,
+        HeroClothingColors? clothingColors = null)
     {
         MatchConfig config = new()
         {
@@ -174,7 +178,8 @@ public sealed class MatchConfig
             occupied: true,
             displayName: SanitizeDisplayName(displayName),
             heroClass: heroClass,
-            ready: true);
+            ready: true,
+            clothingColors: clothingColors);
 
         return config;
     }
@@ -186,7 +191,8 @@ public sealed class MatchConfig
         bool friendlyFireEnabled = false,
         ulong? seed = null,
         GameDifficulty difficulty = GameplaySettingsStore.DefaultDifficulty,
-        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
+        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate,
+        HeroClothingColors? clothingColors = null)
     {
         MatchConfig config = new()
         {
@@ -205,7 +211,8 @@ public sealed class MatchConfig
             occupied: true,
             displayName: SanitizeDisplayName(displayName),
             heroClass: heroClass,
-            ready: true);
+            ready: true,
+            clothingColors: clothingColors);
 
         return config;
     }

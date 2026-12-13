@@ -375,15 +375,19 @@ public static class NetProtocol
         string displayName,
         HeroClass preferredHero,
         ulong clientSessionToken = 0,
-        StatBoostLoadout? statBoosts = null)
+        StatBoostLoadout? statBoosts = null,
+        HeroClothingColors? clothingColors = null)
     {
-        NetPacketWriter w = new(112);
+        HeroClothingColors colors = clothingColors ?? HeroClothingColors.Default;
+        NetPacketWriter w = new(120);
         w.WriteByte((byte)NetMessageType.LobbyHello);
         w.WriteByte(ProtocolVersion);
         w.WriteString(MatchConfig.SanitizeDisplayName(displayName), MaxDisplayNameBytes);
         w.WriteByte((byte)preferredHero);
         w.WriteUInt64(clientSessionToken);
         WriteStatBoostLoadout(w, statBoosts);
+        w.WriteUInt32(colors.ToPackedPrimaryRgba());
+        w.WriteUInt32(colors.ToPackedSecondaryRgba());
         return w.ToArray();
     }
 
@@ -395,11 +399,31 @@ public static class NetProtocol
         out ulong clientSessionToken,
         out StatBoostLoadout statBoosts)
     {
+        return TryReadLobbyHello(
+            payload,
+            out protocolVersion,
+            out displayName,
+            out preferredHero,
+            out clientSessionToken,
+            out statBoosts,
+            out _);
+    }
+
+    public static bool TryReadLobbyHello(
+        ReadOnlySpan<byte> payload,
+        out byte protocolVersion,
+        out string displayName,
+        out HeroClass preferredHero,
+        out ulong clientSessionToken,
+        out StatBoostLoadout statBoosts,
+        out HeroClothingColors clothingColors)
+    {
         protocolVersion = 0;
         displayName = MatchConfig.DefaultPlayerName;
         preferredHero = HeroClass.Grokk;
         clientSessionToken = 0;
         statBoosts = new StatBoostLoadout();
+        clothingColors = HeroClothingColors.Default;
 
         NetPacketReader r = new(payload);
         if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.LobbyHello)
@@ -427,18 +451,32 @@ public static class NetProtocol
             TryReadStatBoostLoadout(ref r, statBoosts);
         }
 
+        if (r.Remaining >= 8
+            && r.TryReadUInt32(out uint packedPrimary)
+            && r.TryReadUInt32(out uint packedSecondary))
+        {
+            clothingColors = HeroClothingColors.FromPacked(packedPrimary, packedSecondary);
+        }
+
         displayName = MatchConfig.SanitizeDisplayName(rawName);
         preferredHero = SanitizeHeroClass(heroByte);
         return true;
     }
 
-    public static byte[] WriteLobbyPlayerUpdate(string displayName, HeroClass heroClass, bool ready)
+    public static byte[] WriteLobbyPlayerUpdate(
+        string displayName,
+        HeroClass heroClass,
+        bool ready,
+        HeroClothingColors? clothingColors = null)
     {
-        NetPacketWriter w = new(64);
+        HeroClothingColors colors = clothingColors ?? HeroClothingColors.Default;
+        NetPacketWriter w = new(72);
         w.WriteByte((byte)NetMessageType.LobbyPlayerUpdate);
         w.WriteString(MatchConfig.SanitizeDisplayName(displayName), MaxDisplayNameBytes);
         w.WriteByte((byte)heroClass);
         w.WriteBool(ready);
+        w.WriteUInt32(colors.ToPackedPrimaryRgba());
+        w.WriteUInt32(colors.ToPackedSecondaryRgba());
         return w.ToArray();
     }
 
@@ -448,9 +486,20 @@ public static class NetProtocol
         out HeroClass heroClass,
         out bool ready)
     {
+        return TryReadLobbyPlayerUpdate(payload, out displayName, out heroClass, out ready, out _);
+    }
+
+    public static bool TryReadLobbyPlayerUpdate(
+        ReadOnlySpan<byte> payload,
+        out string displayName,
+        out HeroClass heroClass,
+        out bool ready,
+        out HeroClothingColors clothingColors)
+    {
         displayName = MatchConfig.DefaultPlayerName;
         heroClass = HeroClass.Grokk;
         ready = false;
+        clothingColors = HeroClothingColors.Default;
 
         NetPacketReader r = new(payload);
         if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.LobbyPlayerUpdate)
@@ -463,6 +512,13 @@ public static class NetProtocol
             || !r.TryReadBool(out ready))
         {
             return false;
+        }
+
+        if (r.Remaining >= 8
+            && r.TryReadUInt32(out uint packedPrimary)
+            && r.TryReadUInt32(out uint packedSecondary))
+        {
+            clothingColors = HeroClothingColors.FromPacked(packedPrimary, packedSecondary);
         }
 
         displayName = MatchConfig.SanitizeDisplayName(rawName);
@@ -653,7 +709,8 @@ public static class NetProtocol
         float DisconnectHoldSeconds,
         string DisplayName,
         HeroClass HeroClass,
-        bool IsNpc = false);
+        bool IsNpc = false,
+        HeroClothingColors ClothingColors = default);
 
     public static byte[] WriteClientInput(ReadOnlySpan<SequencedPlayerInput> recentInputs)
     {
@@ -875,6 +932,8 @@ public static class NetProtocol
             w.WriteString(info.Occupied ? MatchConfig.SanitizeDisplayName(info.DisplayName) : string.Empty, MaxDisplayNameBytes);
             w.WriteByte((byte)info.HeroClass);
             w.WriteBool(info.Occupied && info.IsNpc);
+            w.WriteUInt32(info.Occupied ? info.ClothingColors.ToPackedPrimaryRgba() : 0u);
+            w.WriteUInt32(info.Occupied ? info.ClothingColors.ToPackedSecondaryRgba() : 0u);
         }
 
         return w.ToArray();
@@ -905,7 +964,9 @@ public static class NetProtocol
                 || !r.TryReadSingle(out float holdSec)
                 || !r.TryReadString(MaxDisplayNameBytes, out string rawName)
                 || !r.TryReadByte(out byte heroByte)
-                || !r.TryReadBool(out bool isNpc))
+                || !r.TryReadBool(out bool isNpc)
+                || !r.TryReadUInt32(out uint packedPrimary)
+                || !r.TryReadUInt32(out uint packedSecondary))
             {
                 return false;
             }
@@ -917,7 +978,8 @@ public static class NetProtocol
                 DisconnectHoldSeconds: float.IsFinite(holdSec) ? MathF.Max(0.0f, holdSec) : 0.0f,
                 DisplayName: occupied ? MatchConfig.SanitizeDisplayName(rawName) : string.Empty,
                 HeroClass: SanitizeHeroClass(heroByte),
-                IsNpc: occupied && isNpc);
+                IsNpc: occupied && isNpc,
+                ClothingColors: occupied ? HeroClothingColors.FromPacked(packedPrimary, packedSecondary) : HeroClothingColors.Default);
         }
 
         return true;
@@ -927,15 +989,19 @@ public static class NetProtocol
         string displayName,
         HeroClass preferredHero,
         ulong clientSessionToken = 0,
-        StatBoostLoadout? statBoosts = null)
+        StatBoostLoadout? statBoosts = null,
+        HeroClothingColors? clothingColors = null)
     {
-        NetPacketWriter w = new(112);
+        HeroClothingColors colors = clothingColors ?? HeroClothingColors.Default;
+        NetPacketWriter w = new(120);
         w.WriteByte((byte)NetMessageType.DropInRequest);
         w.WriteByte(ProtocolVersion);
         w.WriteString(MatchConfig.SanitizeDisplayName(displayName), MaxDisplayNameBytes);
         w.WriteByte((byte)preferredHero);
         w.WriteUInt64(clientSessionToken);
         WriteStatBoostLoadout(w, statBoosts);
+        w.WriteUInt32(colors.ToPackedPrimaryRgba());
+        w.WriteUInt32(colors.ToPackedSecondaryRgba());
         return w.ToArray();
     }
 
@@ -947,11 +1013,31 @@ public static class NetProtocol
         out ulong clientSessionToken,
         out StatBoostLoadout statBoosts)
     {
+        return TryReadDropInRequest(
+            payload,
+            out protocolVersion,
+            out displayName,
+            out preferredHero,
+            out clientSessionToken,
+            out statBoosts,
+            out _);
+    }
+
+    public static bool TryReadDropInRequest(
+        ReadOnlySpan<byte> payload,
+        out byte protocolVersion,
+        out string displayName,
+        out HeroClass preferredHero,
+        out ulong clientSessionToken,
+        out StatBoostLoadout statBoosts,
+        out HeroClothingColors clothingColors)
+    {
         protocolVersion = 0;
         displayName = MatchConfig.DefaultPlayerName;
         preferredHero = HeroClass.Grokk;
         clientSessionToken = 0;
         statBoosts = new StatBoostLoadout();
+        clothingColors = HeroClothingColors.Default;
 
         NetPacketReader r = new(payload);
         if (!r.TryReadByte(out byte type) || type != (byte)NetMessageType.DropInRequest)
@@ -977,6 +1063,13 @@ public static class NetProtocol
         if (r.Remaining > 0)
         {
             TryReadStatBoostLoadout(ref r, statBoosts);
+        }
+
+        if (r.Remaining >= 8
+            && r.TryReadUInt32(out uint packedPrimary)
+            && r.TryReadUInt32(out uint packedSecondary))
+        {
+            clothingColors = HeroClothingColors.FromPacked(packedPrimary, packedSecondary);
         }
 
         displayName = MatchConfig.SanitizeDisplayName(rawName);
@@ -1391,6 +1484,8 @@ public static class NetProtocol
             w.WriteBool(slot.Occupied && slot.Ready);
             w.WriteBool(slot.Occupied && slot.IsNpc);
             WriteStatBoostLoadout(w, slot.Occupied ? slot.StatBoosts : null);
+            w.WriteUInt32(slot.Occupied ? slot.ClothingColors.ToPackedPrimaryRgba() : 0u);
+            w.WriteUInt32(slot.Occupied ? slot.ClothingColors.ToPackedSecondaryRgba() : 0u);
         }
     }
 
@@ -1418,6 +1513,12 @@ public static class NetProtocol
                 return false;
             }
 
+            if (!r.TryReadUInt32(out uint packedPrimary)
+                || !r.TryReadUInt32(out uint packedSecondary))
+            {
+                return false;
+            }
+
             slots[i] = new PlayerSlotConfig(
                 slotIndex: i,
                 occupied: occupied,
@@ -1425,7 +1526,8 @@ public static class NetProtocol
                 heroClass: SanitizeHeroClass(heroByte),
                 ready: occupied && ready,
                 isNpc: occupied && isNpc,
-                statBoosts: occupied ? boosts : null);
+                statBoosts: occupied ? boosts : null,
+                clothingColors: occupied ? HeroClothingColors.FromPacked(packedPrimary, packedSecondary) : HeroClothingColors.Default);
         }
 
         return true;

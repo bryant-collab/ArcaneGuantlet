@@ -848,7 +848,8 @@ public sealed class MatchNetSession : IDisposable
                 DisconnectHoldSeconds: _disconnectHoldSeconds[i],
                 DisplayName: _slots[i].DisplayName,
                 HeroClass: _slots[i].HeroClass,
-                IsNpc: _slots[i].Occupied && _slots[i].IsNpc);
+                IsNpc: _slots[i].Occupied && _slots[i].IsNpc,
+                ClothingColors: _slots[i].Occupied ? _slots[i].ClothingColors : HeroClothingColors.Default);
         }
 
         _transport.BroadcastReliable(NetProtocol.WriteRosterSync(_scratchRoster));
@@ -897,9 +898,10 @@ public sealed class MatchNetSession : IDisposable
                     out string helloName,
                     out HeroClass helloHero,
                     out ulong helloToken,
-                    out StatBoostLoadout helloBoosts))
+                    out StatBoostLoadout helloBoosts,
+                    out HeroClothingColors helloColors))
                 {
-                    HandleHostDropInOrReconnect(senderPeerId, helloVer, helloName, helloHero, helloToken, helloBoosts);
+                    HandleHostDropInOrReconnect(senderPeerId, helloVer, helloName, helloHero, helloToken, helloBoosts, helloColors);
                 }
                 else
                 {
@@ -914,9 +916,10 @@ public sealed class MatchNetSession : IDisposable
                     out string dropName,
                     out HeroClass dropHero,
                     out ulong dropToken,
-                    out StatBoostLoadout dropBoosts))
+                    out StatBoostLoadout dropBoosts,
+                    out HeroClothingColors dropColors))
                 {
-                    HandleHostDropInOrReconnect(senderPeerId, dropVer, dropName, dropHero, dropToken, dropBoosts);
+                    HandleHostDropInOrReconnect(senderPeerId, dropVer, dropName, dropHero, dropToken, dropBoosts, dropColors);
                 }
                 else
                 {
@@ -998,7 +1001,8 @@ public sealed class MatchNetSession : IDisposable
         string displayName,
         HeroClass preferredHero,
         ulong clientSessionToken,
-        StatBoostLoadout? clientStatBoosts = null)
+        StatBoostLoadout? clientStatBoosts = null,
+        HeroClothingColors? clientClothingColors = null)
     {
         if (_simulation == null)
         {
@@ -1114,7 +1118,8 @@ public sealed class MatchNetSession : IDisposable
             heroClass: assignedHero,
             ready: true,
             isNpc: false,
-            statBoosts: clientStatBoosts);
+            statBoosts: clientStatBoosts,
+            clothingColors: clientClothingColors);
 
         _simulation.AddDropInHero(freeSlot, assignedHero);
         _simulation.SetHeroStatBoosts(freeSlot, clientStatBoosts, refillHealthToNewMax: true);

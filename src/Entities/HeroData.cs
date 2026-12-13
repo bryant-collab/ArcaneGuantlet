@@ -78,9 +78,16 @@ public sealed class HeroProfile
     public float VisualHeightUnits { get; }
     public float ShadowRadius { get; }
 
-    // UI portrait & 3D hero, companion, Stone Form, and weapon model paths
+    // UI portrait & 3D hero, companion, Stone Form, clothing mask, and weapon model paths
     public string PortraitSpritePath { get; }
     public string ModelPath { get; }
+    public string? ClothingMaskPath { get; }
+    public string PrimaryClothingLabel { get; }
+    public string SecondaryClothingLabel { get; }
+    public Color DefaultPrimaryClothingColor { get; }
+    public Color DefaultSecondaryClothingColor { get; }
+    public float PrimaryClothingBaseLuma { get; }
+    public float SecondaryClothingBaseLuma { get; }
     public string? StoneFormModelPath { get; }
     public string? CompanionModelPath { get; }
     public IReadOnlyList<HeroWeaponAttachment> Weapons { get; }
@@ -130,7 +137,14 @@ public sealed class HeroProfile
         HeroWeaponAttachment[]? weapons = null,
         string[]? preferredIdleAnims = null,
         string[]? preferredMoveAnims = null,
-        string[]? preferredAttackAnims = null)
+        string[]? preferredAttackAnims = null,
+        string? clothingMaskPath = null,
+        string primaryClothingLabel = "Primary",
+        string secondaryClothingLabel = "Secondary",
+        Color? defaultPrimaryClothingColor = null,
+        Color? defaultSecondaryClothingColor = null,
+        float primaryClothingBaseLuma = 0.30f,
+        float secondaryClothingBaseLuma = 0.30f)
     {
         HeroClass = heroClass;
         DisplayName = displayName;
@@ -199,6 +213,13 @@ public sealed class HeroProfile
 
         PortraitSpritePath = portraitSpritePath;
         ModelPath = modelPath;
+        ClothingMaskPath = clothingMaskPath;
+        PrimaryClothingLabel = primaryClothingLabel;
+        SecondaryClothingLabel = secondaryClothingLabel;
+        DefaultPrimaryClothingColor = defaultPrimaryClothingColor ?? Colors.White;
+        DefaultSecondaryClothingColor = defaultSecondaryClothingColor ?? Colors.White;
+        PrimaryClothingBaseLuma = MathF.Max(0.08f, primaryClothingBaseLuma);
+        SecondaryClothingBaseLuma = MathF.Max(0.08f, secondaryClothingBaseLuma);
         StoneFormModelPath = stoneFormModelPath;
         CompanionModelPath = companionModelPath;
         Weapons = weapons ?? Array.Empty<HeroWeaponAttachment>();
@@ -282,7 +303,14 @@ public static class HeroData
         ],
         preferredIdleAnims: ["Idle_03", "Idle"],
         preferredMoveAnims: ["Running", "Walking"],
-        preferredAttackAnims: ["Axe_Spin_Attack"]);
+        preferredAttackAnims: ["Axe_Spin_Attack"],
+        clothingMaskPath: "res://assets/models/heroes/grokk_clothing_mask.png",
+        primaryClothingLabel: "Leather",
+        secondaryClothingLabel: "Warpaint",
+        defaultPrimaryClothingColor: new Color(0.37f, 0.24f, 0.16f),
+        defaultSecondaryClothingColor: new Color(0.62f, 0.18f, 0.14f),
+        primaryClothingBaseLuma: 0.180f,
+        secondaryClothingBaseLuma: 0.215f);
 
     public static readonly HeroProfile Vesper = new(
         heroClass: HeroClass.Vesper,
@@ -316,7 +344,14 @@ public static class HeroData
         stoneFormModelPath: "res://assets/models/heroes/vesper_stone.glb",
         preferredIdleAnims: ["Idle"],
         preferredMoveAnims: ["Run_03", "Running", "Walking"],
-        preferredAttackAnims: ["mage_soell_cast_8"]);
+        preferredAttackAnims: ["mage_soell_cast_8"],
+        clothingMaskPath: "res://assets/models/heroes/vesper_clothing_mask.png",
+        primaryClothingLabel: "Armor",
+        secondaryClothingLabel: "Runes",
+        defaultPrimaryClothingColor: new Color(0.27f, 0.33f, 0.62f),
+        defaultSecondaryClothingColor: new Color(0.34f, 0.77f, 0.96f),
+        primaryClothingBaseLuma: 0.217f,
+        secondaryClothingBaseLuma: 0.435f);
 
     public static readonly HeroProfile Malachar = new(
         heroClass: HeroClass.Malachar,
@@ -364,7 +399,14 @@ public static class HeroData
         ],
         preferredIdleAnims: ["Idle_4", "Idle_02", "Idle"],
         preferredMoveAnims: ["Running", "Walking"],
-        preferredAttackAnims: ["mage_soell_cast_4", "mage_soell_cast_8"]);
+        preferredAttackAnims: ["mage_soell_cast_4", "mage_soell_cast_8"],
+        clothingMaskPath: "res://assets/models/heroes/malachar_clothing_mask.png",
+        primaryClothingLabel: "Robes",
+        secondaryClothingLabel: "Leather",
+        defaultPrimaryClothingColor: new Color(0.83f, 0.66f, 0.22f),
+        defaultSecondaryClothingColor: new Color(0.36f, 0.23f, 0.14f),
+        primaryClothingBaseLuma: 0.501f,
+        secondaryClothingBaseLuma: 0.183f);
 
     public static readonly HeroProfile Nyx = new(
         heroClass: HeroClass.Nyx,
@@ -417,7 +459,14 @@ public static class HeroData
         ],
         preferredIdleAnims: ["Idle"],
         preferredMoveAnims: ["RunFast", "Running", "Walking"],
-        preferredAttackAnims: []);
+        preferredAttackAnims: [],
+        clothingMaskPath: "res://assets/models/heroes/nyx_clothing_mask.png",
+        primaryClothingLabel: "Tunic",
+        secondaryClothingLabel: "Trim",
+        defaultPrimaryClothingColor: new Color(0.18f, 0.18f, 0.22f),
+        defaultSecondaryClothingColor: new Color(0.24f, 0.61f, 0.36f),
+        primaryClothingBaseLuma: 0.173f,
+        secondaryClothingBaseLuma: 0.348f);
 
     public static readonly HeroProfile Mythic = new(
         heroClass: HeroClass.Mythic,
@@ -465,7 +514,14 @@ public static class HeroData
         ],
         preferredIdleAnims: ["Fly_Idle", "Idle"],
         preferredMoveAnims: ["Fly_Move", "Running", "Walking"],
-        preferredAttackAnims: ["Fly_Attack"]);
+        preferredAttackAnims: ["Fly_Attack"],
+        clothingMaskPath: "res://assets/models/heroes/mythic_clothing_mask.png",
+        primaryClothingLabel: "Cloak",
+        secondaryClothingLabel: "Trim",
+        defaultPrimaryClothingColor: new Color(0.12f, 0.33f, 0.31f),
+        defaultSecondaryClothingColor: new Color(0.35f, 0.27f, 0.17f),
+        primaryClothingBaseLuma: 0.175f,
+        secondaryClothingBaseLuma: 0.173f);
 
     private static readonly HeroProfile[] AllProfiles =
     [

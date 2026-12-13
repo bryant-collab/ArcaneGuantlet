@@ -19,8 +19,8 @@ public partial class LobbyScreen : Control
     /// <summary>Phase 7 ENet hook: emitted when a client clicks Connect with a Join Code or IP:Port.</summary>
     public event Action<string>? JoinByCodeRequested;
 
-    /// <summary>Phase 7 ENet hook: emitted when the local player updates display name, hero, or ready state.</summary>
-    public event Action<string, HeroClass, bool>? LocalPlayerChanged;
+    /// <summary>Phase 7 ENet hook: emitted when the local player updates display name, hero, ready state, or clothing colors.</summary>
+    public event Action<string, HeroClass, bool, HeroClothingColors>? LocalPlayerChanged;
 
     /// <summary>Phase 7 ENet hook: emitted when the host toggles Friendly Fire.</summary>
     public event Action<bool>? FriendlyFireChanged;
@@ -76,6 +76,8 @@ public partial class LobbyScreen : Control
 
     private readonly SlotRowWidgets[] _slotWidgets = new SlotRowWidgets[GameSimulation.MaxPlayers];
     private readonly Dictionary<HeroClass, HeroCardWidgets> _heroCards = new();
+    private HeroAppearanceStore _heroAppearanceStore = new();
+    private HeroClothingCustomizerPanel? _clothingCustomizer;
 
     private static readonly Color BgObsidian = new(0.055f, 0.050f, 0.075f, 1.0f);
     private static readonly Color PanelStone = new(0.105f, 0.098f, 0.135f, 0.96f);
@@ -116,8 +118,18 @@ public partial class LobbyScreen : Control
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         MouseFilter = MouseFilterEnum.Stop;
 
+        _heroAppearanceStore.Load();
+        _config.LocalPlayer.ClothingColors = _heroAppearanceStore.GetColors(_config.LocalPlayer.HeroClass);
         BuildUi();
         RefreshAllUi();
+    }
+
+    public void SetHeroAppearanceStore(HeroAppearanceStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        _heroAppearanceStore = store;
+        _config.LocalPlayer.ClothingColors = _heroAppearanceStore.GetColors(_config.LocalPlayer.HeroClass);
+        _clothingCustomizer?.SetAppearanceStore(store);
     }
 
     /// <summary>
@@ -339,6 +351,7 @@ public partial class LobbyScreen : Control
             dst.HeroClass = src.HeroClass;
             dst.Ready = src.Occupied && src.Ready;
             dst.IsNpc = src.Occupied && src.IsNpc;
+            dst.ClothingColors = src.Occupied ? src.ClothingColors : HeroClothingColors.Default;
         }
 
         RefreshAllUi();
@@ -385,6 +398,11 @@ public partial class LobbyScreen : Control
         }
 
         _config.Slots[slotIndex].HeroClass = heroClass;
+        if (slotIndex == _config.LocalSlot)
+        {
+            _config.Slots[slotIndex].ClothingColors = _heroAppearanceStore.GetColors(heroClass);
+        }
+
         RefreshAllUi();
 
         if (slotIndex == _config.LocalSlot)
@@ -400,6 +418,7 @@ public partial class LobbyScreen : Control
         MatchConfig snapshot = _config.Clone();
         snapshot.LocalPlayer.DisplayName = MatchConfig.SanitizeDisplayName(_displayNameInput?.Text ?? snapshot.LocalPlayer.DisplayName);
         snapshot.LocalPlayer.Occupied = true;
+        snapshot.LocalPlayer.ClothingColors = _heroAppearanceStore.GetColors(snapshot.LocalPlayer.HeroClass);
         snapshot.Seed = MatchConfig.GenerateRandomSeed();
         return snapshot;
     }
@@ -549,6 +568,13 @@ public partial class LobbyScreen : Control
         _startQuestButton.CustomMinimumSize = new Vector2(240, 46);
         _startQuestButton.Pressed += OnStartQuestPressed;
         bottomBar.AddChild(_startQuestButton);
+
+        // Full-screen hero clothing color customization overlay
+        _clothingCustomizer = new HeroClothingCustomizerPanel();
+        _clothingCustomizer.SetAppearanceStore(_heroAppearanceStore);
+        _clothingCustomizer.ColorsChanged += OnLocalClothingColorsChanged;
+        _clothingCustomizer.SelectHeroRequested += hero => TrySelectHero(_config.LocalSlot, hero);
+        AddChild(_clothingCustomizer);
     }
 
     private Control BuildPlayerIdentityPanel()
@@ -993,11 +1019,26 @@ public partial class LobbyScreen : Control
         abilityLbl.AddThemeColorOverride("font_color", TextMuted);
         vbox.AddChild(abilityLbl);
 
+        HBoxContainer cardBtnRow = new();
+        cardBtnRow.AddThemeConstantOverride("separation", 8);
+        vbox.AddChild(cardBtnRow);
+
         Button selectBtn = CreateStyledButton($"PICK {profile.DisplayName.ToUpperInvariant()}");
         selectBtn.CustomMinimumSize = new Vector2(0, 36);
+        selectBtn.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         HeroClass capturedClass = profile.HeroClass;
         selectBtn.Pressed += () => TrySelectHero(_config.LocalSlot, capturedClass);
-        vbox.AddChild(selectBtn);
+        cardBtnRow.AddChild(selectBtn);
+
+        Button customizeBtn = CreateStyledButton("CUSTOMIZE");
+        customizeBtn.CustomMinimumSize = new Vector2(108, 36);
+        customizeBtn.AddThemeFontSizeOverride("font_size", 13);
+        customizeBtn.TooltipText = $"Customize {profile.DisplayName}'s clothing colors";
+        customizeBtn.Pressed += () =>
+        {
+            _clothingCustomizer?.OpenForHero(capturedClass, isAlreadySelected: _config.LocalPlayer.HeroClass == capturedClass);
+        };
+        cardBtnRow.AddChild(customizeBtn);
 
         _heroCards[profile.HeroClass] = new HeroCardWidgets
         {
@@ -1378,10 +1419,21 @@ public partial class LobbyScreen : Control
         StartMatchRequested?.Invoke(match);
     }
 
+    private void OnLocalClothingColorsChanged(HeroClass heroClass, HeroClothingColors colors)
+    {
+        if (_config.LocalPlayer.HeroClass != heroClass)
+        {
+            return;
+        }
+
+        _config.LocalPlayer.ClothingColors = colors;
+        EmitLocalPlayerChanged();
+    }
+
     private void EmitLocalPlayerChanged()
     {
         PlayerSlotConfig local = _config.LocalPlayer;
-        LocalPlayerChanged?.Invoke(local.DisplayName, local.HeroClass, local.Ready);
+        LocalPlayerChanged?.Invoke(local.DisplayName, local.HeroClass, local.Ready, local.ClothingColors);
     }
 
     private static Label MakeStatLabel(string name, int value)

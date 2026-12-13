@@ -47,6 +47,7 @@ public sealed class LobbyNetSession : IDisposable
 
     private string _pendingClientName = MatchConfig.DefaultPlayerName;
     private HeroClass _pendingClientHero = HeroClass.Grokk;
+    private HeroClothingColors _pendingClientClothingColors = HeroClothingColors.Default;
     private readonly ulong _localClientSessionToken = NetProtocol.GenerateSessionToken();
     public StatBoostLoadout LocalMultiplayerStatBoosts { get; } = new();
     private bool _hasJoinedLobbyAsClient;
@@ -95,7 +96,8 @@ public sealed class LobbyNetSession : IDisposable
         int port,
         out string error,
         GameDifficulty difficulty = GameplaySettingsStore.DefaultDifficulty,
-        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate)
+        float customSpawnRate = GameplaySettingsStore.DefaultCustomSpawnRate,
+        HeroClothingColors? hostClothingColors = null)
     {
         LeaveLobby(disconnectTransport: true);
 
@@ -125,7 +127,8 @@ public sealed class LobbyNetSession : IDisposable
             heroClass: hostHero,
             ready: true,
             isNpc: false,
-            statBoosts: LocalMultiplayerStatBoosts);
+            statBoosts: LocalMultiplayerStatBoosts,
+            clothingColors: hostClothingColors);
 
         LobbyStateChanged?.Invoke(_config.Clone());
         StartUpnpDiscovery(port);
@@ -136,7 +139,8 @@ public sealed class LobbyNetSession : IDisposable
         string joinCodeOrAddress,
         string displayName,
         HeroClass preferredHero,
-        out string error)
+        out string error,
+        HeroClothingColors? preferredClothingColors = null)
     {
         LeaveLobby(disconnectTransport: true);
 
@@ -148,6 +152,7 @@ public sealed class LobbyNetSession : IDisposable
 
         _pendingClientName = MatchConfig.SanitizeDisplayName(displayName);
         _pendingClientHero = preferredHero;
+        _pendingClientClothingColors = preferredClothingColors ?? HeroClothingColors.Default;
         IsMatchStarted = false;
         _hasJoinedLobbyAsClient = false;
 
@@ -169,9 +174,14 @@ public sealed class LobbyNetSession : IDisposable
         return true;
     }
 
-    public void UpdateLocalPlayer(string displayName, HeroClass heroClass, bool ready)
+    public void UpdateLocalPlayer(
+        string displayName,
+        HeroClass heroClass,
+        bool ready,
+        HeroClothingColors? clothingColors = null)
     {
         string sanitized = MatchConfig.SanitizeDisplayName(displayName);
+        HeroClothingColors colors = clothingColors ?? HeroClothingColors.Default;
 
         if (IsHost)
         {
@@ -180,6 +190,7 @@ public sealed class LobbyNetSession : IDisposable
             hostSlot.DisplayName = sanitized;
             hostSlot.Ready = ready;
             hostSlot.HeroClass = heroClass;
+            hostSlot.ClothingColors = colors;
 
             BroadcastLobbyState();
             LobbyStateChanged?.Invoke(_config.Clone());
@@ -190,10 +201,11 @@ public sealed class LobbyNetSession : IDisposable
         {
             _pendingClientName = sanitized;
             _pendingClientHero = heroClass;
+            _pendingClientClothingColors = colors;
 
             if (_transport.State == NetTransportState.Connected)
             {
-                byte[] packet = NetProtocol.WriteLobbyPlayerUpdate(sanitized, heroClass, ready);
+                byte[] packet = NetProtocol.WriteLobbyPlayerUpdate(sanitized, heroClass, ready, colors);
                 _transport.SendReliable(INetTransport.HostPeerId, packet);
             }
         }
@@ -549,7 +561,8 @@ public sealed class LobbyNetSession : IDisposable
             _pendingClientName,
             _pendingClientHero,
             _localClientSessionToken,
-            LocalMultiplayerStatBoosts);
+            LocalMultiplayerStatBoosts,
+            _pendingClientClothingColors);
         _transport.SendReliable(INetTransport.HostPeerId, hello);
     }
 
@@ -638,7 +651,8 @@ public sealed class LobbyNetSession : IDisposable
             out string displayName,
             out HeroClass preferredHero,
             out ulong clientSessionToken,
-            out StatBoostLoadout clientStatBoosts))
+            out StatBoostLoadout clientStatBoosts,
+            out HeroClothingColors clientClothingColors))
         {
             RejectPeer(senderPeerId, "Malformed lobby handshake.");
             return;
@@ -681,7 +695,8 @@ public sealed class LobbyNetSession : IDisposable
             heroClass: assignedHero,
             ready: false,
             isNpc: false,
-            statBoosts: clientStatBoosts);
+            statBoosts: clientStatBoosts,
+            clothingColors: clientClothingColors);
 
         BroadcastLobbyState();
         LobbyStateChanged?.Invoke(_config.Clone());
@@ -694,7 +709,12 @@ public sealed class LobbyNetSession : IDisposable
             return;
         }
 
-        if (!NetProtocol.TryReadLobbyPlayerUpdate(data, out string displayName, out HeroClass heroClass, out bool ready))
+        if (!NetProtocol.TryReadLobbyPlayerUpdate(
+            data,
+            out string displayName,
+            out HeroClass heroClass,
+            out bool ready,
+            out HeroClothingColors clothingColors))
         {
             return;
         }
@@ -702,8 +722,8 @@ public sealed class LobbyNetSession : IDisposable
         PlayerSlotConfig slotCfg = _config.Slots[slot];
         slotCfg.DisplayName = MatchConfig.SanitizeDisplayName(displayName);
         slotCfg.Ready = ready;
-
         slotCfg.HeroClass = heroClass;
+        slotCfg.ClothingColors = clothingColors;
 
         BroadcastLobbyState();
         LobbyStateChanged?.Invoke(_config.Clone());

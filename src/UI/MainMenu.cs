@@ -31,6 +31,7 @@ public partial class MainMenu : Control
     public KeybindStore KeybindStore { get; private set; } = new();
     public DisplaySettingsStore DisplaySettingsStore { get; private set; } = new();
     public GameplaySettingsStore GameplaySettingsStore { get; private set; } = new();
+    public HeroAppearanceStore HeroAppearanceStore { get; private set; } = new();
 
     private enum OptionsTab : byte
     {
@@ -81,6 +82,7 @@ public partial class MainMenu : Control
     }
 
     private HeroClass _selectedSoloHero = HeroClass.Grokk;
+    private HeroClothingCustomizerPanel? _soloColorCustomizer;
     private readonly Dictionary<HeroClass, PanelContainer> _soloHeroCards = new();
     private readonly Dictionary<HeroClass, Button> _soloHeroButtons = new();
 
@@ -104,6 +106,7 @@ public partial class MainMenu : Control
         KeybindStore.Load();
         DisplaySettingsStore.Load();
         GameplaySettingsStore.Load();
+        HeroAppearanceStore.Load();
         KeybindStore.Changed += OnKeybindsChanged;
         GameplaySettingsStore.Changed += OnGameplaySettingsChanged;
         BuildUi();
@@ -203,6 +206,13 @@ public partial class MainMenu : Control
         GameplaySettingsStore = store;
         GameplaySettingsStore.Changed += OnGameplaySettingsChanged;
         RefreshDifficultyUi();
+    }
+
+    public void SetHeroAppearanceStore(HeroAppearanceStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        HeroAppearanceStore = store;
+        _soloColorCustomizer?.SetAppearanceStore(store);
     }
 
     public void RefreshHighScores(HighScoreStore? store = null)
@@ -421,6 +431,16 @@ public partial class MainMenu : Control
             versionLabel.AddThemeColorOverride("font_color", TextParchment);
             footerRow.AddChild(versionLabel);
         }
+
+        // Full-screen hero clothing color customization overlay
+        _soloColorCustomizer = new HeroClothingCustomizerPanel();
+        _soloColorCustomizer.SetAppearanceStore(HeroAppearanceStore);
+        _soloColorCustomizer.SelectHeroRequested += hero =>
+        {
+            _selectedSoloHero = hero;
+            UpdateSoloHeroCardHighlights();
+        };
+        AddChild(_soloColorCustomizer);
     }
 
     private static string GetGameVersionText()
@@ -634,15 +654,30 @@ public partial class MainMenu : Control
         abilityLbl.AddThemeColorOverride("font_color", TextMuted);
         vbox.AddChild(abilityLbl);
 
+        HBoxContainer cardBtnRow = new();
+        cardBtnRow.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(cardBtnRow);
+
         Button selectBtn = CreateStyledButton($"SELECT {profile.DisplayName.ToUpperInvariant()}");
         selectBtn.CustomMinimumSize = new Vector2(0, 36);
+        selectBtn.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         HeroClass capturedClass = profile.HeroClass;
         selectBtn.Pressed += () =>
         {
             _selectedSoloHero = capturedClass;
             UpdateSoloHeroCardHighlights();
         };
-        vbox.AddChild(selectBtn);
+        cardBtnRow.AddChild(selectBtn);
+
+        Button customizeBtn = CreateStyledButton("CUSTOMIZE");
+        customizeBtn.CustomMinimumSize = new Vector2(92, 36);
+        customizeBtn.AddThemeFontSizeOverride("font_size", 12);
+        customizeBtn.TooltipText = $"Customize {profile.DisplayName}'s clothing colors";
+        customizeBtn.Pressed += () =>
+        {
+            _soloColorCustomizer?.OpenForHero(capturedClass, isAlreadySelected: _selectedSoloHero == capturedClass);
+        };
+        cardBtnRow.AddChild(customizeBtn);
 
         _soloHeroCards[profile.HeroClass] = card;
         _soloHeroButtons[profile.HeroClass] = selectBtn;
@@ -1417,7 +1452,8 @@ public partial class MainMenu : Control
             displayName,
             _selectedSoloHero,
             difficulty: GameplaySettingsStore.Difficulty,
-            customSpawnRate: GameplaySettingsStore.CustomSpawnRate);
+            customSpawnRate: GameplaySettingsStore.CustomSpawnRate,
+            clothingColors: HeroAppearanceStore.GetColors(_selectedSoloHero));
         StartMatchRequested?.Invoke(config);
     }
 
@@ -1439,7 +1475,8 @@ public partial class MainMenu : Control
             displayName,
             _selectedSoloHero,
             difficulty: GameplaySettingsStore.Difficulty,
-            customSpawnRate: GameplaySettingsStore.CustomSpawnRate);
+            customSpawnRate: GameplaySettingsStore.CustomSpawnRate,
+            clothingColors: HeroAppearanceStore.GetColors(_selectedSoloHero));
         DebugJumpToLevelRequested?.Invoke(config, clampedLevel);
     }
 

@@ -48,6 +48,7 @@ public partial class GameRoot : Node3D
     public DisplaySettingsStore DisplaySettings { get; } = new();
     public GameplaySettingsStore GameplaySettings { get; } = new();
     public StatBoostStore StatBoosts { get; } = new();
+    public HeroAppearanceStore HeroAppearance { get; } = new();
     public MainMenu? MainMenu { get; private set; }
     public LobbyScreen? LobbyScreen { get; private set; }
     public GameOverScreen? GameOverScreen { get; private set; }
@@ -303,6 +304,7 @@ public partial class GameRoot : Node3D
         DisplaySettings.ApplyToWindow();
         DisplaySettings.MultiplayerNameplatesChanged += SyncHeroNameplates;
         GameplaySettings.Load();
+        HeroAppearance.Load();
         InputGatherer = new InputGatherer(Keybinds);
 
         Camera = new SharedCamera
@@ -342,11 +344,13 @@ public partial class GameRoot : Node3D
         MainMenu.SetKeybindStore(Keybinds);
         MainMenu.SetDisplaySettingsStore(DisplaySettings);
         MainMenu.SetGameplaySettingsStore(GameplaySettings);
+        MainMenu.SetHeroAppearanceStore(HeroAppearance);
 
         LobbyScreen = InstantiateSceneOrDefault<LobbyScreen>("res://scenes/UI/LobbyScreen.tscn");
         LobbyScreen.Name = "LobbyScreen";
         LobbyScreen.Visible = false;
         _menuLayer.AddChild(LobbyScreen);
+        LobbyScreen.SetHeroAppearanceStore(HeroAppearance);
 
         GameOverScreen = InstantiateSceneOrDefault<GameOverScreen>("res://scenes/UI/GameOverScreen.tscn");
         GameOverScreen.Name = "GameOverScreen";
@@ -782,7 +786,8 @@ public partial class GameRoot : Node3D
                 port: MatchConfig.DefaultPort,
                 out string error,
                 difficulty: current.Difficulty,
-                customSpawnRate: current.CustomSpawnRate))
+                customSpawnRate: current.CustomSpawnRate,
+                hostClothingColors: local.ClothingColors))
         {
             LobbyScreen.SetHostServerReady(false);
             LobbyScreen.SetHostFallbackInfo(
@@ -826,14 +831,14 @@ public partial class GameRoot : Node3D
         LobbySession.LocalMultiplayerStatBoosts.CopyFrom(StatBoosts.Multiplayer);
         MatchConfig current = LobbyScreen.BuildMatchConfig();
         PlayerSlotConfig local = current.LocalPlayer;
-        LobbySession.JoinLobby(joinCodeOrAddress, local.DisplayName, local.HeroClass, out _);
+        LobbySession.JoinLobby(joinCodeOrAddress, local.DisplayName, local.HeroClass, out _, local.ClothingColors);
     }
 
-    private void OnLobbyLocalPlayerChanged(string displayName, HeroClass heroClass, bool ready)
+    private void OnLobbyLocalPlayerChanged(string displayName, HeroClass heroClass, bool ready, HeroClothingColors clothingColors)
     {
         if (LobbySession is { IsActive: true })
         {
-            LobbySession.UpdateLocalPlayer(displayName, heroClass, ready);
+            LobbySession.UpdateLocalPlayer(displayName, heroClass, ready, clothingColors);
         }
     }
 
@@ -1057,6 +1062,8 @@ public partial class GameRoot : Node3D
             HeroController? controller = _heroControllers[slot];
             if (controller != null)
             {
+                PlayerSlotConfig slotCfg = _activeMatchConfig.Slots[slot];
+                controller.SetClothingColors(slotCfg.Occupied ? slotCfg.ClothingColors : HeroClothingColors.Default);
                 controller.Visible = hero.IsActive;
                 controller.SyncFromSimulation(hero, alpha: 1.0f, delta: 0.0f);
             }
@@ -2370,6 +2377,8 @@ public partial class GameRoot : Node3D
             HeroController? controller = _heroControllers[slot];
             if (controller != null)
             {
+                PlayerSlotConfig slotCfg = _activeMatchConfig.Slots[slot];
+                controller.SetClothingColors(slotCfg.Occupied ? slotCfg.ClothingColors : HeroClothingColors.Default);
                 controller.Visible = hero.IsActive;
                 controller.SyncFromSimulation(hero, alpha: 1.0f, delta: 0.0f);
             }
@@ -2447,6 +2456,12 @@ public partial class GameRoot : Node3D
         {
             _playerNames[i] = roster[i].Occupied ? roster[i].DisplayName : string.Empty;
             Simulation?.SetHeroIsNpc(i, roster[i].Occupied && roster[i].IsNpc);
+            HeroClothingColors slotColors = roster[i].Occupied ? roster[i].ClothingColors : HeroClothingColors.Default;
+            if (_activeMatchConfig != null && i < _activeMatchConfig.Slots.Length)
+            {
+                _activeMatchConfig.Slots[i].ClothingColors = slotColors;
+            }
+            _heroControllers[i]?.SetClothingColors(slotColors);
         }
 
         Hud?.SetPlayerNames(_playerNames);

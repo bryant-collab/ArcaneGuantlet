@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using ArcaneGuantlet.Core;
 using Godot;
 
 namespace ArcaneGuantlet.Entities;
@@ -27,8 +28,32 @@ public readonly struct HeroWeaponAttachment
 public partial class Hero3DActor : Node3D
 {
     private const float ReferenceModelHeight = 1.90f;
+    private const string ClothingRecolorShaderPath = "res://assets/shaders/hero_clothing_recolor.gdshader";
+
+    private static readonly StringName ParamAlbedoTexture = new("albedo_texture");
+    private static readonly StringName ParamClothingMaskTexture = new("clothing_mask_texture");
+    private static readonly StringName ParamMetallicRoughnessTexture = new("metallic_roughness_texture");
+    private static readonly StringName ParamNormalTexture = new("normal_texture");
+    private static readonly StringName ParamHasMetallicRoughnessTexture = new("has_metallic_roughness_texture");
+    private static readonly StringName ParamHasNormalTexture = new("has_normal_texture");
+    private static readonly StringName ParamMetallicFactor = new("metallic_factor");
+    private static readonly StringName ParamRoughnessFactor = new("roughness_factor");
+    private static readonly StringName ParamRoughnessFloor = new("roughness_floor");
+    private static readonly StringName ParamNormalScale = new("normal_scale");
+    private static readonly StringName ParamAlbedoTint = new("albedo_tint");
+    private static readonly StringName ParamAlphaMult = new("alpha_mult");
+    private static readonly StringName ParamPrimaryColor = new("primary_color");
+    private static readonly StringName ParamPrimaryStrength = new("primary_strength");
+    private static readonly StringName ParamPrimaryBaseLuma = new("primary_base_luma");
+    private static readonly StringName ParamSecondaryColor = new("secondary_color");
+    private static readonly StringName ParamSecondaryStrength = new("secondary_strength");
+    private static readonly StringName ParamSecondaryBaseLuma = new("secondary_base_luma");
+    private static readonly StringName ParamEmissionColor = new("emission_color");
+    private static readonly StringName ParamEmissionEnergy = new("emission_energy");
 
     private static readonly Dictionary<string, PackedScene?> SceneCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Texture2D?> MaskTextureCache = new(StringComparer.OrdinalIgnoreCase);
+    private static Shader? _cachedClothingShader;
     private static CylinderMesh? _sharedShadowMesh;
     private static StandardMaterial3D? _sharedShadowMaterial;
     private static TorusMesh? _sharedPlayerRingMesh;
@@ -74,13 +99,17 @@ public partial class Hero3DActor : Node3D
     private float _venomAmount;
     private Color _rimColor = Colors.White;
     private float _rimAmount;
+    private HeroClothingColors _clothingColors = HeroClothingColors.Default;
+    private float _primaryClothingBaseLuma = 0.30f;
+    private float _secondaryClothingBaseLuma = 0.30f;
     private bool _materialsDirty = true;
 
     public bool HasLoadedModel => _primaryModelRoot != null;
 
     private sealed class MaterialEntry
     {
-        public required StandardMaterial3D Material { get; init; }
+        public StandardMaterial3D? StandardMaterial { get; init; }
+        public ShaderMaterial? ClothingShaderMaterial { get; init; }
         public required Color BaseAlbedo { get; init; }
         public required Color BaseEmission { get; init; }
         public required float BaseEmissionEnergy { get; init; }
@@ -123,7 +152,11 @@ public partial class Hero3DActor : Node3D
         IReadOnlyList<HeroWeaponAttachment>? weapons = null,
         string[]? preferredIdleAnims = null,
         string[]? preferredMoveAnims = null,
-        string[]? preferredAttackAnims = null)
+        string[]? preferredAttackAnims = null,
+        string? clothingMaskPath = null,
+        float primaryClothingBaseLuma = 0.30f,
+        float secondaryClothingBaseLuma = 0.30f,
+        HeroClothingColors? clothingColors = null)
     {
         ClearLoadedModels();
 
@@ -141,6 +174,9 @@ public partial class Hero3DActor : Node3D
         _flightBobTime = 0.0f;
         _hasYaw = false;
         _currentYaw = 0.0f;
+        _primaryClothingBaseLuma = MathF.Max(0.08f, primaryClothingBaseLuma);
+        _secondaryClothingBaseLuma = MathF.Max(0.08f, secondaryClothingBaseLuma);
+        _clothingColors = clothingColors ?? HeroClothingColors.Default;
 
         EnsureGroundElements(playerRingColor);
 
@@ -157,7 +193,8 @@ public partial class Hero3DActor : Node3D
         }
 
         _modelPivot.AddChild(_primaryModelRoot);
-        CollectAndPrepareMaterials(_primaryModelRoot, isStoneForm: false);
+        Texture2D? clothingMask = LoadMaskTexture(clothingMaskPath);
+        CollectAndPrepareMaterials(_primaryModelRoot, isStoneForm: false, clothingMask: clothingMask);
 
         _animPlayer = FindFirstChildOfType<AnimationPlayer>(_primaryModelRoot);
         ResolveAnimations(_animPlayer, preferredIdleAnims, preferredMoveAnims, preferredAttackAnims);
@@ -414,6 +451,15 @@ public partial class Hero3DActor : Node3D
         }
     }
 
+    public void SetClothingColors(HeroClothingColors colors)
+    {
+        if (_clothingColors != colors)
+        {
+            _clothingColors = colors;
+            _materialsDirty = true;
+        }
+    }
+
     private void ApplyPivotTransform()
     {
         if (_modelPivot == null)
@@ -612,7 +658,7 @@ public partial class Hero3DActor : Node3D
         return -1;
     }
 
-    private void CollectAndPrepareMaterials(Node root, bool isStoneForm)
+    private void CollectAndPrepareMaterials(Node root, bool isStoneForm, Texture2D? clothingMask = null)
     {
         if (root is MeshInstance3D meshInstance)
         {
@@ -625,27 +671,74 @@ public partial class Hero3DActor : Node3D
                 Material? mat = meshInstance.GetActiveMaterial(s);
                 if (mat is StandardMaterial3D std)
                 {
-                    var unique = (StandardMaterial3D)std.Duplicate();
-                    // Keep stylized PBR slightly matte so torchlight doesn't make characters look plastic.
-                    unique.Roughness = MathF.Max(unique.Roughness, isStoneForm ? 0.80f : 0.56f);
-                    meshInstance.SetSurfaceOverrideMaterial(s, unique);
+                    float roughnessFloor = isStoneForm ? 0.80f : 0.56f;
+                    Shader? recolorShader = (!isStoneForm && clothingMask != null) ? GetClothingRecolorShader() : null;
 
-                    _materials.Add(new MaterialEntry
+                    if (recolorShader != null && clothingMask != null && std.AlbedoTexture != null)
                     {
-                        Material = unique,
-                        BaseAlbedo = unique.AlbedoColor,
-                        BaseEmission = unique.Emission,
-                        BaseEmissionEnergy = unique.EmissionEnabled ? unique.EmissionEnergyMultiplier : 0.0f,
-                        BaseTransparency = unique.Transparency,
-                        IsStoneForm = isStoneForm,
-                    });
+                        var shaderMat = new ShaderMaterial
+                        {
+                            Shader = recolorShader,
+                        };
+                        shaderMat.SetShaderParameter(ParamAlbedoTexture, std.AlbedoTexture);
+                        shaderMat.SetShaderParameter(ParamClothingMaskTexture, clothingMask);
+
+                        Texture2D? ormTex = std.RoughnessTexture ?? std.MetallicTexture;
+                        shaderMat.SetShaderParameter(ParamHasMetallicRoughnessTexture, ormTex != null);
+                        if (ormTex != null)
+                        {
+                            shaderMat.SetShaderParameter(ParamMetallicRoughnessTexture, ormTex);
+                        }
+
+                        bool hasNormal = std.NormalEnabled && std.NormalTexture != null;
+                        shaderMat.SetShaderParameter(ParamHasNormalTexture, hasNormal);
+                        if (hasNormal && std.NormalTexture != null)
+                        {
+                            shaderMat.SetShaderParameter(ParamNormalTexture, std.NormalTexture);
+                        }
+
+                        shaderMat.SetShaderParameter(ParamMetallicFactor, std.Metallic);
+                        shaderMat.SetShaderParameter(ParamRoughnessFactor, std.Roughness);
+                        shaderMat.SetShaderParameter(ParamRoughnessFloor, roughnessFloor);
+                        shaderMat.SetShaderParameter(ParamNormalScale, std.NormalScale);
+                        shaderMat.SetShaderParameter(ParamPrimaryBaseLuma, _primaryClothingBaseLuma);
+                        shaderMat.SetShaderParameter(ParamSecondaryBaseLuma, _secondaryClothingBaseLuma);
+
+                        meshInstance.SetSurfaceOverrideMaterial(s, shaderMat);
+                        _materials.Add(new MaterialEntry
+                        {
+                            ClothingShaderMaterial = shaderMat,
+                            BaseAlbedo = std.AlbedoColor,
+                            BaseEmission = std.Emission,
+                            BaseEmissionEnergy = std.EmissionEnabled ? std.EmissionEnergyMultiplier : 0.0f,
+                            BaseTransparency = std.Transparency,
+                            IsStoneForm = isStoneForm,
+                        });
+                    }
+                    else
+                    {
+                        var unique = (StandardMaterial3D)std.Duplicate();
+                        // Keep stylized PBR slightly matte so torchlight doesn't make characters look plastic.
+                        unique.Roughness = MathF.Max(unique.Roughness, roughnessFloor);
+                        meshInstance.SetSurfaceOverrideMaterial(s, unique);
+
+                        _materials.Add(new MaterialEntry
+                        {
+                            StandardMaterial = unique,
+                            BaseAlbedo = unique.AlbedoColor,
+                            BaseEmission = unique.Emission,
+                            BaseEmissionEnergy = unique.EmissionEnabled ? unique.EmissionEnergyMultiplier : 0.0f,
+                            BaseTransparency = unique.Transparency,
+                            IsStoneForm = isStoneForm,
+                        });
+                    }
                 }
             }
         }
 
         foreach (Node child in root.GetChildren())
         {
-            CollectAndPrepareMaterials(child, isStoneForm);
+            CollectAndPrepareMaterials(child, isStoneForm, clothingMask);
         }
     }
 
@@ -669,19 +762,12 @@ public partial class Hero3DActor : Node3D
         for (int i = 0; i < _materials.Count; i++)
         {
             MaterialEntry entry = _materials[i];
-            StandardMaterial3D mat = entry.Material;
 
             Color albedo = entry.BaseAlbedo;
             if (_shadowstepAmount > 0.01f)
             {
                 albedo = albedo.Lerp(new Color(0.18f, 0.28f, 0.24f, 1.0f), _shadowstepAmount * 0.55f);
             }
-
-            albedo.A = alpha;
-            mat.AlbedoColor = albedo;
-            mat.Transparency = isGhostly
-                ? BaseMaterial3D.TransparencyEnum.Alpha
-                : entry.BaseTransparency;
 
             Color emission = entry.BaseEmission;
             float emissionEnergy = entry.BaseEmissionEnergy;
@@ -723,10 +809,82 @@ public partial class Hero3DActor : Node3D
                 emissionEnergy = MathF.Max(emissionEnergy, flashNorm * 1.85f);
             }
 
-            mat.EmissionEnabled = emissionEnergy > 0.005f;
-            mat.Emission = emission;
-            mat.EmissionEnergyMultiplier = emissionEnergy;
+            if (entry.ClothingShaderMaterial != null)
+            {
+                ShaderMaterial sm = entry.ClothingShaderMaterial;
+                sm.SetShaderParameter(ParamAlbedoTint, new Color(albedo.R, albedo.G, albedo.B, 1.0f));
+                sm.SetShaderParameter(ParamAlphaMult, alpha);
+                sm.SetShaderParameter(ParamPrimaryColor, _clothingColors.PrimaryColor);
+                sm.SetShaderParameter(ParamPrimaryStrength, _clothingColors.UseCustomPrimary ? 1.0f : 0.0f);
+                sm.SetShaderParameter(ParamSecondaryColor, _clothingColors.SecondaryColor);
+                sm.SetShaderParameter(ParamSecondaryStrength, _clothingColors.UseCustomSecondary ? 1.0f : 0.0f);
+                sm.SetShaderParameter(ParamEmissionColor, emission);
+                sm.SetShaderParameter(ParamEmissionEnergy, emissionEnergy > 0.005f ? emissionEnergy : 0.0f);
+            }
+            else if (entry.StandardMaterial != null)
+            {
+                StandardMaterial3D mat = entry.StandardMaterial;
+                albedo.A = alpha;
+                mat.AlbedoColor = albedo;
+                mat.Transparency = isGhostly
+                    ? BaseMaterial3D.TransparencyEnum.Alpha
+                    : entry.BaseTransparency;
+
+                mat.EmissionEnabled = emissionEnergy > 0.005f;
+                mat.Emission = emission;
+                mat.EmissionEnergyMultiplier = emissionEnergy;
+            }
         }
+    }
+
+    private static Shader? GetClothingRecolorShader()
+    {
+        if (_cachedClothingShader != null)
+        {
+            return _cachedClothingShader;
+        }
+
+        if (ResourceLoader.Exists(ClothingRecolorShaderPath))
+        {
+            _cachedClothingShader = ResourceLoader.Load<Shader>(ClothingRecolorShaderPath);
+        }
+
+        return _cachedClothingShader;
+    }
+
+    private static Texture2D? LoadMaskTexture(string? resPath)
+    {
+        if (string.IsNullOrEmpty(resPath))
+        {
+            return null;
+        }
+
+        if (MaskTextureCache.TryGetValue(resPath, out Texture2D? cached))
+        {
+            return cached;
+        }
+
+        Texture2D? tex = null;
+        if (ResourceLoader.Exists(resPath))
+        {
+            tex = ResourceLoader.Load<Texture2D>(resPath);
+        }
+
+        if (tex == null)
+        {
+            string globalPath = ProjectSettings.GlobalizePath(resPath);
+            if (System.IO.File.Exists(globalPath))
+            {
+                var img = new Image();
+                if (img.Load(globalPath) == Error.Ok)
+                {
+                    tex = ImageTexture.CreateFromImage(img);
+                }
+            }
+        }
+
+        MaskTextureCache[resPath] = tex;
+        return tex;
     }
 
     private void EnsureGroundElements(Color? playerRingColor)

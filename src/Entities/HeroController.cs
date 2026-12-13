@@ -54,6 +54,7 @@ public partial class HeroController : Node3D
     private bool _nameplateVisible;
 
     private HeroProfile _profile = HeroData.Grokk;
+    private HeroClothingColors _clothingColors = HeroClothingColors.Default;
     private bool _initialized;
     private CardinalDirection _facing = CardinalDirection.East;
     private Vector2 _lastAimDirection = Vector2.Right;
@@ -125,7 +126,7 @@ public partial class HeroController : Node3D
     /// <summary>
     /// Initializes this controller for a player slot and hero class.
     /// </summary>
-    public void Initialize(int slotIndex, HeroClass heroClass)
+    public void Initialize(int slotIndex, HeroClass heroClass, HeroClothingColors? clothingColors = null)
     {
         SlotIndex = slotIndex;
 
@@ -149,7 +150,7 @@ public partial class HeroController : Node3D
             _initialized = true;
         }
 
-        ConfigureHeroClass(heroClass);
+        ConfigureHeroClass(heroClass, clothingColors);
         RefreshNameplate();
     }
 
@@ -164,12 +165,16 @@ public partial class HeroController : Node3D
     }
 
     /// <summary>
-    /// Applies a hero class's 3D model, weapons, scale, ring color, companion imp, and slash arc visuals.
+    /// Applies a hero class's 3D model, weapons, scale, ring color, clothing colors, companion imp, and slash arc visuals.
     /// </summary>
-    public void ConfigureHeroClass(HeroClass heroClass)
+    public void ConfigureHeroClass(HeroClass heroClass, HeroClothingColors? clothingColors = null)
     {
         HeroClass = heroClass;
         _profile = HeroData.GetProfile(heroClass);
+        if (clothingColors.HasValue)
+        {
+            _clothingColors = clothingColors.Value;
+        }
         Name = $"HeroSlot{SlotIndex}_{_profile.DisplayName}";
 
         _facing = CardinalDirection.East;
@@ -187,7 +192,11 @@ public partial class HeroController : Node3D
                 weapons: _profile.Weapons,
                 preferredIdleAnims: _profile.PreferredIdleAnims,
                 preferredMoveAnims: _profile.PreferredMoveAnims,
-                preferredAttackAnims: _profile.PreferredAttackAnims);
+                preferredAttackAnims: _profile.PreferredAttackAnims,
+                clothingMaskPath: _profile.ClothingMaskPath,
+                primaryClothingBaseLuma: _profile.PrimaryClothingBaseLuma,
+                secondaryClothingBaseLuma: _profile.SecondaryClothingBaseLuma,
+                clothingColors: _clothingColors);
             Body3DActor.Visible = loaded;
         }
 
@@ -202,6 +211,12 @@ public partial class HeroController : Node3D
         _wasStoneForm = false;
         ClearStonePebbles();
         ClearFairyDust();
+    }
+
+    public void SetClothingColors(HeroClothingColors colors)
+    {
+        _clothingColors = colors;
+        Body3DActor?.SetClothingColors(colors);
     }
 
     /// <summary>
