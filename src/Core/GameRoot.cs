@@ -122,7 +122,6 @@ public partial class GameRoot : Node3D
     private Shader? _smokePuffShader;
     private uint _vfxCounter;
 
-    private Texture2D? _impTurretTexture;
     private Texture2D? _soulVialTexture;
     private Texture2D? _blackVialTexture;
     private Texture2D? _goldHoardTexture;
@@ -196,7 +195,7 @@ public partial class GameRoot : Node3D
     private sealed class TurretVisualEntry
     {
         public required Node3D Root { get; init; }
-        public required BillboardActor Actor { get; init; }
+        public required Hero3DActor Actor { get; init; }
         public float BobTime { get; set; }
     }
 
@@ -254,7 +253,6 @@ public partial class GameRoot : Node3D
         _impactSpriteShader = ResourceLoader.Load<Shader>(ImpactSpriteShaderPath);
         _smokePuffShader = ResourceLoader.Load<Shader>(SmokePuffShaderPath);
 
-        _impTurretTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/heroes/malachar_imp.png");
         _soulVialTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/soul_vial.png");
         _blackVialTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/black_vial.png");
         _goldHoardTexture = ResourceLoader.Load<Texture2D>("res://assets/sprites/items/gold_hoard.png");
@@ -3272,8 +3270,15 @@ public partial class GameRoot : Node3D
 
             entry.Root.Position = new Vector3(turret.Position.X, 0.0f, turret.Position.Y);
             entry.BobTime = (entry.BobTime + MathF.Max(0.0f, delta) * 4.2f) % Mathf.Tau;
-            entry.Actor.UpdateWalkAnimation(entry.BobTime, isMoving: false, delta);
-            entry.Actor.SetFacingFromX(turret.FacingDirection.X);
+            entry.Actor.SetFacingDirection(turret.FacingDirection, delta);
+            entry.Actor.UpdateAnimationState(
+                isMoving: false,
+                isAttacking: false,
+                isStoneForm: false,
+                attackPoseTimer: 0.0f,
+                hoverHeightUnits: 0.24f,
+                delta: delta,
+                isBloodrage: false);
         }
 
         _staleTurretIds.Clear();
@@ -3331,17 +3336,21 @@ public partial class GameRoot : Node3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         });
 
-        var actor = new BillboardActor
+        var actor = new Hero3DActor
         {
-            Name = "ImpTurretBillboard",
+            Name = "ImpTurret3D",
             Position = new Vector3(0.0f, 0.08f, 0.0f),
         };
         root.AddChild(actor);
         actor.Initialize(
-            texture: _impTurretTexture,
+            modelPath: "res://assets/models/heroes/malachar_imp.glb",
             heightUnits: 1.15f,
             shadowRadius: 0.45f,
-            playerRingColor: new Color(1.00f, 0.64f, 0.16f, 0.88f));
+            playerRingColor: new Color(1.00f, 0.64f, 0.16f, 0.88f),
+            isAlwaysFlying: true,
+            preferredIdleAnims: ["Fly_Idle", "Idle_3"],
+            preferredMoveAnims: ["Fly_Idle"],
+            preferredAttackAnims: ["Fly_Attack", "mage_soell_cast_4"]);
 
         return new TurretVisualEntry
         {

@@ -78,27 +78,15 @@ public sealed class HeroProfile
     public float VisualHeightUnits { get; }
     public float ShadowRadius { get; }
 
-    // Art asset paths & sprite orientation
-    // South (front) is the primary IdleSpritePath / Walk*SpritePath / AttackSpritePath.
-    // North (back) uses *BackSpritePath; East (right) uses *SideSpritePath; West mirrors East via flip_h.
-    public string IdleSpritePath { get; }
-    public string? IdleBackSpritePath { get; }
-    public string? IdleSideSpritePath { get; }
-    public string? Walk1SpritePath { get; }
-    public string? Walk2SpritePath { get; }
-    public string? WalkBack1SpritePath { get; }
-    public string? WalkBack2SpritePath { get; }
-    public string? WalkSide1SpritePath { get; }
-    public string? WalkSide2SpritePath { get; }
-    public string AttackSpritePath { get; }
-    public string? AttackBackSpritePath { get; }
-    public string? AttackSideSpritePath { get; }
-    public bool AttackSpriteFacesLeft { get; }
-    public string? StoneFormSpritePath { get; }
-    public string? StoneFormBackSpritePath { get; }
-    public string? StoneFormSideSpritePath { get; }
-    public string? CompanionSpritePath { get; }
+    // UI portrait & 3D hero, companion, Stone Form, and weapon model paths
     public string PortraitSpritePath { get; }
+    public string ModelPath { get; }
+    public string? StoneFormModelPath { get; }
+    public string? CompanionModelPath { get; }
+    public IReadOnlyList<HeroWeaponAttachment> Weapons { get; }
+    public string[]? PreferredIdleAnims { get; }
+    public string[]? PreferredMoveAnims { get; }
+    public string[]? PreferredAttackAnims { get; }
 
     public HeroProfile(
         HeroClass heroClass,
@@ -121,18 +109,14 @@ public sealed class HeroProfile
         float collisionRadius,
         float visualHeightUnits,
         float shadowRadius,
-        string idleSpritePath,
-        string attackSpritePath,
-        string? stoneFormSpritePath,
-        string? companionSpritePath,
         string portraitSpritePath,
+        string modelPath,
         float maxMagic,
         float shotMagicCost,
         float magicRegenPerSecond,
         float maxStamina,
         float meleeStaminaCost,
         float staminaRegenPerSecond,
-        bool attackSpriteFacesLeft = false,
         float shotDamageMultiplier = 1.0f,
         float shotSplashRadius = 0.0f,
         float shotSplashDamageFraction = 0.0f,
@@ -141,18 +125,12 @@ public sealed class HeroProfile
         bool isAlwaysFlying = false,
         float hoverHeightUnits = 0.0f,
         int? magicBaseDamageOverride = null,
-        string? idleBackSpritePath = null,
-        string? idleSideSpritePath = null,
-        string? walk1SpritePath = null,
-        string? walk2SpritePath = null,
-        string? walkBack1SpritePath = null,
-        string? walkBack2SpritePath = null,
-        string? walkSide1SpritePath = null,
-        string? walkSide2SpritePath = null,
-        string? attackBackSpritePath = null,
-        string? attackSideSpritePath = null,
-        string? stoneFormBackSpritePath = null,
-        string? stoneFormSideSpritePath = null)
+        string? stoneFormModelPath = null,
+        string? companionModelPath = null,
+        HeroWeaponAttachment[]? weapons = null,
+        string[]? preferredIdleAnims = null,
+        string[]? preferredMoveAnims = null,
+        string[]? preferredAttackAnims = null)
     {
         HeroClass = heroClass;
         DisplayName = displayName;
@@ -219,24 +197,14 @@ public sealed class HeroProfile
         VisualHeightUnits = visualHeightUnits;
         ShadowRadius = shadowRadius;
 
-        IdleSpritePath = idleSpritePath;
-        IdleBackSpritePath = idleBackSpritePath;
-        IdleSideSpritePath = idleSideSpritePath;
-        Walk1SpritePath = walk1SpritePath;
-        Walk2SpritePath = walk2SpritePath;
-        WalkBack1SpritePath = walkBack1SpritePath;
-        WalkBack2SpritePath = walkBack2SpritePath;
-        WalkSide1SpritePath = walkSide1SpritePath;
-        WalkSide2SpritePath = walkSide2SpritePath;
-        AttackSpritePath = attackSpritePath;
-        AttackBackSpritePath = attackBackSpritePath;
-        AttackSideSpritePath = attackSideSpritePath;
-        AttackSpriteFacesLeft = attackSpriteFacesLeft;
-        StoneFormSpritePath = stoneFormSpritePath;
-        StoneFormBackSpritePath = stoneFormBackSpritePath;
-        StoneFormSideSpritePath = stoneFormSideSpritePath;
-        CompanionSpritePath = companionSpritePath;
         PortraitSpritePath = portraitSpritePath;
+        ModelPath = modelPath;
+        StoneFormModelPath = stoneFormModelPath;
+        CompanionModelPath = companionModelPath;
+        Weapons = weapons ?? Array.Empty<HeroWeaponAttachment>();
+        PreferredIdleAnims = preferredIdleAnims;
+        PreferredMoveAnims = preferredMoveAnims;
+        PreferredAttackAnims = preferredAttackAnims;
     }
 }
 
@@ -293,27 +261,28 @@ public static class HeroData
         collisionRadius: 0.58f,
         visualHeightUnits: 2.35f,
         shadowRadius: 0.78f,
-        idleSpritePath: "res://assets/sprites/heroes/grokk.png",
-        attackSpritePath: "res://assets/sprites/heroes/grokk_attack.png",
-        stoneFormSpritePath: null,
-        companionSpritePath: null,
         portraitSpritePath: "res://assets/sprites/ui/portrait_grokk.png",
+        modelPath: "res://assets/models/heroes/grokk.glb",
         maxMagic: 80.0f,
         shotMagicCost: 14.0f,
         magicRegenPerSecond: 16.0f,
         maxStamina: 120.0f,
         meleeStaminaCost: 12.0f,
         staminaRegenPerSecond: 28.0f,
-        idleBackSpritePath: "res://assets/sprites/heroes/grokk_back.png",
-        idleSideSpritePath: "res://assets/sprites/heroes/grokk_side.png",
-        walk1SpritePath: "res://assets/sprites/heroes/grokk_walk_1.png",
-        walk2SpritePath: "res://assets/sprites/heroes/grokk_walk_2.png",
-        walkBack1SpritePath: "res://assets/sprites/heroes/grokk_walk_back_1.png",
-        walkBack2SpritePath: "res://assets/sprites/heroes/grokk_walk_back_2.png",
-        walkSide1SpritePath: "res://assets/sprites/heroes/grokk_walk_side_1.png",
-        walkSide2SpritePath: "res://assets/sprites/heroes/grokk_walk_side_2.png",
-        attackBackSpritePath: "res://assets/sprites/heroes/grokk_attack_back.png",
-        attackSideSpritePath: "res://assets/sprites/heroes/grokk_attack_side.png");
+        weapons:
+        [
+            new HeroWeaponAttachment
+            {
+                ModelPath = "res://assets/models/heroes/weapons/grokk_club.glb",
+                BoneName = "mixamorig:RightHand",
+                LocalPosition = new Vector3(0.0f, 0.08f, 0.24f),
+                LocalRotationDegrees = new Vector3(82.0f, 0.0f, 0.0f),
+                LocalScale = 0.54f,
+            },
+        ],
+        preferredIdleAnims: ["Idle_03", "Idle"],
+        preferredMoveAnims: ["Running", "Walking"],
+        preferredAttackAnims: ["Axe_Spin_Attack"]);
 
     public static readonly HeroProfile Vesper = new(
         heroClass: HeroClass.Vesper,
@@ -336,27 +305,18 @@ public static class HeroData
         collisionRadius: 0.55f,
         visualHeightUnits: 2.25f,
         shadowRadius: 0.75f,
-        idleSpritePath: "res://assets/sprites/heroes/vesper.png",
-        attackSpritePath: "res://assets/sprites/heroes/vesper_attack.png",
-        stoneFormSpritePath: "res://assets/sprites/heroes/vesper_stone.png",
-        companionSpritePath: null,
         portraitSpritePath: "res://assets/sprites/ui/portrait_vesper.png",
+        modelPath: "res://assets/models/heroes/vesper.glb",
         maxMagic: 100.0f,
         shotMagicCost: 12.0f,
         magicRegenPerSecond: 20.0f,
         maxStamina: 100.0f,
         meleeStaminaCost: 13.0f,
         staminaRegenPerSecond: 22.0f,
-        attackSpriteFacesLeft: true,
-        idleBackSpritePath: "res://assets/sprites/heroes/vesper_back.png",
-        idleSideSpritePath: "res://assets/sprites/heroes/vesper_side.png",
-        walk1SpritePath: "res://assets/sprites/heroes/vesper_walk_1.png",
-        walk2SpritePath: "res://assets/sprites/heroes/vesper_walk_2.png",
-        walkBack1SpritePath: "res://assets/sprites/heroes/vesper_walk_back_1.png",
-        walkBack2SpritePath: "res://assets/sprites/heroes/vesper_walk_back_2.png",
-        walkSide1SpritePath: "res://assets/sprites/heroes/vesper_walk_side_1.png",
-        walkSide2SpritePath: "res://assets/sprites/heroes/vesper_walk_side_2.png",
-        attackBackSpritePath: "res://assets/sprites/heroes/vesper_attack_back.png");
+        stoneFormModelPath: "res://assets/models/heroes/vesper_stone.glb",
+        preferredIdleAnims: ["Idle"],
+        preferredMoveAnims: ["Run_03", "Running", "Walking"],
+        preferredAttackAnims: ["mage_soell_cast_8"]);
 
     public static readonly HeroProfile Malachar = new(
         heroClass: HeroClass.Malachar,
@@ -379,11 +339,8 @@ public static class HeroData
         collisionRadius: 0.52f,
         visualHeightUnits: 2.20f,
         shadowRadius: 0.72f,
-        idleSpritePath: "res://assets/sprites/heroes/malachar.png",
-        attackSpritePath: "res://assets/sprites/heroes/malachar_attack.png",
-        stoneFormSpritePath: null,
-        companionSpritePath: "res://assets/sprites/heroes/malachar_imp.png",
         portraitSpritePath: "res://assets/sprites/ui/portrait_malachar.png",
+        modelPath: "res://assets/models/heroes/malachar.glb",
         maxMagic: 120.0f,
         shotMagicCost: 14.0f,
         magicRegenPerSecond: 20.0f,
@@ -393,15 +350,21 @@ public static class HeroData
         shotDamageMultiplier: 1.00f,
         shotSplashRadius: DungeonMap.TileSize * 1.0f,
         shotSplashDamageFraction: 0.40f,
-        idleBackSpritePath: "res://assets/sprites/heroes/malachar_back.png",
-        idleSideSpritePath: "res://assets/sprites/heroes/malachar_side.png",
-        walk1SpritePath: "res://assets/sprites/heroes/malachar_walk_1.png",
-        walk2SpritePath: "res://assets/sprites/heroes/malachar_walk_2.png",
-        walkBack1SpritePath: "res://assets/sprites/heroes/malachar_walk_back_1.png",
-        walkBack2SpritePath: "res://assets/sprites/heroes/malachar_walk_back_2.png",
-        walkSide1SpritePath: "res://assets/sprites/heroes/malachar_walk_side_1.png",
-        walkSide2SpritePath: "res://assets/sprites/heroes/malachar_walk_side_2.png",
-        attackBackSpritePath: "res://assets/sprites/heroes/malachar_attack_back.png");
+        companionModelPath: "res://assets/models/heroes/malachar_imp.glb",
+        weapons:
+        [
+            new HeroWeaponAttachment
+            {
+                ModelPath = "res://assets/models/heroes/weapons/malachar_staff.glb",
+                BoneName = "mixamorig:RightHand",
+                LocalPosition = new Vector3(0.0f, 0.14f, 0.10f),
+                LocalRotationDegrees = new Vector3(78.0f, 0.0f, 0.0f),
+                LocalScale = 0.88f,
+            },
+        ],
+        preferredIdleAnims: ["Idle_02", "Idle_5", "Idle"],
+        preferredMoveAnims: ["Running", "Walking"],
+        preferredAttackAnims: ["mage_soell_cast_8"]);
 
     public static readonly HeroProfile Nyx = new(
         heroClass: HeroClass.Nyx,
@@ -424,11 +387,8 @@ public static class HeroData
         collisionRadius: 0.50f,
         visualHeightUnits: 2.15f,
         shadowRadius: 0.68f,
-        idleSpritePath: "res://assets/sprites/heroes/nyx.png",
-        attackSpritePath: "res://assets/sprites/heroes/nyx_attack.png",
-        stoneFormSpritePath: null,
-        companionSpritePath: null,
         portraitSpritePath: "res://assets/sprites/ui/portrait_nyx.png",
+        modelPath: "res://assets/models/heroes/nyx.glb",
         maxMagic: 100.0f,
         shotMagicCost: 7.0f,
         magicRegenPerSecond: 22.0f,
@@ -436,15 +396,28 @@ public static class HeroData
         meleeStaminaCost: 10.0f,
         staminaRegenPerSecond: 22.0f,
         meleeDashDistance: DungeonMap.TileSize * 2.0f,
-        idleBackSpritePath: "res://assets/sprites/heroes/nyx_back.png",
-        idleSideSpritePath: "res://assets/sprites/heroes/nyx_side.png",
-        walk1SpritePath: "res://assets/sprites/heroes/nyx_walk_1.png",
-        walk2SpritePath: "res://assets/sprites/heroes/nyx_walk_2.png",
-        walkBack1SpritePath: "res://assets/sprites/heroes/nyx_walk_back_1.png",
-        walkBack2SpritePath: "res://assets/sprites/heroes/nyx_walk_back_2.png",
-        walkSide1SpritePath: "res://assets/sprites/heroes/nyx_walk_side_1.png",
-        walkSide2SpritePath: "res://assets/sprites/heroes/nyx_walk_side_2.png",
-        attackSideSpritePath: "res://assets/sprites/heroes/nyx_attack_side.png");
+        weapons:
+        [
+            new HeroWeaponAttachment
+            {
+                ModelPath = "res://assets/models/heroes/weapons/nyx_dagger.glb",
+                BoneName = "mixamorig:RightHand",
+                LocalPosition = new Vector3(0.0f, 0.06f, 0.16f),
+                LocalRotationDegrees = new Vector3(85.0f, 0.0f, 0.0f),
+                LocalScale = 0.34f,
+            },
+            new HeroWeaponAttachment
+            {
+                ModelPath = "res://assets/models/heroes/weapons/nyx_dagger.glb",
+                BoneName = "mixamorig:LeftHand",
+                LocalPosition = new Vector3(0.0f, 0.06f, 0.16f),
+                LocalRotationDegrees = new Vector3(85.0f, 180.0f, 0.0f),
+                LocalScale = 0.34f,
+            },
+        ],
+        preferredIdleAnims: ["Idle"],
+        preferredMoveAnims: ["RunFast", "Running", "Walking"],
+        preferredAttackAnims: []);
 
     public static readonly HeroProfile Mythic = new(
         heroClass: HeroClass.Mythic,
@@ -467,11 +440,8 @@ public static class HeroData
         collisionRadius: 0.46f,
         visualHeightUnits: 2.05f,
         shadowRadius: 0.56f,
-        idleSpritePath: "res://assets/sprites/heroes/mythic.png",
-        attackSpritePath: "res://assets/sprites/heroes/mythic_attack.png",
-        stoneFormSpritePath: null,
-        companionSpritePath: null,
         portraitSpritePath: "res://assets/sprites/ui/portrait_mythic.png",
+        modelPath: "res://assets/models/heroes/mythic.glb",
         maxMagic: 130.0f,
         shotMagicCost: 10.0f,
         magicRegenPerSecond: 27.0f,
@@ -482,16 +452,20 @@ public static class HeroData
         isAlwaysFlying: true,
         hoverHeightUnits: 0.42f,
         magicBaseDamageOverride: 16,
-        idleBackSpritePath: "res://assets/sprites/heroes/mythic_back.png",
-        idleSideSpritePath: "res://assets/sprites/heroes/mythic_side.png",
-        walk1SpritePath: "res://assets/sprites/heroes/mythic_walk_1.png",
-        walk2SpritePath: "res://assets/sprites/heroes/mythic_walk_2.png",
-        walkBack1SpritePath: "res://assets/sprites/heroes/mythic_walk_back_1.png",
-        walkBack2SpritePath: "res://assets/sprites/heroes/mythic_walk_back_2.png",
-        walkSide1SpritePath: "res://assets/sprites/heroes/mythic_walk_side_1.png",
-        walkSide2SpritePath: "res://assets/sprites/heroes/mythic_walk_side_2.png",
-        attackBackSpritePath: "res://assets/sprites/heroes/mythic_attack_back.png",
-        attackSideSpritePath: "res://assets/sprites/heroes/mythic_attack_side.png");
+        weapons:
+        [
+            new HeroWeaponAttachment
+            {
+                ModelPath = "res://assets/models/heroes/weapons/mythic_wand.glb",
+                BoneName = "mixamorig:RightHand",
+                LocalPosition = new Vector3(0.0f, 0.06f, 0.18f),
+                LocalRotationDegrees = new Vector3(80.0f, 0.0f, 0.0f),
+                LocalScale = 0.36f,
+            },
+        ],
+        preferredIdleAnims: ["Fly_Idle", "Idle"],
+        preferredMoveAnims: ["Fly_Move", "Running", "Walking"],
+        preferredAttackAnims: ["Fly_Attack"]);
 
     private static readonly HeroProfile[] AllProfiles =
     [

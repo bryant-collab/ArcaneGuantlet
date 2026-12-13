@@ -8,8 +8,8 @@ namespace ArcaneGuantlet.Entities;
 
 /// <summary>
 /// Godot 3D presentation controller for a single playable hero slot.
-/// Wraps a <see cref="BillboardActor"/>, manages idle/attack/stone-form sprite swaps,
-/// Malachar's floating shoulder imp familiar, and procedural 3D melee slash arc VFX.
+/// Wraps a <see cref="Hero3DActor"/>, manages 3D animations, weapon attachments, Vesper's Stone Form
+/// crumbling rock transition, Malachar's floating 3D shoulder imp familiar, and procedural 3D melee slash arc VFX.
 /// Contains no gameplay simulation state.
 /// </summary>
 public partial class HeroController : Node3D
@@ -18,40 +18,40 @@ public partial class HeroController : Node3D
     private const float ImpFetchHoverBaseY = 1.05f;
     private const float NameplateHeightOffset = 0.34f;
     private const string FaeAuraShaderPath = "res://assets/shaders/fae_aura_ring.gdshader";
+    private const string StoneDustShaderPath = "res://assets/shaders/vfx_smoke_puff.gdshader";
+    private const string StoneRingShaderPath = "res://assets/shaders/vfx_shockwave_ring.gdshader";
     private const float FaeAuraHeightY = 0.036f;
 
     private static readonly StringName ParamSanctuaryBoost = new("sanctuary_boost");
+    private static readonly StringName ParamSmokeColor = new("smoke_color");
+    private static readonly StringName ParamEmberColor = new("ember_color");
+    private static readonly StringName ParamEmberStrength = new("ember_strength");
+    private static readonly StringName ParamProgress = new("progress");
+    private static readonly StringName ParamSeed = new("seed");
+    private static readonly StringName ParamSpin = new("spin");
+    private static readonly StringName ParamRingColor = new("ring_color");
+    private static readonly StringName ParamCoreColor = new("core_color");
+    private static readonly StringName ParamRingThickness = new("ring_thickness");
+    private static readonly StringName ParamNoiseStrength = new("noise_strength");
+
     private static Shader? _cachedFaeAuraShader;
+    private static Shader? _cachedStoneDustShader;
+    private static Shader? _cachedStoneRingShader;
     private static PlaneMesh? _sharedFaeAuraQuadMesh;
+    private static QuadMesh? _sharedStoneDustQuadMesh;
+    private static ArrayMesh[]? _sharedRockShardMeshes;
+    private static StandardMaterial3D[]? _sharedRockMaterials;
 
     public int SlotIndex { get; private set; }
     public HeroClass HeroClass { get; private set; } = HeroClass.Grokk;
-    public BillboardActor? BodyActor { get; private set; }
-    public BillboardActor? ImpActor { get; private set; }
+    public Hero3DActor? Body3DActor { get; private set; }
+    public Hero3DActor? Imp3DActor { get; private set; }
     public CardinalDirection Facing => _facing;
 
     private HeroMeleeVisual? _meleeVisual;
     private Label3D? _nameplateLabel;
     private string _nameplateDisplayName = string.Empty;
     private bool _nameplateVisible;
-
-    private Texture2D? _idleTexture;
-    private Texture2D? _idleBackTexture;
-    private Texture2D? _idleSideTexture;
-    private Texture2D? _walk1Texture;
-    private Texture2D? _walk2Texture;
-    private Texture2D? _walkBack1Texture;
-    private Texture2D? _walkBack2Texture;
-    private Texture2D? _walkSide1Texture;
-    private Texture2D? _walkSide2Texture;
-    private Texture2D? _attackTexture;
-    private Texture2D? _attackBackTexture;
-    private Texture2D? _attackSideTexture;
-    private Texture2D? _stoneFormTexture;
-    private Texture2D? _stoneFormBackTexture;
-    private Texture2D? _stoneFormSideTexture;
-    private Texture2D? _impTexture;
-    private Texture2D? _activeTexture;
 
     private HeroProfile _profile = HeroData.Grokk;
     private bool _initialized;
@@ -60,10 +60,12 @@ public partial class HeroController : Node3D
     private float _impBobTime;
     private float _impCurrentY = ImpHoverBaseY;
     private float _statusPulseTime;
+    private bool _wasStoneForm;
 
-    private readonly List<StonePebbleParticle> _pebbles = new(16);
-    private BoxMesh? _pebbleMesh;
-    private StandardMaterial3D? _pebbleMaterial;
+    private readonly List<StonePebbleParticle> _pebbles = new(32);
+    private readonly List<StoneDustPuff> _stoneDust = new(24);
+    private readonly List<StoneShockwaveRing> _stoneRings = new(4);
+    private uint _stoneVfxSeed = 4242u;
 
     private readonly List<FairyDustMote> _fairyDust = new(48);
     private SphereMesh? _fairyDustMesh;
@@ -91,10 +93,33 @@ public partial class HeroController : Node3D
     {
         public required MeshInstance3D Mesh { get; init; }
         public Vector3 Velocity { get; set; }
-        public Vector3 AngularVelocity { get; init; }
+        public Vector3 AngularVelocity { get; set; }
         public float Elapsed { get; set; }
         public float Duration { get; init; }
-        public float BaseScale { get; init; }
+        public Vector3 BaseScale { get; init; }
+    }
+
+    private sealed class StoneDustPuff
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public required ShaderMaterial Material { get; init; }
+        public Vector3 Velocity { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
+        public float StartScale { get; init; }
+        public float EndScale { get; init; }
+        public float SpinRate { get; init; }
+        public float SpinAngle { get; set; }
+    }
+
+    private sealed class StoneShockwaveRing
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public required ShaderMaterial Material { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; }
+        public float StartDiameter { get; init; }
+        public float EndDiameter { get; init; }
     }
 
     /// <summary>
@@ -106,11 +131,11 @@ public partial class HeroController : Node3D
 
         if (!_initialized)
         {
-            BodyActor = new BillboardActor
+            Body3DActor = new Hero3DActor
             {
-                Name = "HeroBillboard",
+                Name = "Hero3DModel",
             };
-            AddChild(BodyActor);
+            AddChild(Body3DActor);
 
             _meleeVisual = new HeroMeleeVisual
             {
@@ -139,7 +164,7 @@ public partial class HeroController : Node3D
     }
 
     /// <summary>
-    /// Applies a hero class's sprites, scale, ring color, companion imp, and slash arc visuals.
+    /// Applies a hero class's 3D model, weapons, scale, ring color, companion imp, and slash arc visuals.
     /// </summary>
     public void ConfigureHeroClass(HeroClass heroClass)
     {
@@ -147,33 +172,24 @@ public partial class HeroController : Node3D
         _profile = HeroData.GetProfile(heroClass);
         Name = $"HeroSlot{SlotIndex}_{_profile.DisplayName}";
 
-        _idleTexture = LoadTextureOrWarn(_profile.IdleSpritePath, "idle");
-        _idleBackTexture = LoadOptionalTexture(_profile.IdleBackSpritePath, "idle-back");
-        _idleSideTexture = LoadOptionalTexture(_profile.IdleSideSpritePath, "idle-side");
-        _walk1Texture = LoadOptionalTextureIfExists(_profile.Walk1SpritePath);
-        _walk2Texture = LoadOptionalTextureIfExists(_profile.Walk2SpritePath);
-        _walkBack1Texture = LoadOptionalTextureIfExists(_profile.WalkBack1SpritePath);
-        _walkBack2Texture = LoadOptionalTextureIfExists(_profile.WalkBack2SpritePath);
-        _walkSide1Texture = LoadOptionalTextureIfExists(_profile.WalkSide1SpritePath);
-        _walkSide2Texture = LoadOptionalTextureIfExists(_profile.WalkSide2SpritePath);
-        _attackTexture = LoadTextureOrWarn(_profile.AttackSpritePath, "attack");
-        _attackBackTexture = LoadOptionalTexture(_profile.AttackBackSpritePath, "attack-back");
-        _attackSideTexture = LoadOptionalTexture(_profile.AttackSideSpritePath, "attack-side");
-        _stoneFormTexture = LoadOptionalTexture(_profile.StoneFormSpritePath, "stone-form");
-        _stoneFormBackTexture = LoadOptionalTexture(_profile.StoneFormBackSpritePath, "stone-form-back");
-        _stoneFormSideTexture = LoadOptionalTexture(_profile.StoneFormSideSpritePath, "stone-form-side");
-        _impTexture = LoadOptionalTexture(_profile.CompanionSpritePath, "companion");
-
         _facing = CardinalDirection.East;
         _lastAimDirection = Vector2.Right;
-        _activeTexture = _idleSideTexture ?? _idleTexture;
 
-        BodyActor?.Initialize(
-            texture: _activeTexture,
-            heightUnits: _profile.VisualHeightUnits,
-            shadowRadius: _profile.ShadowRadius,
-            playerRingColor: HeroData.GetSlotRingColor(SlotIndex));
-        BodyActor?.SetSquashStretch(Vector3.One);
+        if (Body3DActor != null)
+        {
+            bool loaded = Body3DActor.Initialize(
+                modelPath: _profile.ModelPath,
+                heightUnits: _profile.VisualHeightUnits,
+                shadowRadius: _profile.ShadowRadius,
+                playerRingColor: HeroData.GetSlotRingColor(SlotIndex),
+                isAlwaysFlying: _profile.IsAlwaysFlying,
+                stoneFormModelPath: _profile.StoneFormModelPath,
+                weapons: _profile.Weapons,
+                preferredIdleAnims: _profile.PreferredIdleAnims,
+                preferredMoveAnims: _profile.PreferredMoveAnims,
+                preferredAttackAnims: _profile.PreferredAttackAnims);
+            Body3DActor.Visible = loaded;
+        }
 
         if (_nameplateLabel != null)
         {
@@ -183,6 +199,7 @@ public partial class HeroController : Node3D
         ConfigureImpFamiliar();
         ConfigureFaeAura();
         _meleeVisual?.ConfigureForHero(_profile);
+        _wasStoneForm = false;
         ClearStonePebbles();
         ClearFairyDust();
     }
@@ -193,7 +210,7 @@ public partial class HeroController : Node3D
     /// </summary>
     public void SyncFromSimulation(SimHeroState state, float alpha, float delta)
     {
-        if (!_initialized || BodyActor == null)
+        if (!_initialized || Body3DActor == null)
         {
             return;
         }
@@ -202,6 +219,7 @@ public partial class HeroController : Node3D
         Visible = isVisible;
         if (!isVisible)
         {
+            _wasStoneForm = false;
             ClearStonePebbles();
             ClearFairyDust();
             _meleeVisual?.ClearSparks();
@@ -216,70 +234,80 @@ public partial class HeroController : Node3D
         Vector2 interpPos = state.PrevPosition.Lerp(state.Position, alpha);
         Position = new Vector3(interpPos.X, 0.0f, interpPos.Y);
 
+        if (state.IsStoneForm != _wasStoneForm)
+        {
+            _wasStoneForm = state.IsStoneForm;
+            if (HeroClass == HeroClass.Vesper)
+            {
+                TriggerStoneFormTransitionEffect(enteringStoneForm: state.IsStoneForm);
+            }
+        }
+
         UpdateCardinalFacing(state);
 
-        if (_profile.IsAlwaysFlying)
-        {
-            BodyActor.UpdateFlightAnimation(state.WalkTime, state.IsMoving, _profile.HoverHeightUnits, delta);
-        }
-        else
-        {
-            bool hasWalkFrames = !state.IsStoneForm && HasWalkFramesForFacing(_facing);
-            BodyActor.UpdateWalkAnimation(state.WalkTime, state.IsMoving, delta, hasWalkFrames);
-        }
+        Vector2 faceDir = Resolve3DFacingDirection(state);
+        bool isAttacking = state.AttackPoseTimer > 0.0f || state.MeleeSwingTimer > 0.0f;
+        Body3DActor.SetFacingDirection(faceDir, delta, instant: isAttacking);
+        Body3DActor.UpdateAnimationState(
+            isMoving: state.IsMoving,
+            isAttacking: isAttacking,
+            isStoneForm: state.IsStoneForm,
+            attackPoseTimer: MathF.Max(state.AttackPoseTimer, state.MeleeSwingTimer),
+            hoverHeightUnits: _profile.HoverHeightUnits,
+            delta: delta,
+            isBloodrage: state.IsBloodrageActive);
 
         UpdateStatusShaders(state, delta);
-        UpdatePoseAndSquash(state);
         UpdateImpFamiliar(state, interpPos, alpha, delta);
         _meleeVisual?.SyncFromSimulation(state, delta);
         UpdateStonePebbles(delta);
+        UpdateStoneDust(delta);
         UpdateFairyDust(state, delta);
         UpdateFaeAura(state);
     }
 
     /// <summary>
-    /// Triggers the bright warm-white impact flash on the hero's cutout sprite.
+    /// Triggers the bright warm-white impact flash on the hero's 3D model.
     /// </summary>
     public void TriggerHitFlash(float duration = 0.14f)
     {
-        BodyActor?.TriggerHitFlash(duration);
+        Body3DActor?.TriggerHitFlash(duration);
     }
 
     /// <summary>
-    /// Spawns a burst of small grey 3D stone pebbles when Vesper blocks damage in Stone Form (no gore).
+    /// Spawns a burst of jagged 3D stone chips when Vesper blocks damage in Stone Form (no gore).
     /// </summary>
     public void TriggerStoneFormHitEffect()
     {
-        _pebbleMesh ??= new BoxMesh
+        EnsureStoneVfxResources();
+        if (_sharedRockShardMeshes == null || _sharedRockMaterials == null)
         {
-            Size = new Vector3(0.14f, 0.11f, 0.12f),
-        };
+            return;
+        }
 
-        _pebbleMaterial ??= new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.56f, 0.60f, 0.66f),
-            Roughness = 0.88f,
-            Metallic = 0.05f,
-        };
-
-        const int pebbleCount = 7;
+        const int pebbleCount = 8;
         for (int i = 0; i < pebbleCount; i++)
         {
-            float angle = (Mathf.Tau / pebbleCount) * i + 0.35f;
-            float speed = 2.1f + (i % 3) * 0.55f;
-            float upSpeed = 2.8f + (i % 2) * 1.0f;
-            float baseScale = 0.72f + (i % 3) * 0.22f;
+            float angle = (Mathf.Tau / pebbleCount) * i + NextStoneRand() * 0.45f;
+            float speed = 2.0f + NextStoneRand() * 1.4f;
+            float upSpeed = 2.6f + NextStoneRand() * 1.4f;
+            float s = 0.72f + NextStoneRand() * 0.42f;
+            Vector3 baseScale = new(s * (0.85f + NextStoneRand() * 0.35f), s * (0.75f + NextStoneRand() * 0.35f), s);
+
+            ArrayMesh shardMesh = _sharedRockShardMeshes[i % _sharedRockShardMeshes.Length];
+            StandardMaterial3D shardMat = _sharedRockMaterials[(i == 0) ? 3 : (i % 3)];
 
             var mesh = new MeshInstance3D
             {
                 Name = "StonePebble",
-                Mesh = _pebbleMesh,
-                MaterialOverride = _pebbleMaterial,
+                Mesh = shardMesh,
+                MaterialOverride = shardMat,
                 Position = new Vector3(
-                    Mathf.Cos(angle) * 0.22f,
-                    0.95f + (i % 3) * 0.14f,
-                    Mathf.Sin(angle) * 0.22f),
-                Scale = Vector3.One * baseScale,
+                    Mathf.Cos(angle) * 0.24f,
+                    0.85f + NextStoneRand() * 0.45f,
+                    Mathf.Sin(angle) * 0.24f),
+                Rotation = new Vector3(NextStoneRand() * Mathf.Tau, NextStoneRand() * Mathf.Tau, NextStoneRand() * Mathf.Tau),
+                Scale = baseScale,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             };
             AddChild(mesh);
@@ -288,84 +316,418 @@ public partial class HeroController : Node3D
             {
                 Mesh = mesh,
                 Velocity = new Vector3(Mathf.Cos(angle) * speed, upSpeed, Mathf.Sin(angle) * speed),
-                AngularVelocity = new Vector3(5.5f + i, 4.2f, 6.1f - i * 0.4f),
+                AngularVelocity = new Vector3(6.5f + NextStoneRand() * 5.0f, 5.0f + NextStoneRand() * 4.0f, 6.0f - NextStoneRand() * 8.0f),
                 Elapsed = 0.0f,
-                Duration = 0.44f,
+                Duration = 0.48f + NextStoneRand() * 0.14f,
                 BaseScale = baseScale,
             });
         }
     }
 
-    private void UpdateStatusShaders(SimHeroState state, float delta)
+    /// <summary>
+    /// Spawns a rich 3D crumbling rock shard, painterly dust cloud, and ground shockwave burst
+    /// when Vesper enters or exits Stone Form.
+    /// </summary>
+    public void TriggerStoneFormTransitionEffect(bool enteringStoneForm)
     {
-        if (BodyActor == null)
+        EnsureStoneVfxResources();
+
+        // 1. Faceted jagged rock chunks & glowing cyan rune-stone chips
+        if (_sharedRockShardMeshes != null && _sharedRockMaterials != null)
         {
-            return;
+            int chunkCount = enteringStoneForm ? 16 : 24;
+            for (int i = 0; i < chunkCount; i++)
+            {
+                float angle = (Mathf.Tau / chunkCount) * i + (NextStoneRand() - 0.5f) * 0.32f;
+                float radialOffset = 0.20f + NextStoneRand() * 0.38f;
+                float heightY = 0.24f + NextStoneRand() * 1.65f;
+                float outSpeed = enteringStoneForm
+                    ? (1.10f + NextStoneRand() * 1.45f)
+                    : (2.20f + NextStoneRand() * 2.35f);
+                float upSpeed = enteringStoneForm
+                    ? (1.40f + NextStoneRand() * 1.85f)
+                    : (2.40f + NextStoneRand() * 2.40f);
+
+                float s = (enteringStoneForm ? 0.78f : 0.96f) + NextStoneRand() * 0.65f;
+                Vector3 baseScale = new(
+                    s * (0.80f + NextStoneRand() * 0.48f),
+                    s * (0.68f + NextStoneRand() * 0.42f),
+                    s * (0.80f + NextStoneRand() * 0.45f));
+
+                bool isRuneChip = (i % 4) == 0;
+                ArrayMesh shardMesh = _sharedRockShardMeshes[(i + (int)(NextStoneRand() * 3.0f)) % _sharedRockShardMeshes.Length];
+                StandardMaterial3D shardMat = isRuneChip
+                    ? _sharedRockMaterials[3]
+                    : _sharedRockMaterials[i % 3];
+
+                var mesh = new MeshInstance3D
+                {
+                    Name = "StoneCrumbleChunk",
+                    Mesh = shardMesh,
+                    MaterialOverride = shardMat,
+                    Position = new Vector3(
+                        Mathf.Cos(angle) * radialOffset,
+                        heightY,
+                        Mathf.Sin(angle) * radialOffset),
+                    Rotation = new Vector3(
+                        NextStoneRand() * Mathf.Tau,
+                        NextStoneRand() * Mathf.Tau,
+                        NextStoneRand() * Mathf.Tau),
+                    Scale = baseScale,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+                };
+                AddChild(mesh);
+
+                _pebbles.Add(new StonePebbleParticle
+                {
+                    Mesh = mesh,
+                    Velocity = new Vector3(Mathf.Cos(angle) * outSpeed, upSpeed, Mathf.Sin(angle) * outSpeed),
+                    AngularVelocity = new Vector3(
+                        (NextStoneRand() - 0.5f) * 16.0f,
+                        (NextStoneRand() - 0.5f) * 14.0f,
+                        (NextStoneRand() - 0.5f) * 16.0f),
+                    Elapsed = 0.0f,
+                    Duration = (enteringStoneForm ? 0.56f : 0.72f) + NextStoneRand() * 0.22f,
+                    BaseScale = baseScale,
+                });
+            }
         }
 
+        // 2. Painterly billowing stone-dust clouds using vfx_smoke_puff.gdshader
+        if (_cachedStoneDustShader != null && _sharedStoneDustQuadMesh != null)
+        {
+            int puffCount = enteringStoneForm ? 10 : 14;
+            for (int i = 0; i < puffCount; i++)
+            {
+                float angle = (Mathf.Tau / puffCount) * i + (NextStoneRand() - 0.5f) * 0.35f;
+                float radius = 0.22f + NextStoneRand() * 0.34f;
+                float speed = enteringStoneForm
+                    ? (0.95f + NextStoneRand() * 0.75f)
+                    : (1.50f + NextStoneRand() * 1.15f);
+                float startScale = 0.58f + NextStoneRand() * 0.34f;
+                float endScale = startScale * (enteringStoneForm ? 2.25f : 2.75f);
+
+                var mat = new ShaderMaterial
+                {
+                    Shader = _cachedStoneDustShader,
+                };
+                Color dustCol = (i % 2 == 0)
+                    ? new Color(0.56f, 0.61f, 0.68f, enteringStoneForm ? 0.72f : 0.80f)
+                    : new Color(0.42f, 0.47f, 0.54f, enteringStoneForm ? 0.68f : 0.76f);
+                mat.SetShaderParameter(ParamSmokeColor, dustCol);
+                mat.SetShaderParameter(ParamEmberColor, new Color(0.32f, 0.86f, 1.00f, 1.0f));
+                mat.SetShaderParameter(ParamEmberStrength, enteringStoneForm ? 0.52f : 0.36f);
+                mat.SetShaderParameter(ParamProgress, 0.0f);
+                mat.SetShaderParameter(ParamSeed, NextStoneRand() * 19.0f);
+                mat.SetShaderParameter(ParamSpin, NextStoneRand() * Mathf.Tau);
+
+                var mesh = new MeshInstance3D
+                {
+                    Name = "StoneDustPuff",
+                    Mesh = _sharedStoneDustQuadMesh,
+                    MaterialOverride = mat,
+                    Position = new Vector3(
+                        Mathf.Cos(angle) * radius,
+                        0.28f + NextStoneRand() * 1.15f,
+                        Mathf.Sin(angle) * radius),
+                    Scale = Vector3.One * startScale,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+                AddChild(mesh);
+
+                _stoneDust.Add(new StoneDustPuff
+                {
+                    Mesh = mesh,
+                    Material = mat,
+                    Velocity = new Vector3(Mathf.Cos(angle) * speed, 0.45f + NextStoneRand() * 0.55f, Mathf.Sin(angle) * speed),
+                    Elapsed = 0.0f,
+                    Duration = (enteringStoneForm ? 0.50f : 0.60f) + NextStoneRand() * 0.16f,
+                    StartScale = startScale,
+                    EndScale = endScale,
+                    SpinRate = (NextStoneRand() - 0.5f) * 2.4f,
+                    SpinAngle = NextStoneRand() * Mathf.Tau,
+                });
+            }
+        }
+
+        // 3. Ground stone-crack / rune shockwave ring using vfx_shockwave_ring.gdshader
+        if (_cachedStoneRingShader != null && _sharedFaeAuraQuadMesh != null)
+        {
+            var ringMat = new ShaderMaterial
+            {
+                Shader = _cachedStoneRingShader,
+            };
+            ringMat.SetShaderParameter(ParamRingColor, enteringStoneForm
+                ? new Color(0.34f, 0.84f, 1.00f, 0.88f)
+                : new Color(0.68f, 0.84f, 0.96f, 0.85f));
+            ringMat.SetShaderParameter(ParamCoreColor, new Color(0.88f, 0.97f, 1.00f, 1.0f));
+            ringMat.SetShaderParameter(ParamProgress, 0.0f);
+            ringMat.SetShaderParameter(ParamRingThickness, enteringStoneForm ? 0.16f : 0.20f);
+            ringMat.SetShaderParameter(ParamNoiseStrength, 0.65f);
+            ringMat.SetShaderParameter(ParamSeed, NextStoneRand() * 13.0f);
+
+            float startDia = enteringStoneForm ? 0.65f : 0.80f;
+            float endDia = enteringStoneForm ? 2.35f : 2.85f;
+
+            var ringMesh = new MeshInstance3D
+            {
+                Name = "StoneFormRing",
+                Mesh = _sharedFaeAuraQuadMesh,
+                MaterialOverride = ringMat,
+                Position = new Vector3(0.0f, 0.048f, 0.0f),
+                Scale = new Vector3(startDia, 1.0f, startDia),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            AddChild(ringMesh);
+
+            _stoneRings.Add(new StoneShockwaveRing
+            {
+                Mesh = ringMesh,
+                Material = ringMat,
+                Elapsed = 0.0f,
+                Duration = enteringStoneForm ? 0.34f : 0.38f,
+                StartDiameter = startDia,
+                EndDiameter = endDia,
+            });
+        }
+    }
+
+    private float NextStoneRand()
+    {
+        _stoneVfxSeed = _stoneVfxSeed * 1664525u + 1013904223u;
+        return ((_stoneVfxSeed >> 8) & 0xFFFF) / 65535.0f;
+    }
+
+    private static void EnsureStoneVfxResources()
+    {
+        _sharedFaeAuraQuadMesh ??= new PlaneMesh { Size = Vector2.One };
+        _sharedStoneDustQuadMesh ??= new QuadMesh { Size = Vector2.One };
+        _cachedStoneDustShader ??= ResourceLoader.Load<Shader>(StoneDustShaderPath);
+        _cachedStoneRingShader ??= ResourceLoader.Load<Shader>(StoneRingShaderPath);
+
+        if (_sharedRockShardMeshes == null)
+        {
+            _sharedRockShardMeshes =
+            [
+                BuildFacetedRockMesh(0.11f, 0.09f, 0.10f, 0.38f, 11),
+                BuildFacetedRockMesh(0.15f, 0.06f, 0.08f, 0.42f, 29),
+                BuildFacetedRockMesh(0.13f, 0.05f, 0.12f, 0.34f, 47),
+            ];
+        }
+
+        if (_sharedRockMaterials == null)
+        {
+            _sharedRockMaterials =
+            [
+                new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.56f, 0.60f, 0.66f),
+                    Roughness = 0.88f,
+                    Metallic = 0.04f,
+                },
+                new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.40f, 0.45f, 0.52f),
+                    Roughness = 0.92f,
+                    Metallic = 0.05f,
+                },
+                new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.68f, 0.72f, 0.78f),
+                    Roughness = 0.84f,
+                    Metallic = 0.03f,
+                },
+                new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.44f, 0.56f, 0.66f),
+                    Roughness = 0.72f,
+                    Metallic = 0.10f,
+                    EmissionEnabled = true,
+                    Emission = new Color(0.28f, 0.86f, 1.00f),
+                    EmissionEnergyMultiplier = 1.65f,
+                },
+            ];
+        }
+    }
+
+    private static ArrayMesh BuildFacetedRockMesh(float rx, float ry, float rz, float jaggedness, int seed)
+    {
+        // Build an asymmetric chiseled octahedron-like 3D rock shard with flat per-face normals.
+        Vector3 Jitter(Vector3 basePt, int idx)
+        {
+            int h = (seed * 73856093) ^ (idx * 19349663);
+            float fx = (((h & 0xFF) / 255.0f) - 0.5f) * jaggedness;
+            float fy = ((((h >> 8) & 0xFF) / 255.0f) - 0.5f) * jaggedness;
+            float fz = ((((h >> 16) & 0xFF) / 255.0f) - 0.5f) * jaggedness;
+            return new Vector3(basePt.X * (1.0f + fx), basePt.Y * (1.0f + fy), basePt.Z * (1.0f + fz));
+        }
+
+        Vector3 top = Jitter(new Vector3(0.0f, ry, 0.0f), 1);
+        Vector3 bot = Jitter(new Vector3(0.0f, -ry, 0.0f), 2);
+        Vector3 p0 = Jitter(new Vector3(rx, ry * 0.12f, 0.0f), 3);
+        Vector3 p1 = Jitter(new Vector3(0.0f, -ry * 0.08f, rz), 4);
+        Vector3 p2 = Jitter(new Vector3(-rx, ry * 0.06f, 0.0f), 5);
+        Vector3 p3 = Jitter(new Vector3(0.0f, -ry * 0.14f, -rz), 6);
+
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+
+        void AddTri(Vector3 a, Vector3 b, Vector3 c)
+        {
+            Vector3 n = (c - a).Cross(b - a).Normalized();
+            st.SetNormal(n);
+            st.AddVertex(a);
+            st.SetNormal(n);
+            st.AddVertex(b);
+            st.SetNormal(n);
+            st.AddVertex(c);
+        }
+
+        // Upper cap
+        AddTri(top, p0, p1);
+        AddTri(top, p1, p2);
+        AddTri(top, p2, p3);
+        AddTri(top, p3, p0);
+
+        // Lower cap
+        AddTri(bot, p1, p0);
+        AddTri(bot, p2, p1);
+        AddTri(bot, p3, p2);
+        AddTri(bot, p0, p3);
+
+        return st.Commit();
+    }
+
+    private void UpdateStatusShaders(SimHeroState state, float delta)
+    {
         _statusPulseTime = (_statusPulseTime + MathF.Max(0.0f, delta) * 7.5f) % Mathf.Tau;
 
-        BodyActor.SetBloodrage(state.IsBloodrageActive ? 1.0f : 0.0f);
-        BodyActor.SetShadowstep(state.IsInvisibleToEnemies ? 1.0f : 0.0f);
-        BodyActor.SetInvisShimmer(state.IsBlinkStoneActive ? 0.65f : 0.0f);
+        float bloodrage = state.IsBloodrageActive ? 1.0f : 0.0f;
+        float shadowstep = state.IsInvisibleToEnemies ? 1.0f : 0.0f;
+        float invisShimmer = state.IsBlinkStoneActive ? 0.65f : 0.0f;
+
+        Color tint = Colors.White;
+        Color rimColor = Colors.White;
+        float rimAmount = 0.0f;
 
         if (state.IsConfused)
         {
             float confusePulse = 0.5f + 0.5f * MathF.Sin(_statusPulseTime * 1.8f);
-            Color confuseColor = new Color(0.24f, 0.98f, 0.82f, 1.0f).Lerp(new Color(0.86f, 0.36f, 1.0f, 1.0f), confusePulse);
-            BodyActor.SetTierVisuals(new Color(0.82f, 1.0f, 0.94f, 1.0f), 1.0f, confuseColor, 0.85f);
+            tint = new Color(0.82f, 1.0f, 0.94f, 1.0f);
+            rimColor = new Color(0.24f, 0.98f, 0.82f, 1.0f).Lerp(new Color(0.86f, 0.36f, 1.0f, 1.0f), confusePulse);
+            rimAmount = 0.85f;
         }
         else if (state.IsAegisWardActive)
         {
-            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(1.00f, 0.84f, 0.24f, 1.0f), 0.78f);
+            rimColor = new Color(1.00f, 0.84f, 0.24f, 1.0f);
+            rimAmount = 0.78f;
         }
         else if (state.IsInfernoSigilActive)
         {
-            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(1.00f, 0.44f, 0.12f, 1.0f), 0.72f);
+            rimColor = new Color(1.00f, 0.44f, 0.12f, 1.0f);
+            rimAmount = 0.72f;
         }
         else if (state.IsMirrorRuneActive)
         {
-            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.58f, 0.92f, 1.00f, 1.0f), 0.68f);
+            rimColor = new Color(0.58f, 0.92f, 1.00f, 1.0f);
+            rimAmount = 0.68f;
         }
         else if (state.IsStenchCharmActive)
         {
-            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.56f, 0.92f, 0.22f, 1.0f), 0.68f);
+            rimColor = new Color(0.56f, 0.92f, 0.22f, 1.0f);
+            rimAmount = 0.68f;
         }
         else if (state.IsSanctuaryDrainPaused)
         {
-            float bloomPulse = 0.55f + 0.25f * MathF.Sin(_statusPulseTime * 1.4f);
-            BodyActor.SetTierVisuals(Colors.White, 1.0f, new Color(0.32f, 0.98f, 0.94f, 1.0f), bloomPulse);
-        }
-        else
-        {
-            BodyActor.SetTierVisuals(Colors.White, 1.0f, Colors.White, 0.0f);
+            rimColor = new Color(0.32f, 0.98f, 0.94f, 1.0f);
+            rimAmount = 0.55f + 0.25f * MathF.Sin(_statusPulseTime * 1.4f);
         }
 
+        float venom = 0.0f;
         if (state.RegenShimmerTimer > 0.0f)
         {
             float fade = Mathf.Clamp(state.RegenShimmerTimer / PotionConstants.RegenShimmerDuration, 0.0f, 1.0f);
             float pulse = 0.45f + 0.40f * (0.5f + 0.5f * Mathf.Sin(state.RegenShimmerTimer * 18.0f));
-            BodyActor.SetVenom(fade * pulse);
+            venom = fade * pulse;
         }
-        else
-        {
-            BodyActor.SetVenom(0.0f);
-        }
-    }
 
-    private void ClearStonePebbles()
-    {
-        if (_pebbles.Count == 0)
+        if (Body3DActor == null)
         {
             return;
         }
 
+        Body3DActor.SetBloodrage(bloodrage);
+        Body3DActor.SetShadowstep(shadowstep);
+        Body3DActor.SetInvisShimmer(invisShimmer);
+        Body3DActor.SetRimGlow(rimColor, rimAmount);
+        Body3DActor.SetVenom(venom);
+    }
+
+    private void ClearStonePebbles()
+    {
         for (int i = 0; i < _pebbles.Count; i++)
         {
             _pebbles[i].Mesh.QueueFree();
         }
 
         _pebbles.Clear();
+
+        for (int i = 0; i < _stoneDust.Count; i++)
+        {
+            _stoneDust[i].Mesh.QueueFree();
+        }
+
+        _stoneDust.Clear();
+
+        for (int i = 0; i < _stoneRings.Count; i++)
+        {
+            _stoneRings[i].Mesh.QueueFree();
+        }
+
+        _stoneRings.Clear();
+    }
+
+    private void UpdateStoneDust(float delta)
+    {
+        float dt = MathF.Max(0.0f, delta);
+
+        for (int i = _stoneDust.Count - 1; i >= 0; i--)
+        {
+            StoneDustPuff puff = _stoneDust[i];
+            puff.Elapsed += dt;
+            float t = Mathf.Clamp(puff.Elapsed / puff.Duration, 0.0f, 1.0f);
+            if (t >= 1.0f)
+            {
+                puff.Mesh.QueueFree();
+                _stoneDust.RemoveAt(i);
+                continue;
+            }
+
+            float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+            puff.Mesh.Position += puff.Velocity * (dt * (1.0f - t * 0.65f));
+            puff.Mesh.Scale = Vector3.One * Mathf.Lerp(puff.StartScale, puff.EndScale, easeOut);
+            puff.SpinAngle += puff.SpinRate * dt;
+            puff.Material.SetShaderParameter(ParamProgress, t);
+            puff.Material.SetShaderParameter(ParamSpin, puff.SpinAngle);
+        }
+
+        for (int i = _stoneRings.Count - 1; i >= 0; i--)
+        {
+            StoneShockwaveRing ring = _stoneRings[i];
+            ring.Elapsed += dt;
+            float t = Mathf.Clamp(ring.Elapsed / ring.Duration, 0.0f, 1.0f);
+            if (t >= 1.0f)
+            {
+                ring.Mesh.QueueFree();
+                _stoneRings.RemoveAt(i);
+                continue;
+            }
+
+            float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+            float diameter = Mathf.Lerp(ring.StartDiameter, ring.EndDiameter, easeOut);
+            ring.Mesh.Scale = new Vector3(diameter, 1.0f, diameter);
+            ring.Material.SetShaderParameter(ParamProgress, t);
+        }
     }
 
     private void UpdateStonePebbles(float delta)
@@ -389,20 +751,60 @@ public partial class HeroController : Node3D
             }
 
             Vector3 vel = p.Velocity;
-            vel.Y -= 12.5f * dt;
+            vel.Y -= 14.5f * dt;
             p.Velocity = vel;
 
             Vector3 pos = p.Mesh.Position + vel * dt;
             if (pos.Y < 0.06f)
             {
                 pos.Y = 0.06f;
-                p.Velocity = new Vector3(vel.X * 0.45f, -vel.Y * 0.25f, vel.Z * 0.45f);
+                p.Velocity = new Vector3(vel.X * 0.42f, -vel.Y * 0.28f, vel.Z * 0.42f);
+                p.AngularVelocity *= 0.55f;
             }
 
             p.Mesh.Position = pos;
             p.Mesh.Rotation += p.AngularVelocity * dt;
-            p.Mesh.Scale = Vector3.One * (p.BaseScale * (1.0f - t * 0.75f));
+            // Stay solid through bounce, then crumble/shrink in the final 35% of lifetime.
+            float crumble = t > 0.65f ? 1.0f - ((t - 0.65f) / 0.35f) : 1.0f;
+            p.Mesh.Scale = p.BaseScale * MathF.Max(0.02f, crumble);
         }
+    }
+
+    private Vector2 Resolve3DFacingDirection(SimHeroState state)
+    {
+        if (state.MeleeSwingTimer > 0.0f && state.MeleeSwingDirection.LengthSquared() > 0.0001f)
+        {
+            return state.MeleeSwingDirection;
+        }
+
+        if (state.AttackPoseTimer > 0.0f && state.AimDirection.LengthSquared() > 0.0001f)
+        {
+            return state.AimDirection;
+        }
+
+        if (state.IsMoving)
+        {
+            Vector2 moveDir = state.MoveDirection.LengthSquared() > 0.0001f
+                ? state.MoveDirection
+                : (state.Position - state.PrevPosition);
+            if (moveDir.LengthSquared() > 0.000001f)
+            {
+                return moveDir;
+            }
+        }
+
+        if (state.AimDirection.LengthSquared() > 0.0001f)
+        {
+            return state.AimDirection;
+        }
+
+        return _facing switch
+        {
+            CardinalDirection.North => new Vector2(0.0f, -1.0f),
+            CardinalDirection.West => new Vector2(-1.0f, 0.0f),
+            CardinalDirection.South => new Vector2(0.0f, 1.0f),
+            _ => new Vector2(1.0f, 0.0f),
+        };
     }
 
     private void UpdateCardinalFacing(SimHeroState state)
@@ -445,250 +847,42 @@ public partial class HeroController : Node3D
         }
     }
 
-    private void UpdatePoseAndSquash(SimHeroState state)
-    {
-        if (BodyActor == null)
-        {
-            return;
-        }
-
-        Texture2D? desiredTexture;
-        bool effectiveFlip = false;
-        Vector3 squash = Vector3.One;
-
-        if (state.IsStoneForm && _stoneFormTexture != null)
-        {
-            desiredTexture = ResolveStoneFormPose(out effectiveFlip);
-            if (state.AttackPoseTimer > 0.0f)
-            {
-                float recoil = Mathf.Clamp(state.AttackPoseTimer / 0.18f, 0.0f, 1.0f);
-                squash = new Vector3(1.06f + recoil * 0.06f, 0.92f - recoil * 0.03f, 1.0f);
-            }
-            else
-            {
-                squash = new Vector3(1.06f, 0.92f, 1.0f);
-            }
-        }
-        else if (state.AttackPoseTimer > 0.0f && _attackTexture != null)
-        {
-            desiredTexture = ResolveAttackPose(out effectiveFlip);
-            float lunge = Mathf.Clamp(state.AttackPoseTimer / 0.18f, 0.0f, 1.0f);
-            squash = new Vector3(
-                1.0f + lunge * 0.12f,
-                1.0f - lunge * 0.07f,
-                1.0f);
-        }
-        else if (_profile.IsAlwaysFlying || state.IsMoving)
-        {
-            desiredTexture = ResolveWalkPose(state.WalkTime, out effectiveFlip);
-        }
-        else
-        {
-            desiredTexture = ResolveIdlePose(out effectiveFlip);
-        }
-
-        if (state.IsBloodrageActive)
-        {
-            float ragePulse = 1.0f + 0.045f * (0.5f + 0.5f * Mathf.Sin(_statusPulseTime * 1.4f));
-            squash *= new Vector3(ragePulse, ragePulse, 1.0f);
-        }
-
-        if (!ReferenceEquals(desiredTexture, _activeTexture))
-        {
-            _activeTexture = desiredTexture;
-            BodyActor.SetTexture(desiredTexture);
-        }
-
-        BodyActor.SetFlipH(effectiveFlip);
-        BodyActor.SetSquashStretch(squash);
-    }
-
-    private bool HasWalkFramesForFacing(CardinalDirection facing)
-    {
-        return facing switch
-        {
-            CardinalDirection.North => _walkBack1Texture != null || _walkBack2Texture != null,
-            CardinalDirection.East or CardinalDirection.West => _walkSide1Texture != null || _walkSide2Texture != null,
-            _ => _walk1Texture != null || _walk2Texture != null,
-        };
-    }
-
-    private Texture2D? ResolveWalkPose(float walkTime, out bool flipH)
-    {
-        Texture2D? idleTex;
-        Texture2D? walk1Tex;
-        Texture2D? walk2Tex;
-
-        switch (_facing)
-        {
-            case CardinalDirection.North:
-                flipH = false;
-                idleTex = _idleBackTexture ?? _idleTexture;
-                walk1Tex = _walkBack1Texture;
-                walk2Tex = _walkBack2Texture;
-                break;
-
-            case CardinalDirection.East:
-                flipH = false;
-                idleTex = _idleSideTexture ?? _idleTexture;
-                walk1Tex = _walkSide1Texture;
-                walk2Tex = _walkSide2Texture;
-                break;
-
-            case CardinalDirection.West:
-                flipH = true;
-                idleTex = _idleSideTexture ?? _idleTexture;
-                walk1Tex = _walkSide1Texture;
-                walk2Tex = _walkSide2Texture;
-                break;
-
-            case CardinalDirection.South:
-            default:
-                flipH = false;
-                idleTex = _idleTexture;
-                walk1Tex = _walk1Texture;
-                walk2Tex = _walk2Texture;
-                break;
-        }
-
-        if (walk1Tex == null && walk2Tex == null)
-        {
-            return idleTex;
-        }
-
-        // 4-phase stride cycle synced with hop = |sin(walkTime)| over [0, 2pi):
-        //   [0.15pi, 0.85pi) -> Walk1 (first stride, 35% of cycle)
-        //   [0.85pi, 1.15pi) -> Idle  (passing / ground contact, 15%)
-        //   [1.15pi, 1.85pi) -> Walk2 (second stride, 35% of cycle)
-        //   otherwise        -> Idle  (passing / ground contact, 15%)
-        float phase = ((walkTime % Mathf.Tau) + Mathf.Tau) % Mathf.Tau;
-        if (phase >= Mathf.Pi * 0.15f && phase < Mathf.Pi * 0.85f)
-        {
-            return walk1Tex ?? walk2Tex ?? idleTex;
-        }
-
-        if (phase >= Mathf.Pi * 1.15f && phase < Mathf.Pi * 1.85f)
-        {
-            return walk2Tex ?? walk1Tex ?? idleTex;
-        }
-
-        return idleTex;
-    }
-
-    private Texture2D? ResolveIdlePose(out bool flipH)
-    {
-        switch (_facing)
-        {
-            case CardinalDirection.North:
-                flipH = false;
-                return _idleBackTexture ?? _idleTexture;
-
-            case CardinalDirection.East:
-                flipH = false;
-                return _idleSideTexture ?? _idleTexture;
-
-            case CardinalDirection.West:
-                flipH = true;
-                return _idleSideTexture ?? _idleTexture;
-
-            case CardinalDirection.South:
-            default:
-                flipH = false;
-                return _idleTexture;
-        }
-    }
-
-    private Texture2D? ResolveAttackPose(out bool flipH)
-    {
-        switch (_facing)
-        {
-            case CardinalDirection.North:
-                flipH = false;
-                // Keep hero facing North even if a class lacks a dedicated back-attack sprite.
-                return _attackBackTexture ?? _idleBackTexture ?? _attackTexture;
-
-            case CardinalDirection.East:
-                if (_attackSideTexture != null)
-                {
-                    flipH = false;
-                    return _attackSideTexture;
-                }
-
-                flipH = _profile.AttackSpriteFacesLeft;
-                return _attackTexture;
-
-            case CardinalDirection.West:
-                if (_attackSideTexture != null)
-                {
-                    flipH = true;
-                    return _attackSideTexture;
-                }
-
-                flipH = !_profile.AttackSpriteFacesLeft;
-                return _attackTexture;
-
-            case CardinalDirection.South:
-            default:
-                flipH = false;
-                return _attackTexture;
-        }
-    }
-
-    private Texture2D? ResolveStoneFormPose(out bool flipH)
-    {
-        switch (_facing)
-        {
-            case CardinalDirection.North:
-                flipH = false;
-                return _stoneFormBackTexture ?? _stoneFormTexture;
-
-            case CardinalDirection.East:
-                flipH = false;
-                return _stoneFormSideTexture ?? _stoneFormTexture;
-
-            case CardinalDirection.West:
-                flipH = true;
-                return _stoneFormSideTexture ?? _stoneFormTexture;
-
-            case CardinalDirection.South:
-            default:
-                flipH = false;
-                return _stoneFormTexture;
-        }
-    }
-
     private void ConfigureImpFamiliar()
     {
-        if (_impTexture == null)
+        if (string.IsNullOrEmpty(_profile.CompanionModelPath))
         {
-            if (ImpActor != null)
+            if (Imp3DActor != null)
             {
-                ImpActor.Visible = false;
+                Imp3DActor.Visible = false;
             }
 
             return;
         }
 
-        if (ImpActor == null)
+        if (Imp3DActor == null)
         {
-            ImpActor = new BillboardActor
+            Imp3DActor = new Hero3DActor
             {
-                Name = "ShoulderImp",
+                Name = "ShoulderImp3D",
             };
-            AddChild(ImpActor);
+            AddChild(Imp3DActor);
         }
 
-        ImpActor.Visible = true;
-        ImpActor.Initialize(
-            texture: _impTexture,
+        bool loaded3D = Imp3DActor.Initialize(
+            modelPath: _profile.CompanionModelPath,
             heightUnits: 0.88f,
             shadowRadius: 0.0f,
-            playerRingColor: null);
+            playerRingColor: null,
+            isAlwaysFlying: true,
+            preferredIdleAnims: ["Fly_Idle", "Idle_3"],
+            preferredMoveAnims: ["Fly_Idle"],
+            preferredAttackAnims: ["Fly_Attack", "mage_soell_cast_4"]);
+        Imp3DActor.Visible = loaded3D;
     }
 
     private void UpdateImpFamiliar(SimHeroState state, Vector2 interpHeroPos, float alpha, float delta)
     {
-        if (ImpActor == null || !ImpActor.Visible || BodyActor == null)
+        if (Imp3DActor == null || !Imp3DActor.Visible)
         {
             return;
         }
@@ -702,49 +896,56 @@ public partial class HeroController : Node3D
         float lerpWeight = safeDelta > 0.0f ? 1.0f - MathF.Exp(-12.0f * safeDelta) : 1.0f;
         _impCurrentY = Mathf.Lerp(_impCurrentY, targetY, lerpWeight);
 
+        Vector3 impPos;
+        Vector2 impFaceDir;
+
         if (state.IsShoulderImpDetached)
         {
             Vector2 interpImpWorld = state.PrevShoulderImpPosition.Lerp(state.ShoulderImpPosition, alpha);
             Vector2 localOffset = interpImpWorld - interpHeroPos;
 
-            ImpActor.Position = new Vector3(
+            impPos = new Vector3(
                 localOffset.X,
                 _impCurrentY + bobY,
                 localOffset.Y);
 
             Vector2 moveDelta = state.ShoulderImpPosition - state.PrevShoulderImpPosition;
-            if (MathF.Abs(moveDelta.X) > 0.005f)
+            impFaceDir = moveDelta.LengthSquared() > 0.000025f ? moveDelta : state.AimDirection;
+        }
+        else
+        {
+            (float sideX, float offsetZ) = _facing switch
             {
-                ImpActor.SetFacingFromX(moveDelta.X);
-            }
-            else
+                CardinalDirection.West => (0.58f, -0.08f),
+                CardinalDirection.North => (-0.56f, 0.12f),
+                CardinalDirection.South => (-0.56f, -0.14f),
+                _ => (-0.58f, -0.08f),
+            };
+
+            Vector2 lungeOffset = Vector2.Zero;
+            if (state.AttackPoseTimer > 0.0f)
             {
-                ImpActor.SetFacingFromX(state.AimDirection.X);
+                float lunge = Mathf.Clamp(state.AttackPoseTimer / 0.16f, 0.0f, 1.0f);
+                lungeOffset = state.AimDirection * (0.28f * lunge);
             }
 
-            return;
+            impPos = new Vector3(
+                sideX + lungeOffset.X,
+                _impCurrentY + bobY,
+                offsetZ + lungeOffset.Y);
+            impFaceDir = state.AimDirection;
         }
 
-        (float sideX, float offsetZ) = _facing switch
-        {
-            CardinalDirection.West => (0.58f, -0.08f),
-            CardinalDirection.North => (-0.56f, 0.12f),
-            CardinalDirection.South => (-0.56f, -0.14f),
-            _ => (-0.58f, -0.08f),
-        };
-
-        Vector2 lungeOffset = Vector2.Zero;
-        if (state.AttackPoseTimer > 0.0f)
-        {
-            float lunge = Mathf.Clamp(state.AttackPoseTimer / 0.16f, 0.0f, 1.0f);
-            lungeOffset = state.AimDirection * (0.28f * lunge);
-        }
-
-        ImpActor.Position = new Vector3(
-            sideX + lungeOffset.X,
-            _impCurrentY + bobY,
-            offsetZ + lungeOffset.Y);
-        ImpActor.SetFacingFromX(state.AimDirection.X);
+        Imp3DActor.Position = impPos;
+        Imp3DActor.SetFacingDirection(impFaceDir, safeDelta);
+        Imp3DActor.UpdateAnimationState(
+            isMoving: state.IsShoulderImpDetached || state.IsMoving,
+            isAttacking: state.AttackPoseTimer > 0.0f,
+            isStoneForm: false,
+            attackPoseTimer: state.AttackPoseTimer,
+            hoverHeightUnits: 0.0f,
+            delta: safeDelta,
+            isBloodrage: false);
     }
 
     private static Label3D CreateNameplateLabel(int slotIndex)
@@ -973,52 +1174,5 @@ public partial class HeroController : Node3D
             _lastFaeAuraBoost = boost;
             _faeAuraMaterial.SetShaderParameter(ParamSanctuaryBoost, boost);
         }
-    }
-
-    private static Texture2D? LoadOptionalTexture(string? path, string label)
-    {
-        return !string.IsNullOrEmpty(path) ? LoadTextureOrWarn(path, label) : null;
-    }
-
-    private static Texture2D? LoadOptionalTextureIfExists(string? path)
-    {
-        if (string.IsNullOrEmpty(path))
-        {
-            return null;
-        }
-
-        if (ResourceLoader.Exists(path))
-        {
-            Texture2D? loaded = ResourceLoader.Load<Texture2D>(path);
-            if (loaded != null)
-            {
-                return loaded;
-            }
-        }
-
-        // Fallback for newly added PNGs that have not yet been imported by the Godot editor.
-        string globalPath = ProjectSettings.GlobalizePath(path);
-        if (System.IO.File.Exists(globalPath))
-        {
-            var image = new Image();
-            if (image.Load(globalPath) == Error.Ok)
-            {
-                image.GenerateMipmaps();
-                return ImageTexture.CreateFromImage(image);
-            }
-        }
-
-        return null;
-    }
-
-    private static Texture2D? LoadTextureOrWarn(string path, string label)
-    {
-        Texture2D? tex = LoadOptionalTextureIfExists(path);
-        if (tex == null)
-        {
-            GD.PushWarning($"HeroController: Could not load {label} sprite at '{path}'.");
-        }
-
-        return tex;
     }
 }
