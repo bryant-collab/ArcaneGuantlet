@@ -60,10 +60,10 @@ public partial class LobbyScreen : Control
     private Label? _joinCodeHeaderLabel;
     private Label? _joinCodeValueLabel;
     private Button? _copyCodeButton;
-    private Control? _backupAddressRow;
-    private Label? _backupAddressValueLabel;
-    private Button? _copyBackupButton;
-    private string _backupAddress = string.Empty;
+    private Control? _localAddressRow;
+    private Label? _localAddressValueLabel;
+    private Button? _copyLocalButton;
+    private string _localAddress = string.Empty;
     private Label? _hostHintLabel;
 
     private Control? _clientJoinPanel;
@@ -179,14 +179,14 @@ public partial class LobbyScreen : Control
             _copyCodeButton.Text = "COPY";
         }
 
-        _backupAddress = string.Empty;
-        if (_backupAddressRow != null)
+        _localAddress = string.Empty;
+        if (_localAddressRow != null)
         {
-            _backupAddressRow.Visible = false;
+            _localAddressRow.Visible = false;
         }
-        if (_copyBackupButton != null)
+        if (_copyLocalButton != null)
         {
-            _copyBackupButton.Text = "COPY";
+            _copyLocalButton.Text = "COPY";
         }
 
         if (_joinCodeHeaderLabel != null)
@@ -277,7 +277,7 @@ public partial class LobbyScreen : Control
         RefreshAllUi();
     }
 
-    public void SetHostFallbackInfo(string joinCodeOrDirectIp, string hintText, bool upnpSucceeded, string? backupAddress = null)
+    public void SetHostFallbackInfo(string joinCodeOrDirectIp, string hintText, bool upnpSucceeded, string? localAddress = null)
     {
         string value = string.IsNullOrWhiteSpace(joinCodeOrDirectIp)
             ? $"127.0.0.1:{MatchConfig.DefaultPort}"
@@ -310,23 +310,23 @@ public partial class LobbyScreen : Control
             _copyCodeButton.Disabled = IsPlaceholderOrErrorJoinCode(_config.JoinCode);
         }
 
-        _backupAddress = upnpSucceeded && !string.IsNullOrWhiteSpace(backupAddress)
-            ? backupAddress.Trim()
+        _localAddress = upnpSucceeded && !string.IsNullOrWhiteSpace(localAddress)
+            ? localAddress.Trim()
             : string.Empty;
 
-        bool hasBackup = !string.IsNullOrEmpty(_backupAddress);
-        if (_backupAddressValueLabel != null)
+        bool hasLocal = !string.IsNullOrEmpty(_localAddress);
+        if (_localAddressValueLabel != null)
         {
-            _backupAddressValueLabel.Text = hasBackup ? $"Backup: {_backupAddress}" : string.Empty;
+            _localAddressValueLabel.Text = hasLocal ? $"Local: {_localAddress}" : string.Empty;
         }
-        if (_copyBackupButton != null)
+        if (_copyLocalButton != null)
         {
-            _copyBackupButton.Text = "COPY";
-            _copyBackupButton.Disabled = !hasBackup;
+            _copyLocalButton.Text = "COPY";
+            _copyLocalButton.Disabled = !hasLocal;
         }
-        if (_backupAddressRow != null)
+        if (_localAddressRow != null)
         {
-            _backupAddressRow.Visible = hasBackup;
+            _localAddressRow.Visible = hasLocal;
         }
     }
 
@@ -784,29 +784,29 @@ public partial class LobbyScreen : Control
         _copyCodeButton.Pressed += OnCopyJoinCodePressed;
         codeRow.AddChild(_copyCodeButton);
 
-        HBoxContainer backupRow = new();
-        backupRow.AddThemeConstantOverride("separation", 8);
-        backupRow.Visible = false;
-        hostBox.AddChild(backupRow);
-        _backupAddressRow = backupRow;
+        HBoxContainer localRow = new();
+        localRow.AddThemeConstantOverride("separation", 8);
+        localRow.Visible = false;
+        hostBox.AddChild(localRow);
+        _localAddressRow = localRow;
 
-        PanelContainer backupBox = CreateStonePanel(PanelRecessed, BorderBronze, 1, 10, 4);
-        backupBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        backupRow.AddChild(backupBox);
+        PanelContainer localBox = CreateStonePanel(PanelRecessed, BorderBronze, 1, 10, 4);
+        localBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        localRow.AddChild(localBox);
 
-        _backupAddressValueLabel = new Label
+        _localAddressValueLabel = new Label
         {
             Text = string.Empty,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        _backupAddressValueLabel.AddThemeFontSizeOverride("font_size", 13);
-        _backupAddressValueLabel.AddThemeColorOverride("font_color", TextParchment);
-        backupBox.AddChild(_backupAddressValueLabel);
+        _localAddressValueLabel.AddThemeFontSizeOverride("font_size", 13);
+        _localAddressValueLabel.AddThemeColorOverride("font_color", TextParchment);
+        localBox.AddChild(_localAddressValueLabel);
 
-        _copyBackupButton = CreateStyledButton("COPY");
-        _copyBackupButton.CustomMinimumSize = new Vector2(88, 30);
-        _copyBackupButton.Pressed += OnCopyBackupAddressPressed;
-        backupRow.AddChild(_copyBackupButton);
+        _copyLocalButton = CreateStyledButton("COPY");
+        _copyLocalButton.CustomMinimumSize = new Vector2(88, 30);
+        _copyLocalButton.Pressed += OnCopyLocalAddressPressed;
+        localRow.AddChild(_copyLocalButton);
 
         _hostHintLabel = new Label
         {
@@ -1351,21 +1351,21 @@ public partial class LobbyScreen : Control
             {
                 _copyCodeButton.Text = "COPIED!";
             }
-            if (_copyBackupButton != null)
+            if (_copyLocalButton != null)
             {
-                _copyBackupButton.Text = "COPY";
+                _copyLocalButton.Text = "COPY";
             }
         }
     }
 
-    private void OnCopyBackupAddressPressed()
+    private void OnCopyLocalAddressPressed()
     {
-        if (!string.IsNullOrWhiteSpace(_backupAddress))
+        if (!string.IsNullOrWhiteSpace(_localAddress))
         {
-            DisplayServer.ClipboardSet(_backupAddress);
-            if (_copyBackupButton != null)
+            DisplayServer.ClipboardSet(_localAddress);
+            if (_copyLocalButton != null)
             {
-                _copyBackupButton.Text = "COPIED!";
+                _copyLocalButton.Text = "COPIED!";
             }
             if (_copyCodeButton != null)
             {

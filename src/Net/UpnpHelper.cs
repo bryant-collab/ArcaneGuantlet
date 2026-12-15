@@ -120,6 +120,28 @@ public sealed class UpnpHelper : IDisposable
     {
         try
         {
+            // Ask the OS routing table for the preferred outbound LAN IPv4 without sending any packets.
+            using Socket probe = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            probe.Connect("1.1.1.1", 65530);
+            if (probe.LocalEndPoint is IPEndPoint localEndPoint
+                && localEndPoint.Address.AddressFamily == AddressFamily.InterNetwork
+                && !IPAddress.IsLoopback(localEndPoint.Address)
+                && !IPAddress.Any.Equals(localEndPoint.Address))
+            {
+                string routedIp = localEndPoint.Address.ToString();
+                if (!routedIp.StartsWith("169.254.", StringComparison.Ordinal))
+                {
+                    return routedIp;
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to interface enumeration (e.g. offline LAN without a default route).
+        }
+
+        try
+        {
             string? fallbackCandidate = null;
             foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
             {
@@ -265,7 +287,7 @@ public sealed class UpnpHelper : IDisposable
                 LocalIp: localIp,
                 Port: port,
                 JoinCode: joinCode,
-                FallbackHint: $"UDP Port {port} open via UPnP • Share Join Code or {externalIp}:{port}",
+                FallbackHint: $"UDP Port {port} open via UPnP • Share Join Code online, or Local IP on same network",
                 ErrorDetail: null);
         }
         catch (OperationCanceledException)
