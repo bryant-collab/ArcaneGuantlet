@@ -369,6 +369,7 @@ public sealed class GameSimulation
     public const int CampaignFinalFloor = 20;
     public const float TreasureRoomDuration = 25.0f;
     public const float FloorTriggerRadius = 0.85f;
+    public const float TeleporterCooldownSeconds = 5.0f;
     public const float SharedScreenHalfExtentX = 11.5f;
     public const float SharedScreenHalfExtentZ = 7.5f;
     public const float CameraBoundsMargin = 3.0f;
@@ -425,6 +426,8 @@ public sealed class GameSimulation
     public bool IsInTreasureRoom { get; private set; }
     public float TreasureRoomTimer { get; private set; }
     public int TreasureReturnFloor { get; private set; }
+    /// <summary>Remaining global cooldown before any hero can trigger a dungeon teleporter pad again.</summary>
+    public float TeleporterCooldown { get; private set; }
     public bool IsCampaignVictoryPromptActive { get; private set; }
     public StatBoostMilestoneTier PendingMilestoneShopTiers { get; private set; }
     public int PendingMilestoneFloor { get; private set; }
@@ -703,6 +706,7 @@ public sealed class GameSimulation
 
         IsCampaignVictoryPromptActive = false;
         IsRunVictoryComplete = false;
+        TeleporterCooldown = 0.0f;
 
         if (map.IsTreasureRoom)
         {
@@ -1474,6 +1478,7 @@ public sealed class GameSimulation
         IsInTreasureRoom = map.IsTreasureRoom;
         TreasureRoomTimer = map.IsTreasureRoom ? MathF.Max(0.0f, treasureTimer) : 0.0f;
         TreasureReturnFloor = map.IsTreasureRoom ? treasureReturnFloor : 0;
+        TeleporterCooldown = 0.0f;
 
         if (mutations != null)
         {
@@ -2972,6 +2977,11 @@ public sealed class GameSimulation
                 CurrentTick++;
                 return;
             }
+        }
+
+        if (TeleporterCooldown > 0.0f)
+        {
+            TeleporterCooldown = MathF.Max(0.0f, TeleporterCooldown - FixedDelta);
         }
 
         UpdateNpcPartyLeader();
@@ -4859,7 +4869,7 @@ public sealed class GameSimulation
             return false;
         }
 
-        if (hero.TeleporterCooldown > 0.0f)
+        if (TeleporterCooldown > 0.0f || hero.TeleporterCooldown > 0.0f)
         {
             return false;
         }
@@ -4880,7 +4890,8 @@ public sealed class GameSimulation
         hero.PrevPosition = destPos;
         ResetShoulderImpToPerch(hero);
         hero.MeleeDashRemainingDistance = 0.0f;
-        hero.TeleporterCooldown = 1.0f;
+        TeleporterCooldown = TeleporterCooldownSeconds;
+        hero.TeleporterCooldown = TeleporterCooldownSeconds;
         hero.IsOnTeleporterPad = true;
 
         _events.Add(new SimEvent(
@@ -4909,6 +4920,8 @@ public sealed class GameSimulation
                 continue;
             }
 
+            other.TeleporterCooldown = TeleporterCooldownSeconds;
+
             bool alreadyWithArriver = other.Position.DistanceSquaredTo(destPos) <= alreadyAtDestDistSq
                 && CurrentMap.HasProjectileLineOfSight(other.Position, destPos, radius: 0.20f);
             if (!alreadyWithArriver)
@@ -4920,7 +4933,6 @@ public sealed class GameSimulation
                 other.PrevPosition = pulledPos;
                 ResetShoulderImpToPerch(other);
                 other.MeleeDashRemainingDistance = 0.0f;
-                other.TeleporterCooldown = 1.0f;
                 Vector2I pulledTile = CurrentMap.WorldToGrid(pulledPos);
                 other.IsOnTeleporterPad = CurrentMap.GetTile(pulledTile.X, pulledTile.Y).Kind == DungeonTileKind.Teleporter;
 

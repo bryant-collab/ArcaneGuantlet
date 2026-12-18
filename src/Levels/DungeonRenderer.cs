@@ -143,9 +143,11 @@ public partial class DungeonRenderer : Node3D
     {
         public required MeshInstance3D Mesh { get; init; }
         public required StandardMaterial3D Material { get; init; }
+        public required Color BaseColor { get; init; }
         public required float Phase { get; init; }
         public required float BaseEnergy { get; init; }
         public required float BaseScale { get; init; }
+        public bool IsTeleporter { get; init; }
     }
 
     private sealed class HazardMoteVisual
@@ -249,6 +251,7 @@ public partial class DungeonRenderer : Node3D
 
     private readonly List<TorchVisual> _torches = new(24);
     private readonly List<AnimatedRingVisual> _animatedRings = new(16);
+    private float _teleporterCooldownRemaining;
     private readonly List<ExitPortalVisual> _exitVisuals = new(4);
     private readonly List<FloorHazardVisual> _floorHazardVisuals = new(16);
     private readonly Dictionary<Vector2I, Node3D> _crackedWallNodes = new(8);
@@ -304,6 +307,15 @@ public partial class DungeonRenderer : Node3D
             }
         }
 
+        if (_teleporterCooldownRemaining > 0.0f)
+        {
+            _teleporterCooldownRemaining = MathF.Max(0.0f, _teleporterCooldownRemaining - (float)delta);
+        }
+
+        float teleporterRecharge = _teleporterCooldownRemaining > 0.0f
+            ? 1.0f - Math.Clamp(_teleporterCooldownRemaining / GameSimulation.TeleporterCooldownSeconds, 0.0f, 1.0f)
+            : 1.0f;
+
         for (int i = 0; i < _animatedRings.Count; i++)
         {
             AnimatedRingVisual ring = _animatedRings[i];
@@ -312,8 +324,26 @@ public partial class DungeonRenderer : Node3D
                 continue;
             }
 
+            if (ring.IsTeleporter && _teleporterCooldownRemaining > 0.0f)
+            {
+                // Dim and shrink teleporter rings while on cooldown so players can see them recharging.
+                float energyFactor = Mathf.Lerp(0.12f, 0.50f, teleporterRecharge);
+                float alphaFactor = Mathf.Lerp(0.22f, 0.55f, teleporterRecharge);
+                float scaleFactor = Mathf.Lerp(0.76f, 0.92f, teleporterRecharge);
+                ring.Material.EmissionEnergyMultiplier = ring.BaseEnergy * energyFactor;
+                ring.Material.AlbedoColor = new Color(
+                    ring.BaseColor.R,
+                    ring.BaseColor.G,
+                    ring.BaseColor.B,
+                    ring.BaseColor.A * alphaFactor);
+                float cooldownScale = ring.BaseScale * scaleFactor;
+                ring.Mesh.Scale = new Vector3(cooldownScale, 0.18f, cooldownScale);
+                continue;
+            }
+
             float pulse = Mathf.Sin(_elapsedTime * 3.2f + ring.Phase);
             ring.Material.EmissionEnergyMultiplier = ring.BaseEnergy + pulse * 0.45f;
+            ring.Material.AlbedoColor = ring.BaseColor;
             float scale = ring.BaseScale * (1.0f + pulse * 0.04f);
             ring.Mesh.Scale = new Vector3(scale, 0.18f, scale);
         }
@@ -850,6 +880,10 @@ public partial class DungeonRenderer : Node3D
                 break;
             }
 
+            case SimEventKind.HeroTeleported:
+                _teleporterCooldownRemaining = GameSimulation.TeleporterCooldownSeconds;
+                break;
+
             case SimEventKind.BossDefeated:
                 UnlockBossExitVisual();
                 break;
@@ -969,6 +1003,7 @@ public partial class DungeonRenderer : Node3D
         _hasLastCameraFocus = false;
         _torches.Clear();
         _animatedRings.Clear();
+        _teleporterCooldownRemaining = 0.0f;
         _exitVisuals.Clear();
         _exitWaitingRatio = 0.0f;
         _exitEntryPulseTimer = 0.0f;
@@ -1267,7 +1302,8 @@ public partial class DungeonRenderer : Node3D
                             padColor,
                             baseScale: 0.78f,
                             baseEnergy: 1.8f,
-                            phase: ringIndex++ * 1.1f);
+                            phase: ringIndex++ * 1.1f,
+                            isTeleporter: true);
                         _staticFloorObjectPositions.Add(worldXZ);
                         break;
                     }
@@ -1532,7 +1568,8 @@ public partial class DungeonRenderer : Node3D
         Color color,
         float baseScale,
         float baseEnergy,
-        float phase)
+        float phase,
+        bool isTeleporter = false)
     {
         _floorRingMesh ??= new TorusMesh
         {
@@ -1569,9 +1606,11 @@ public partial class DungeonRenderer : Node3D
         {
             Mesh = meshInst,
             Material = mat,
+            BaseColor = color,
             Phase = phase,
             BaseEnergy = baseEnergy,
             BaseScale = baseScale,
+            IsTeleporter = isTeleporter,
         });
 
         return meshInst;
