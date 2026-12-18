@@ -68,7 +68,7 @@ public partial class HeroController : Node3D
     private readonly List<StoneShockwaveRing> _stoneRings = new(4);
     private uint _stoneVfxSeed = 4242u;
 
-    private readonly List<FairyDustMote> _fairyDust = new(48);
+    private readonly List<FairyDustMote> _fairyDust = new(72);
     private SphereMesh? _fairyDustMesh;
     private float _fairyDustSpawnTimer;
     private uint _fairyDustSeed = 1337u;
@@ -1021,7 +1021,7 @@ public partial class HeroController : Node3D
         {
             _fairyDustSpawnTimer -= dt;
             float interval = state.IsMoving ? 0.045f : 0.14f;
-            if (_fairyDustSpawnTimer <= 0.0f && _fairyDust.Count < 44)
+            if (_fairyDustSpawnTimer <= 0.0f && _fairyDust.Count < 66)
             {
                 _fairyDustSpawnTimer = interval;
                 SpawnFairyDustMote(state.IsMoving);
@@ -1106,7 +1106,7 @@ public partial class HeroController : Node3D
             WorldPosition = worldPos,
             Velocity = new Vector3((r1 - 0.5f) * 0.25f, -0.22f - r3 * 0.18f, (r2 - 0.5f) * 0.25f),
             Elapsed = 0.0f,
-            Duration = isMoving ? 0.76f : 0.50f,
+            Duration = isMoving ? 1.14f : 0.75f,
             BaseScale = baseScale,
             MaxAlpha = isMoving ? 0.42f : 0.30f,
         });

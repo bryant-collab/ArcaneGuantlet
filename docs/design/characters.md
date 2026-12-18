@@ -84,7 +84,7 @@
 - **Melee — Wing Gust:** Wide (`~75°` half-angle), quick wing-flap blast that deals very low damage (`Melee 1`) but applies a **strong deterministic knockback** (~1.5–2 tiles) to enemies in the arc. Ideal for peeling swarms off herself, clearing Soul Stones during revives, or shoving enemies into floor hazards. Bosses and generators are immune to knockback.
 - **Potion — Sanctuary Bloom:** A luminous moonlight wave deals medium-low screen-wide damage (still kills The Reaper), **heals all living heroes for +75 HP**, and **pauses the 1 HP/s health drain for 6 seconds**.
 - **Passive — Fae Aura & Hovering Grace:**
-  - **Fae Aura:** While alive, emits a faintly visible moonlight-cyan aura (`2.25` unit base radius) that slows health drain by **25%** for herself and nearby teammates inside the ring.
+  - **Fae Aura:** While alive, emits a faintly visible moonlight-cyan aura (`2.7` unit base radius) that slows health drain by **25%** for herself and nearby teammates inside the ring.
   - **Always Flying:** Hovers over ground-step hazards (`LavaPool`, `SporeMushroom`, `BoneCluster`, and `CorrosiveSlime`) without triggering or taking damage from them. Walls, closed doors, enemy projectiles, Goblin bombs, and detonating `ArcaneRune` blasts still affect her normally.
   - **Swift Revive:** Revives fallen teammates' Soul Stones in **1.5 seconds** instead of 3 seconds.
 - **Visual flavor:** Hits shed sparkling moonlight dust; ally transfers trigger a brief cyan sparkle pulse.
@@ -123,7 +123,7 @@ All heroes share the standard **Level 5**, **Level 10**, and **Level 15** generi
   - **Gale Force (`MythicWingGustForce`):** **+10% per rank** Wing Gust knockback distance and arc width.
   - **Sanctuary Potency (`MythicSanctuaryHeal`):** **+10% per rank** team heal amount from Sanctuary Bloom (+75 HP base → up to +150 HP at rank 10).
   - **Sanctuary Grace (`MythicSanctuaryDuration`):** **+10% per rank** Sanctuary Bloom health-drain pause duration (6s base → up to 12s at rank 10).
-  - **Fae Aura Mastery (`MythicFaeAura`):** **+5% per rank** additional Fae Aura health-drain slowdown (25% base → up to 75% at rank 10) and **+10% per rank** Fae Aura radius (2.25 units base → up to 4.5 units at rank 10).
+  - **Fae Aura Mastery (`MythicFaeAura`):** **+5% per rank** additional Fae Aura health-drain slowdown (25% base → up to 75% at rank 10) and **+10% per rank** Fae Aura radius (2.7 units base → up to 5.4 units at rank 10).
 
 ## Shadowstep Aggro Rule
 

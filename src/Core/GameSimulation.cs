@@ -358,7 +358,7 @@ public sealed class GameSimulation
     public const float CoopReviveDuration = 3.0f;
     public const int CoopReviveTicks = 3 * TickRate;
     public const int MythicReviveTicks = (int)(1.5f * TickRate);
-    public const float MythicFaeAuraBaseRadius = 2.25f;
+    public const float MythicFaeAuraBaseRadius = 2.70f;
     public const float MythicFaeAuraBaseDrainReduction = 0.25f;
     public const float MythicFaeAuraMaxDrainReduction = 0.75f;
     public const float CoopReviveRadius = 1.15f;
